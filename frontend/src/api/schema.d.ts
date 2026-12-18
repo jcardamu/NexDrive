@@ -89,6 +89,177 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/2fa/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete login by verifying TOTP code or single-use recovery code */
+        post: operations["postAuth2FAVerify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/2fa/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generate pending TOTP secret and otpauth provisioning URI */
+        post: operations["postAuth2FASetup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/2fa/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm TOTP setup with a valid 6-digit code and issue 10 recovery codes */
+        post: operations["postAuth2FAConfirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/2fa/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disable 2FA for the current user (requires Sudo Mode) */
+        post: operations["postAuth2FADisable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/2fa/recovery-codes/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Regenerate 10 single-use recovery codes (requires Sudo Mode) */
+        post: operations["postAuth2FARecoveryRegenerate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active sessions for the current user */
+        get: operations["listAuthSessions"];
+        put?: never;
+        post?: never;
+        /** Revoke all other active sessions for the current user */
+        delete: operations["revokeOtherAuthSessions"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a specific session by ID */
+        delete: operations["revokeAuthSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sudo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify password or TOTP code to activate a 10-minute Sudo Mode window */
+        post: operations["postAuthSudo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change current user password (requires Sudo Mode) and revoke all other sessions */
+        post: operations["postAuthPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/csrf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Issue or refresh a double-submit CSRF cookie and return its token */
+        get: operations["getAuthCSRF"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/refresh": {
         parameters: {
             query?: never;
@@ -206,6 +377,91 @@ export interface paths {
         get: operations["getAdminStats"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get security posture summary metrics (admin only) */
+        get: operations["getAdminSecuritySummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Query immutable security audit logs (admin only) */
+        get: operations["listAdminSecurityAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/audit-logs/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export filtered security audit logs as CSV or JSON (admin only) */
+        get: operations["exportAdminSecurityAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/lockouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active Redis account, IP, and public-share lockouts (admin only) */
+        get: operations["listAdminSecurityLockouts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unlock a locked user, IP address, or all active lockouts (admin only) */
+        post: operations["unlockAdminSecurityLockout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1150,6 +1406,7 @@ export interface components {
             storage_quota_bytes: number | null;
             /** Format: int64 */
             storage_used_bytes: number;
+            totp_enabled?: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1169,6 +1426,75 @@ export interface components {
             /** @example 900 */
             expires_in: number;
             user: components["schemas"]["User"];
+            requires_2fa?: boolean;
+            challenge_token?: string;
+            requires_2fa_setup?: boolean;
+            /** Format: date-time */
+            session_expires_at?: string;
+            /** Format: date-time */
+            idle_timeout_at?: string;
+        };
+        TwoFactorChallengeResponse: {
+            /** @enum {boolean} */
+            requires_2fa: true;
+            challenge_token: string;
+            /** @example 300 */
+            expires_in?: number;
+        };
+        TwoFactorVerifyRequest: {
+            challenge_token: string;
+            code?: string;
+            recovery_code?: string;
+        };
+        TwoFactorSetupResponse: {
+            secret: string;
+            otpauth_url: string;
+        };
+        TwoFactorConfirmRequest: {
+            code: string;
+        };
+        TwoFactorConfirmResponse: {
+            enabled: boolean;
+            recovery_codes: string[];
+        };
+        TwoFactorDisableRequest: {
+            password?: string;
+            code?: string;
+        };
+        RecoveryCodesRegenerateResponse: {
+            recovery_codes: string[];
+        };
+        UserSessionInfo: {
+            /** Format: uuid */
+            id: string;
+            is_current: boolean;
+            ip_address: string;
+            user_agent: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_active_at: string;
+            /** Format: date-time */
+            absolute_expires_at: string;
+            expires_in_seconds: number;
+            sudo_active?: boolean;
+        };
+        SudoRequest: {
+            password?: string;
+            totp_code?: string;
+        };
+        SudoResponse: {
+            /** Format: date-time */
+            sudo_expires_at: string;
+            /** @example 600 */
+            expires_in: number;
+        };
+        ChangePasswordRequest: {
+            current_password?: string;
+            new_password: string;
+        };
+        CSRFTokenResponse: {
+            csrf_token: string;
         };
         RegisterRequest: {
             /** Format: email */
@@ -1214,6 +1540,10 @@ export interface components {
             default_quota_bytes: number;
             max_upload_chunk_mb: number;
             trash_retention_days: number;
+            require_2fa_for_admins?: boolean;
+            require_2fa_for_all?: boolean;
+            public_link_max_ttl_days?: number | null;
+            public_link_require_password?: boolean;
             /** Format: date-time */
             updated_at: string;
         };
@@ -1223,6 +1553,53 @@ export interface components {
             default_quota_bytes?: number;
             max_upload_chunk_mb?: number;
             trash_retention_days?: number;
+            require_2fa_for_admins?: boolean;
+            require_2fa_for_all?: boolean;
+            public_link_max_ttl_days?: number | null;
+            public_link_require_password?: boolean;
+        };
+        SecuritySummary: {
+            active_sessions_count: number;
+            active_lockouts_count: number;
+            failed_logins_24h: number;
+            high_critical_events_24h: number;
+            users_with_2fa: number;
+            total_users: number;
+            admins_without_2fa: number;
+            webhook_configured: boolean;
+            clamav_configured: boolean;
+        };
+        SecurityAuditLog: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            timestamp: string;
+            /** @enum {string} */
+            severity: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+            event_type: string;
+            /** Format: uuid */
+            actor_user_id?: string | null;
+            actor_email?: string | null;
+            target_resource: string;
+            ip_address: string;
+            user_agent: string;
+            metadata_json: {
+                [key: string]: unknown;
+            };
+        };
+        LockoutRecord: {
+            /** @enum {string} */
+            scope: "login_user" | "login_ip" | "share_token" | "share_ip";
+            subject: string;
+            escalation_count: number;
+            retry_after_seconds: number;
+            /** Format: date-time */
+            locked_until: string;
+        };
+        AdminUnlockRequest: {
+            /** @enum {string} */
+            scope: "user" | "ip" | "all";
+            target?: string;
         };
         AdminStats: {
             total_users: number;
@@ -1249,6 +1626,7 @@ export interface components {
             storage_quota_bytes: number | null;
             /** Format: int64 */
             storage_used_bytes: number;
+            totp_enabled?: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1308,6 +1686,10 @@ export interface components {
             current_version_id?: string | null;
             /** @enum {string} */
             thumbnail_status: "none" | "pending" | "ready" | "failed";
+            /** @enum {string} */
+            scan_status?: "pending" | "clean" | "infected" | "error" | "skipped";
+            /** Format: date-time */
+            quarantined_at?: string | null;
             /** Format: uuid */
             created_by?: string | null;
             is_starred?: boolean;
@@ -1833,6 +2215,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description Rate limit or brute-force lockout exceeded */
+        TooManyRequests: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
     };
     parameters: {
         IdPath: string;
@@ -1951,6 +2342,32 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Authenticated successfully or 2FA challenge required */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["TwoFactorChallengeResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    postAuth2FAVerify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TwoFactorVerifyRequest"];
+            };
+        };
+        responses: {
             /** @description Authenticated successfully */
             200: {
                 headers: {
@@ -1960,7 +2377,237 @@ export interface operations {
                     "application/json": components["schemas"]["AuthResponse"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    postAuth2FASetup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending TOTP secret generated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorSetupResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    postAuth2FAConfirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TwoFactorConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description 2FA enabled and recovery codes generated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorConfirmResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    postAuth2FADisable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TwoFactorDisableRequest"];
+            };
+        };
+        responses: {
+            /** @description 2FA disabled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    postAuth2FARecoveryRegenerate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New single-use recovery codes generated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryCodesRegenerateResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listAuthSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active sessions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["UserSessionInfo"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeOtherAuthSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Other sessions revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeAuthSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    postAuthSudo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SudoRequest"];
+            };
+        };
+        responses: {
+            /** @description Sudo Mode activated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SudoResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    postAuthPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password updated and sibling sessions revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getAuthCSRF: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description CSRF token issued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CSRFTokenResponse"];
+                };
+            };
         };
     };
     postAuthRefresh: {
@@ -2221,6 +2868,145 @@ export interface operations {
                     "application/json": components["schemas"]["AdminStats"];
                 };
             };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getAdminSecuritySummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Security summary metrics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecuritySummary"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listAdminSecurityAuditLogs: {
+        parameters: {
+            query?: {
+                event_type?: string;
+                severity?: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+                actor_user_id?: string;
+                q?: string;
+                from?: string;
+                to?: string;
+                limit?: components["parameters"]["LimitQuery"];
+                offset?: components["parameters"]["OffsetQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated security audit logs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["SecurityAuditLog"][];
+                        pagination: components["schemas"]["PaginationMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    exportAdminSecurityAuditLogs: {
+        parameters: {
+            query?: {
+                format?: "csv" | "json";
+                event_type?: string;
+                severity?: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+                actor_user_id?: string;
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exported security audit log file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                    "application/json": components["schemas"]["SecurityAuditLog"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listAdminSecurityLockouts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active lockouts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["LockoutRecord"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    unlockAdminSecurityLockout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUnlockRequest"];
+            };
+        };
+        responses: {
+            /** @description Lockouts cleared */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        cleared: number;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
         };
     };

@@ -27,6 +27,7 @@ tags:
   - name: Convert
   - name: PDF
   - name: Archives
+  - name: Security
 
 components:
   securitySchemes:
@@ -38,6 +39,10 @@ components:
       type: apiKey
       in: cookie
       name: nexdrive_access
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
     publicTokenHeader:
       type: apiKey
       in: header
@@ -106,6 +111,12 @@ components:
             $ref: "#/components/schemas/ErrorEnvelope"
     PayloadTooLarge:
       description: Quota exceeded or chunk exceeds max size
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    TooManyRequests:
+      description: Rate limit or brute-force lockout exceeded
       content:
         application/json:
           schema:
@@ -218,6 +229,8 @@ components:
         storage_used_bytes:
           type: integer
           format: int64
+        totp_enabled:
+          type: boolean
         created_at:
           type: string
           format: date-time
@@ -252,6 +265,164 @@ components:
           example: 900
         user:
           $ref: "#/components/schemas/User"
+        requires_2fa:
+          type: boolean
+        challenge_token:
+          type: string
+        requires_2fa_setup:
+          type: boolean
+        session_expires_at:
+          type: string
+          format: date-time
+        idle_timeout_at:
+          type: string
+          format: date-time
+
+    TwoFactorChallengeResponse:
+      type: object
+      required: [requires_2fa, challenge_token]
+      properties:
+        requires_2fa:
+          type: boolean
+          enum: [true]
+        challenge_token:
+          type: string
+        expires_in:
+          type: integer
+          example: 300
+
+    TwoFactorVerifyRequest:
+      type: object
+      required: [challenge_token]
+      properties:
+        challenge_token:
+          type: string
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+        recovery_code:
+          type: string
+          minLength: 6
+          maxLength: 32
+
+    TwoFactorSetupResponse:
+      type: object
+      required: [secret, otpauth_url]
+      properties:
+        secret:
+          type: string
+        otpauth_url:
+          type: string
+
+    TwoFactorConfirmRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+
+    TwoFactorConfirmResponse:
+      type: object
+      required: [enabled, recovery_codes]
+      properties:
+        enabled:
+          type: boolean
+        recovery_codes:
+          type: array
+          items:
+            type: string
+
+    TwoFactorDisableRequest:
+      type: object
+      properties:
+        password:
+          type: string
+        code:
+          type: string
+
+    RecoveryCodesRegenerateResponse:
+      type: object
+      required: [recovery_codes]
+      properties:
+        recovery_codes:
+          type: array
+          items:
+            type: string
+
+    UserSessionInfo:
+      type: object
+      required:
+        - id
+        - is_current
+        - ip_address
+        - user_agent
+        - created_at
+        - last_active_at
+        - absolute_expires_at
+        - expires_in_seconds
+      properties:
+        id:
+          type: string
+          format: uuid
+        is_current:
+          type: boolean
+        ip_address:
+          type: string
+        user_agent:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_active_at:
+          type: string
+          format: date-time
+        absolute_expires_at:
+          type: string
+          format: date-time
+        expires_in_seconds:
+          type: integer
+        sudo_active:
+          type: boolean
+
+    SudoRequest:
+      type: object
+      properties:
+        password:
+          type: string
+        totp_code:
+          type: string
+
+    SudoResponse:
+      type: object
+      required: [sudo_expires_at, expires_in]
+      properties:
+        sudo_expires_at:
+          type: string
+          format: date-time
+        expires_in:
+          type: integer
+          example: 600
+
+    ChangePasswordRequest:
+      type: object
+      required: [new_password]
+      properties:
+        current_password:
+          type: string
+        new_password:
+          type: string
+          minLength: 12
+          maxLength: 256
+
+    CSRFTokenResponse:
+      type: object
+      required: [csrf_token]
+      properties:
+        csrf_token:
+          type: string
 
     RegisterRequest:
       type: object
@@ -355,6 +526,15 @@ components:
         trash_retention_days:
           type: integer
           minimum: 1
+        require_2fa_for_admins:
+          type: boolean
+        require_2fa_for_all:
+          type: boolean
+        public_link_max_ttl_days:
+          type: ["integer", "null"]
+          minimum: 1
+        public_link_require_password:
+          type: boolean
         updated_at:
           type: string
           format: date-time
@@ -375,6 +555,117 @@ components:
         trash_retention_days:
           type: integer
           minimum: 1
+        require_2fa_for_admins:
+          type: boolean
+        require_2fa_for_all:
+          type: boolean
+        public_link_max_ttl_days:
+          type: ["integer", "null"]
+          minimum: 1
+        public_link_require_password:
+          type: boolean
+
+    SecuritySummary:
+      type: object
+      required:
+        - active_sessions_count
+        - active_lockouts_count
+        - failed_logins_24h
+        - high_critical_events_24h
+        - users_with_2fa
+        - total_users
+        - admins_without_2fa
+        - webhook_configured
+        - clamav_configured
+      properties:
+        active_sessions_count:
+          type: integer
+        active_lockouts_count:
+          type: integer
+        failed_logins_24h:
+          type: integer
+        high_critical_events_24h:
+          type: integer
+        users_with_2fa:
+          type: integer
+        total_users:
+          type: integer
+        admins_without_2fa:
+          type: integer
+        webhook_configured:
+          type: boolean
+        clamav_configured:
+          type: boolean
+
+    SecurityAuditLog:
+      type: object
+      required:
+        - id
+        - timestamp
+        - severity
+        - event_type
+        - target_resource
+        - ip_address
+        - user_agent
+        - metadata_json
+      properties:
+        id:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+        severity:
+          type: string
+          enum: [INFO, LOW, MEDIUM, HIGH, CRITICAL]
+        event_type:
+          type: string
+        actor_user_id:
+          type: ["string", "null"]
+          format: uuid
+        actor_email:
+          type: ["string", "null"]
+        target_resource:
+          type: string
+        ip_address:
+          type: string
+        user_agent:
+          type: string
+        metadata_json:
+          type: object
+          additionalProperties: true
+
+    LockoutRecord:
+      type: object
+      required:
+        - scope
+        - subject
+        - escalation_count
+        - retry_after_seconds
+        - locked_until
+      properties:
+        scope:
+          type: string
+          enum: [login_user, login_ip, share_token, share_ip]
+        subject:
+          type: string
+        escalation_count:
+          type: integer
+        retry_after_seconds:
+          type: integer
+        locked_until:
+          type: string
+          format: date-time
+
+    AdminUnlockRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [user, ip, all]
+        target:
+          type: string
 
     AdminStats:
       type: object
@@ -438,6 +729,8 @@ components:
         storage_used_bytes:
           type: integer
           format: int64
+        totp_enabled:
+          type: boolean
         created_at:
           type: string
           format: date-time
@@ -559,6 +852,12 @@ components:
         thumbnail_status:
           type: string
           enum: [none, pending, ready, failed]
+        scan_status:
+          type: string
+          enum: [pending, clean, infected, error, skipped]
+        quarantined_at:
+          type: ["string", "null"]
+          format: date-time
         created_by:
           type: ["string", "null"]
           format: uuid
@@ -1611,13 +1910,245 @@ paths:
               $ref: "#/components/schemas/LoginRequest"
       responses:
         "200":
+          description: Authenticated successfully or 2FA challenge required
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/TwoFactorChallengeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/2fa/verify:
+    post:
+      tags: [Auth]
+      summary: Complete login by verifying TOTP code or single-use recovery code
+      operationId: postAuth2FAVerify
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TwoFactorVerifyRequest"
+      responses:
+        "200":
           description: Authenticated successfully
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/2fa/setup:
+    post:
+      tags: [Auth]
+      summary: Generate pending TOTP secret and otpauth provisioning URI
+      operationId: postAuth2FASetup
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Pending TOTP secret generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TwoFactorSetupResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /auth/2fa/confirm:
+    post:
+      tags: [Auth]
+      summary: Confirm TOTP setup with a valid 6-digit code and issue 10 recovery codes
+      operationId: postAuth2FAConfirm
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TwoFactorConfirmRequest"
+      responses:
+        "200":
+          description: 2FA enabled and recovery codes generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TwoFactorConfirmResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/2fa/disable:
+    post:
+      tags: [Auth]
+      summary: Disable 2FA for the current user (requires Sudo Mode)
+      operationId: postAuth2FADisable
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TwoFactorDisableRequest"
+      responses:
+        "204":
+          description: 2FA disabled
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/2fa/recovery-codes/regenerate:
+    post:
+      tags: [Auth]
+      summary: Regenerate 10 single-use recovery codes (requires Sudo Mode)
+      operationId: postAuth2FARecoveryRegenerate
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: New single-use recovery codes generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryCodesRegenerateResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/sessions:
+    get:
+      tags: [Auth]
+      summary: List active sessions for the current user
+      operationId: listAuthSessions
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Active sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UserSessionInfo"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      tags: [Auth]
+      summary: Revoke all other active sessions for the current user
+      operationId: revokeOtherAuthSessions
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "204":
+          description: Other sessions revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/sessions/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke a specific session by ID
+      operationId: revokeAuthSession
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/sudo:
+    post:
+      tags: [Auth]
+      summary: Verify password or TOTP code to activate a 10-minute Sudo Mode window
+      operationId: postAuthSudo
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SudoRequest"
+      responses:
+        "200":
+          description: Sudo Mode activated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SudoResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/password:
+    post:
+      tags: [Auth]
+      summary: Change current user password (requires Sudo Mode) and revoke all other sessions
+      operationId: postAuthPassword
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "204":
+          description: Password updated and sibling sessions revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/csrf:
+    get:
+      tags: [Auth]
+      summary: Issue or refresh a double-submit CSRF cookie and return its token
+      operationId: getAuthCSRF
+      responses:
+        "200":
+          description: CSRF token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CSRFTokenResponse"
 
   /auth/refresh:
     post:
@@ -1849,6 +2380,200 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminStats"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/summary:
+    get:
+      tags: [Admin, Security]
+      summary: Get security posture summary metrics (admin only)
+      operationId: getAdminSecuritySummary
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Security summary metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecuritySummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/audit-logs:
+    get:
+      tags: [Admin, Security]
+      summary: Query immutable security audit logs (admin only)
+      operationId: listAdminSecurityAuditLogs
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: event_type
+          in: query
+          schema:
+            type: string
+        - name: severity
+          in: query
+          schema:
+            type: string
+            enum: [INFO, LOW, MEDIUM, HIGH, CRITICAL]
+        - name: actor_user_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Paginated security audit logs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SecurityAuditLog"
+                  pagination:
+                    $ref: "#/components/schemas/PaginationMeta"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/audit-logs/export:
+    get:
+      tags: [Admin, Security]
+      summary: Export filtered security audit logs as CSV or JSON (admin only)
+      operationId: exportAdminSecurityAuditLogs
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [csv, json]
+            default: csv
+        - name: event_type
+          in: query
+          schema:
+            type: string
+        - name: severity
+          in: query
+          schema:
+            type: string
+            enum: [INFO, LOW, MEDIUM, HIGH, CRITICAL]
+        - name: actor_user_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Exported security audit log file
+          content:
+            text/csv:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SecurityAuditLog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/lockouts:
+    get:
+      tags: [Admin, Security]
+      summary: List active Redis account, IP, and public-share lockouts (admin only)
+      operationId: listAdminSecurityLockouts
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Active lockouts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LockoutRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/unlock:
+    post:
+      tags: [Admin, Security]
+      summary: Unlock a locked user, IP address, or all active lockouts (admin only)
+      operationId: unlockAdminSecurityLockout
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUnlockRequest"
+      responses:
+        "200":
+          description: Lockouts cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared]
+                properties:
+                  cleared:
+                    type: integer
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
 

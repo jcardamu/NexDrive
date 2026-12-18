@@ -13,6 +13,10 @@ CREATE TABLE system_settings (
     default_quota_bytes BIGINT NOT NULL DEFAULT 10737418240 CHECK (default_quota_bytes >= 0),
     max_upload_chunk_mb INTEGER NOT NULL DEFAULT 10 CHECK (max_upload_chunk_mb BETWEEN 1 AND 100),
     trash_retention_days INTEGER NOT NULL DEFAULT 30 CHECK (trash_retention_days >= 1),
+    require_2fa_for_admins BOOLEAN NOT NULL DEFAULT FALSE,
+    require_2fa_for_all BOOLEAN NOT NULL DEFAULT FALSE,
+    public_link_max_ttl_days INT NULL CHECK (public_link_max_ttl_days IS NULL OR public_link_max_ttl_days >= 1),
+    public_link_require_password BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -30,15 +34,52 @@ CREATE TABLE users (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     storage_quota_bytes BIGINT NULL CHECK (storage_quota_bytes IS NULL OR storage_quota_bytes >= 0),
     storage_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (storage_used_bytes >= 0),
+    totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    totp_secret_enc TEXT NULL,
+    totp_last_used_step BIGINT NULL,
+    totp_pending_secret_enc TEXT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE UNIQUE INDEX idx_users_email_lower ON users (LOWER(email));
 
+CREATE TABLE user_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    family_id UUID NOT NULL,
+    refresh_token_hash TEXT NOT NULL UNIQUE,
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    absolute_expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ NULL,
+    sudo_verified_at TIMESTAMPTZ NULL
+);
+
+CREATE INDEX idx_user_sessions_user_id ON user_sessions (user_id);
+CREATE INDEX idx_user_sessions_family_id ON user_sessions (family_id);
+CREATE INDEX idx_user_sessions_abs_expires ON user_sessions (absolute_expires_at);
+CREATE INDEX idx_user_sessions_active ON user_sessions (user_id, last_active_at DESC) WHERE revoked_at IS NULL;
+
+CREATE TABLE user_recovery_codes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_user_recovery_codes_user_id ON user_recovery_codes (user_id);
+CREATE INDEX idx_user_recovery_codes_unused ON user_recovery_codes (user_id) WHERE used_at IS NULL;
+
+-- Refresh token rotation chain (linked to user_sessions & family_id for reuse detection).
 CREATE TABLE refresh_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id UUID NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
+    family_id UUID NULL,
     token_hash TEXT NOT NULL UNIQUE,
     expires_at TIMESTAMPTZ NOT NULL,
     revoked_at TIMESTAMPTZ NULL,
@@ -49,6 +90,7 @@ CREATE TABLE refresh_tokens (
 
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens (user_id);
 CREATE INDEX idx_refresh_tokens_expires_at ON refresh_tokens (expires_at);
+CREATE INDEX idx_refresh_tokens_family_id ON refresh_tokens (family_id);
 
 -- ---------------------------------------------------------------------------
 -- 3. Spaces & Memberships
@@ -92,6 +134,8 @@ CREATE TABLE nodes (
     sha256 TEXT NULL,
     current_version_id UUID NULL,
     thumbnail_status TEXT NOT NULL DEFAULT 'none' CHECK (thumbnail_status IN ('none', 'pending', 'ready', 'failed')),
+    scan_status TEXT NOT NULL DEFAULT 'clean' CHECK (scan_status IN ('pending', 'clean', 'infected', 'error', 'skipped')),
+    quarantined_at TIMESTAMPTZ NULL,
     created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
     trashed_at TIMESTAMPTZ NULL,
     trashed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
@@ -113,6 +157,7 @@ CREATE INDEX idx_nodes_space_parent_active ON nodes (space_id, parent_id) WHERE 
 CREATE INDEX idx_nodes_space_trashed ON nodes (space_id, trashed_at) WHERE trashed_at IS NOT NULL;
 CREATE INDEX idx_nodes_recent ON nodes (space_id, updated_at DESC) WHERE trashed_at IS NULL AND is_folder = FALSE;
 CREATE INDEX idx_nodes_created_by ON nodes (created_by);
+CREATE INDEX idx_nodes_scan_status ON nodes (scan_status) WHERE scan_status != 'clean';
 
 CREATE TABLE node_versions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -245,3 +290,23 @@ CREATE TABLE activity_logs (
 
 CREATE INDEX idx_activity_logs_space_created ON activity_logs (space_id, created_at DESC);
 CREATE INDEX idx_activity_logs_node_id ON activity_logs (node_id) WHERE node_id IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- 9. Security Audit Logs (Phase 3 Zero-Trust Audit)
+-- ---------------------------------------------------------------------------
+CREATE TABLE security_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    severity TEXT NOT NULL CHECK (severity IN ('INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    event_type TEXT NOT NULL,
+    actor_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+    target_resource TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX idx_security_audit_logs_timestamp ON security_audit_logs (timestamp DESC);
+CREATE INDEX idx_security_audit_logs_event_type ON security_audit_logs (event_type);
+CREATE INDEX idx_security_audit_logs_severity ON security_audit_logs (severity);
+CREATE INDEX idx_security_audit_logs_actor_user_id ON security_audit_logs (actor_user_id);
