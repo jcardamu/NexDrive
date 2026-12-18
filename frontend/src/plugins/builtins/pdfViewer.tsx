@@ -7,6 +7,7 @@ import {
   Download,
   FilePenLine,
   Loader2,
+  Lock,
   Search,
   ZoomIn,
   ZoomOut,
@@ -14,6 +15,23 @@ import {
 import type { FilePlugin, PluginViewerProps } from '../types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+function isPdfPasswordError(err: unknown): { isPassword: boolean; incorrect: boolean } {
+  if (!err || typeof err !== 'object') {
+    return { isPassword: false, incorrect: false };
+  }
+  const rec = err as { name?: unknown; code?: unknown; message?: unknown };
+  const name = typeof rec.name === 'string' ? rec.name : '';
+  const code = typeof rec.code === 'number' ? rec.code : undefined;
+  const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+  if (name === 'PasswordException' || msg.includes('password')) {
+    return {
+      isPassword: true,
+      incorrect: code === 2 || msg.includes('incorrect'),
+    };
+  }
+  return { isPassword: false, incorrect: false };
+}
 
 const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   node,
@@ -29,11 +47,24 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   const [scale, setScale] = useState(1.25);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [submittedPassword, setSubmittedPassword] = useState<string | undefined>(undefined);
+  const [unlockSeq, setUnlockSeq] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchMatches, setSearchMatches] = useState<number[]>([]);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  useEffect(() => {
+    setPasswordInput('');
+    setSubmittedPassword(undefined);
+    setUnlockSeq(0);
+    setNeedsPassword(false);
+    setPasswordError(null);
+  }, [inlineUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,6 +78,7 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
     const task = pdfjsLib.getDocument({
       url: inlineUrl,
       withCredentials: true,
+      ...(submittedPassword !== undefined ? { password: submittedPassword } : {}),
     });
 
     task.promise
@@ -56,12 +88,25 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
           return;
         }
         loadedDoc = doc;
+        setNeedsPassword(false);
+        setPasswordError(null);
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         setLoading(false);
       })
       .catch((err) => {
         if (cancelled) return;
+        const pwInfo = isPdfPasswordError(err);
+        if (pwInfo.isPassword) {
+          setNeedsPassword(true);
+          setPasswordError(
+            pwInfo.incorrect ? 'Contraseña incorrecta, inténtalo de nuevo.' : null
+          );
+          setError(null);
+          setLoading(false);
+          return;
+        }
+        setNeedsPassword(false);
         setError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
         setLoading(false);
       });
@@ -74,7 +119,18 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
         void task.destroy();
       }
     };
-  }, [inlineUrl]);
+  }, [inlineUrl, submittedPassword, unlockSeq]);
+
+  const handlePasswordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passwordInput) {
+      setPasswordError('Introduce la contraseña del documento.');
+      return;
+    }
+    setPasswordError(null);
+    setSubmittedPassword(passwordInput);
+    setUnlockSeq((s) => s + 1);
+  };
 
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
@@ -284,7 +340,49 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
             Cargando documento PDF...
           </div>
         )}
-        {error && (
+        {!loading && needsPassword && (
+          <form
+            onSubmit={handlePasswordSubmit}
+            className="my-auto w-full max-w-sm rounded-xl border bg-card p-6 shadow-lg space-y-4 text-center"
+          >
+            <div className="mx-auto w-11 h-11 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold">Documento protegido con contraseña</h3>
+              <p className="text-xs text-muted-foreground">
+                Este documento PDF está protegido con contraseña. Introdúcela para visualizarlo.
+              </p>
+            </div>
+            <input
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Contraseña del PDF"
+              autoFocus
+              className="w-full rounded-lg border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            />
+            {passwordError && (
+              <p className="text-xs text-destructive">{passwordError}</p>
+            )}
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-95"
+              >
+                Abrir PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => ctx.downloadFile(node)}
+                className="px-4 py-2 rounded-lg border hover:bg-accent text-sm font-medium"
+              >
+                Descargar PDF
+              </button>
+            </div>
+          </form>
+        )}
+        {!loading && !needsPassword && error && (
           <div className="text-center my-auto space-y-3">
             <p className="text-sm text-destructive">{error}</p>
             <button
@@ -296,7 +394,7 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
             </button>
           </div>
         )}
-        {!loading && !error && (
+        {!loading && !needsPassword && !error && (
           <canvas
             ref={canvasRef}
             className="shadow-xl rounded bg-white"

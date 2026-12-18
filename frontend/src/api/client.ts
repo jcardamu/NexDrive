@@ -142,9 +142,11 @@ export function getCsrfTokenFromCookie(cookieStr?: string): string | null {
 
 let csrfPromise: Promise<string | null> | null = null;
 
-export async function ensureCsrfToken(): Promise<string | null> {
-  const existing = getCsrfTokenFromCookie();
-  if (existing) return existing;
+export async function ensureCsrfToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh) {
+    const existing = getCsrfTokenFromCookie();
+    if (existing) return existing;
+  }
 
   if (csrfPromise) return csrfPromise;
   csrfPromise = (async () => {
@@ -365,6 +367,21 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
             notifyAndClearSession(true);
           }
         }
+      }
+    }
+  }
+
+  if (res.status === 403) {
+    const errCode = await peekErrorCode(res);
+    if (errCode === 'CSRF_TOKEN_INVALID' && isMutation && !(init.body instanceof ReadableStream)) {
+      const freshCsrf = await ensureCsrfToken(true);
+      if (freshCsrf) {
+        const retryToken = useAuthStore.getState().accessToken;
+        res = await fetch(`${API_BASE}${path}`, {
+          ...init,
+          credentials: 'include',
+          headers: makeHeaders(retryToken, freshCsrf),
+        });
       }
     }
   }

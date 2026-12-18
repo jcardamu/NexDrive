@@ -88,6 +88,22 @@ func (h *Handler) requireSudoMode(ctx context.Context, sessionID uuid.UUID) (boo
 
 // GetAuthCSRF issues or refreshes a double-submit CSRF cookie and returns its token.
 func (h *Handler) GetAuthCSRF(w http.ResponseWriter, r *http.Request) {
+	cookieName := auth.CSRFCookieNameFor(h.Cfg.CookieSecure)
+	if c, err := r.Cookie(cookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		models.WriteJSON(w, http.StatusOK, models.CSRFTokenResponse{CSRFToken: strings.TrimSpace(c.Value)})
+		return
+	}
+	fallbackName := auth.CSRFCookieName
+	if !h.Cfg.CookieSecure {
+		fallbackName = auth.HostCSRFCookieName
+	}
+	if c, err := r.Cookie(fallbackName); err == nil && strings.TrimSpace(c.Value) != "" {
+		tok := strings.TrimSpace(c.Value)
+		auth.SetCSRFCookie(w, tok, h.Cfg.CookieSecure)
+		models.WriteJSON(w, http.StatusOK, models.CSRFTokenResponse{CSRFToken: tok})
+		return
+	}
+
 	token, err := security.GenerateCSRFToken()
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate CSRF token")
