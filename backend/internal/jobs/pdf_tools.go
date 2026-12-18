@@ -261,7 +261,7 @@ func (p *PdfProtectProcessor) Process(ctx context.Context, req ProcessRequest) (
 	}
 
 	_ = req.Report(ctx, 40)
-	if err := runQpdf(ctx, jobDir, outPath, "--encrypt", payload.UserPassword, ownerPw, "256", "--", inPath, outPath); err != nil {
+	if err := runQpdfEncrypt(ctx, jobDir, inPath, outPath, payload.UserPassword, ownerPw); err != nil {
 		return ProcessResult{}, fmt.Errorf("%w: %v", ErrSkipRetry, err)
 	}
 
@@ -326,7 +326,7 @@ func (p *PdfUnlockProcessor) Process(ctx context.Context, req ProcessRequest) (P
 	}
 
 	_ = req.Report(ctx, 40)
-	if err := runQpdf(ctx, jobDir, outPath, "--password="+payload.Password, "--decrypt", inPath, outPath); err != nil {
+	if err := runQpdfDecrypt(ctx, jobDir, inPath, outPath, payload.Password); err != nil {
 		return ProcessResult{}, fmt.Errorf("%w: %v", ErrSkipRetry, err)
 	}
 
@@ -821,6 +821,45 @@ func resolveSingleNodeID(primary uuid.UUID, fallback *uuid.UUID) uuid.UUID {
 		return *fallback
 	}
 	return uuid.Nil
+}
+
+func runQpdfEncrypt(ctx context.Context, jobDir, inPath, outPath, userPw, ownerPw string) error {
+	spec := map[string]any{
+		"inputFile":  inPath,
+		"outputFile": outPath,
+		"encrypt": map[string]any{
+			"userPassword":  userPw,
+			"ownerPassword": ownerPw,
+			"256bit":        map[string]any{},
+		},
+	}
+	return runQpdfJobJSON(ctx, jobDir, outPath, spec)
+}
+
+func runQpdfDecrypt(ctx context.Context, jobDir, inPath, outPath, password string) error {
+	spec := map[string]any{
+		"inputFile":  inPath,
+		"outputFile": outPath,
+		"password":   password,
+		"decrypt":    "",
+	}
+	return runQpdfJobJSON(ctx, jobDir, outPath, spec)
+}
+
+func runQpdfJobJSON(ctx context.Context, jobDir, outPath string, spec map[string]any) error {
+	jobFile, err := SafeJobFilePath(jobDir, ".json")
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(jobFile, raw, 0o600); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(jobFile) }()
+	return runQpdf(ctx, jobDir, outPath, "--job-json-file="+jobFile)
 }
 
 func runQpdf(ctx context.Context, jobDir, outPath string, args ...string) error {

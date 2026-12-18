@@ -7,6 +7,7 @@ import {
   Cloud,
   Download,
   Eye,
+  EyeOff,
   FolderUp,
   LayoutGrid,
   List,
@@ -47,6 +48,7 @@ export const PublicSharePage: React.FC = () => {
 
   const [publicAccessToken, setPublicAccessToken] = useState<string | undefined>(undefined);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
@@ -84,7 +86,7 @@ export const PublicSharePage: React.FC = () => {
     setPasswordError(null);
     setVerifying(true);
     try {
-      const res = await api.verifyPublicLinkPassword(token, password);
+      const res = await api.verifyPublicLinkPassword(token, password.trim());
       setPublicAccessToken(res.public_token);
       setPassword('');
     } catch (err) {
@@ -95,6 +97,8 @@ export const PublicSharePage: React.FC = () => {
             : 60;
         setLockoutRemaining(secs);
         setPasswordError(null);
+      } else if (err instanceof ApiError && err.code === 'INVALID_PASSWORD') {
+        setPasswordError('Contraseña incorrecta, inténtalo de nuevo.');
       } else {
         setPasswordError(
           err instanceof Error ? err.message : 'Contraseña incorrecta'
@@ -236,15 +240,29 @@ export const PublicSharePage: React.FC = () => {
                   </p>
                 )
               )}
-              <input
-                type="password"
-                required
-                autoFocus
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Contraseña"
-                className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  name="public_share_unlock_pw"
+                  autoComplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  required
+                  autoFocus
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Contraseña"
+                  className="w-full rounded-xl border bg-background px-3.5 py-2.5 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
               <button
                 type="submit"
                 disabled={verifying || lockoutRemaining > 0}

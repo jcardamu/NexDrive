@@ -216,7 +216,23 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
       })
       .catch((err) => {
         if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
+        const msg = err instanceof Error ? err.message : '';
+        const name =
+          err && typeof err === 'object' && 'name' in err
+            ? String((err as { name?: unknown }).name ?? '')
+            : '';
+        if (
+          name === 'PasswordException' ||
+          msg.toLowerCase().includes('password') ||
+          msg.toLowerCase().includes('encrypted') ||
+          msg.includes('Expected instance of')
+        ) {
+          setLoadError(
+            'Este documento PDF está protegido con contraseña. Para editarlo en PDF Studio, descífralo primero con clic derecho → Herramientas PDF → Desbloquear.'
+          );
+        } else {
+          setLoadError(msg || 'No se pudo cargar el PDF');
+        }
         setLoading(false);
       });
 
@@ -1470,7 +1486,16 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               <Loader2 className="w-5 h-5 animate-spin" /> Cargando PDF Studio...
             </div>
           ) : loadError ? (
-            <div className="my-auto text-sm text-destructive">{loadError}</div>
+            <div className="my-auto max-w-md text-center space-y-3 rounded-xl border bg-card p-6 shadow-sm">
+              <p className="text-sm text-destructive font-medium">{loadError}</p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg border hover:bg-accent text-xs font-medium"
+              >
+                Cerrar editor
+              </button>
+            </div>
           ) : currentPage ? (
             <div className="relative shadow-2xl bg-white rounded">
               <canvas ref={pdfCanvasRef} className="block rounded" />

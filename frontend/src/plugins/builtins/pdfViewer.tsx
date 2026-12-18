@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
   FilePenLine,
   Loader2,
   Lock,
@@ -50,6 +52,7 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   const [needsPassword, setNeedsPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submittedPassword, setSubmittedPassword] = useState<string | undefined>(undefined);
   const [unlockSeq, setUnlockSeq] = useState(0);
 
@@ -60,6 +63,7 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
 
   useEffect(() => {
     setPasswordInput('');
+    setShowPassword(false);
     setSubmittedPassword(undefined);
     setUnlockSeq(0);
     setNeedsPassword(false);
@@ -354,14 +358,28 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
                 Este documento PDF está protegido con contraseña. Introdúcela para visualizarlo.
               </p>
             </div>
-            <input
-              type="password"
-              value={passwordInput}
-              onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="Contraseña del PDF"
-              autoFocus
-              className="w-full rounded-lg border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                name="pdf_viewer_unlock_pw"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="Contraseña del PDF"
+                autoFocus
+                className="w-full rounded-lg border bg-background px-3 py-2 pr-9 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             {passwordError && (
               <p className="text-xs text-destructive">{passwordError}</p>
             )}

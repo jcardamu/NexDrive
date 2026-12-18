@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Globe,
   Link2,
   Loader2,
@@ -33,6 +35,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
   // Public link creation state
   const [linkPerm, setLinkPerm] = useState<'viewer' | 'upload'>('viewer');
   const [linkPassword, setLinkPassword] = useState('');
+  const [showLinkPassword, setShowLinkPassword] = useState(false);
   const [linkExpiry, setLinkExpiry] = useState('');
   const [creatingLink, setCreatingLink] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
@@ -284,14 +287,28 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
                 <option value="upload">Buzón de subida (File Drop)</option>
               )}
             </select>
-            <input
-              type="password"
-              value={linkPassword}
-              onChange={(e) => setLinkPassword(e.target.value)}
-              placeholder="Contraseña (opcional, ≥4)"
-              minLength={4}
-              className="rounded-lg border bg-background px-2.5 py-2 text-xs"
-            />
+            <div className="relative">
+              <input
+                type={showLinkPassword ? 'text' : 'password'}
+                name="public_link_new_pw"
+                autoComplete="new-password"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                value={linkPassword}
+                onChange={(e) => setLinkPassword(e.target.value)}
+                placeholder="Contraseña (opcional, ≥4)"
+                minLength={4}
+                className="w-full rounded-lg border bg-background px-2.5 py-2 pr-8 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => setShowLinkPassword((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                title={showLinkPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+              >
+                {showLinkPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
             <input
               type="datetime-local"
               value={linkExpiry}

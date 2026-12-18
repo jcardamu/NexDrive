@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Droplets,
+  Eye,
+  EyeOff,
   FileDown,
   Hash,
   KeyRound,
@@ -53,6 +55,9 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
   const [userPassword, setUserPassword] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [unlockPassword, setUnlockPassword] = useState('');
+  const [showUserPw, setShowUserPw] = useState(false);
+  const [showOwnerPw, setShowOwnerPw] = useState(false);
+  const [showUnlockPw, setShowUnlockPw] = useState(false);
 
   // Watermark
   const [wmText, setWmText] = useState('CONFIDENCIAL');
@@ -93,6 +98,9 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
     setUserPassword('');
     setOwnerPassword('');
     setUnlockPassword('');
+    setShowUserPw(false);
+    setShowOwnerPw(false);
+    setShowUnlockPw(false);
   }, [open, initialTab, node?.id]);
 
   if (!node) return null;
@@ -262,23 +270,51 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
               </div>
               <div className="space-y-1">
                 <label className="font-medium">Contraseña de apertura (usuario)</label>
-                <input
-                  type="password"
-                  required
-                  value={userPassword}
-                  onChange={(e) => setUserPassword(e.target.value)}
-                  className="w-full rounded-xl border bg-background px-3 py-2"
-                />
+                <div className="relative">
+                  <input
+                    type={showUserPw ? 'text' : 'password'}
+                    name="pdf_protect_user_pw"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    required
+                    value={userPassword}
+                    onChange={(e) => setUserPassword(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3 py-2 pr-9"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowUserPw((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    title={showUserPw ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    {showUserPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
               <div className="space-y-1">
                 <label className="font-medium">Contraseña de propietario (opcional)</label>
-                <input
-                  type="password"
-                  value={ownerPassword}
-                  onChange={(e) => setOwnerPassword(e.target.value)}
-                  placeholder="Igual a la contraseña de apertura si se omite"
-                  className="w-full rounded-xl border bg-background px-3 py-2"
-                />
+                <div className="relative">
+                  <input
+                    type={showOwnerPw ? 'text' : 'password'}
+                    name="pdf_protect_owner_pw"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    value={ownerPassword}
+                    onChange={(e) => setOwnerPassword(e.target.value)}
+                    placeholder="Igual a la contraseña de apertura si se omite"
+                    className="w-full rounded-xl border bg-background px-3 py-2 pr-9"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOwnerPw((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    title={showOwnerPw ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    {showOwnerPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -286,13 +322,27 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
           {tab === 'unlock' && (
             <div className="space-y-1">
               <label className="font-medium">Contraseña actual del PDF</label>
-              <input
-                type="password"
-                required
-                value={unlockPassword}
-                onChange={(e) => setUnlockPassword(e.target.value)}
-                className="w-full rounded-xl border bg-background px-3 py-2"
-              />
+              <div className="relative">
+                <input
+                  type={showUnlockPw ? 'text' : 'password'}
+                  name="pdf_unlock_pw"
+                  autoComplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  required
+                  value={unlockPassword}
+                  onChange={(e) => setUnlockPassword(e.target.value)}
+                  className="w-full rounded-xl border bg-background px-3 py-2 pr-9"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  title={showUnlockPw ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
+                  {showUnlockPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
           )}
 
