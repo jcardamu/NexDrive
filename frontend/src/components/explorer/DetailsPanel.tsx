@@ -131,7 +131,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
         >
           <NodeThumbnail
             node={node}
-            thumbnailUrl={api.getNodeThumbnailUrl(node.id)}
+            thumbnailUrl={api.getNodeThumbnailUrl(node.id, node.current_version_id ?? node.updated_at)}
           />
         </div>
       </div>

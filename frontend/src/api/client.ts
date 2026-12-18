@@ -366,12 +366,17 @@ export const api = {
       `/nodes/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/restore`,
       { method: 'POST' }
     ),
-  getNodeDownloadUrl: (id: string, inline = false) =>
-    `${API_BASE}/nodes/${encodeURIComponent(id)}/download${inline ? '?inline=true' : ''}`,
+  getNodeDownloadUrl: (id: string, inline = false, versionTag?: string | null) => {
+    const q = new URLSearchParams();
+    if (inline) q.set('inline', 'true');
+    if (versionTag) q.set('v', versionTag);
+    const qs = q.toString();
+    return `${API_BASE}/nodes/${encodeURIComponent(id)}/download${qs ? `?${qs}` : ''}`;
+  },
   getNodeVersionDownloadUrl: (id: string, versionId: string, inline = false) =>
     `${API_BASE}/nodes/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/download${inline ? '?inline=true' : ''}`,
-  getNodeThumbnailUrl: (id: string) =>
-    `${API_BASE}/nodes/${encodeURIComponent(id)}/thumbnail`,
+  getNodeThumbnailUrl: (id: string, versionTag?: string | null) =>
+    `${API_BASE}/nodes/${encodeURIComponent(id)}/thumbnail${versionTag ? `?v=${encodeURIComponent(versionTag)}` : ''}`,
   downloadNodesZip: async (nodeIds: string[], archiveName = 'nexdrive-archive.zip') => {
     const res = await apiFetchRaw('/nodes/download-zip', {
       method: 'POST',

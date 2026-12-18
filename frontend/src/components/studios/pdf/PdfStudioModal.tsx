@@ -185,7 +185,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     setLoading(true);
     setLoadError(null);
 
-    fetch(inlineUrl, { credentials: 'include' })
+    fetch(inlineUrl, { credentials: 'include', cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.arrayBuffer();
@@ -857,6 +857,15 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     targetParentId?: string | null,
     filename?: string
   ) => {
+    const fcActive = fabricCanvasRef.current;
+    if (fcActive) {
+      const activeObj = fcActive.getActiveObject();
+      if (activeObj && activeObj instanceof IText && activeObj.isEditing) {
+        activeObj.exitEditing();
+      }
+      fcActive.discardActiveObject();
+      fcActive.renderAll();
+    }
     syncActiveCanvasToPage();
     setSaving(true);
     try {
@@ -875,7 +884,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         acroValues,
         flattenForm,
       });
-      const blob = new Blob([compiledBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      const blob = new Blob([new Uint8Array(compiledBytes)], { type: 'application/pdf' });
 
       if (mode === 'replace') {
         await ctx.saveNodeContent(node, blob, {
@@ -903,6 +912,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         await api.completeUploadSession(session.id);
         void queryClient.invalidateQueries({ queryKey: ['nodes'] });
         void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+        void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
         toast.success(`Copia "${filename || copyName}" guardada`);
       }
 

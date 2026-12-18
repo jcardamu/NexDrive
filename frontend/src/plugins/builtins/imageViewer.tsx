@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   RotateCcw,
@@ -20,6 +20,10 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [error, setError] = useState(false);
+
+  useEffect(() => {
+    setError(false);
+  }, [inlineUrl]);
 
   const handleReset = () => {
     setZoom(1);
@@ -112,6 +116,7 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
           </div>
         ) : (
           <img
+            key={inlineUrl}
             src={inlineUrl}
             alt={node.name}
             onError={() => setError(true)}

@@ -674,6 +674,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       }
       const updated = await api.completeUploadSession(session.id);
       refreshNodes();
+      void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
+      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       return updated;
     },
     enqueueJob: async (type, inputNodeId, payload) => {
@@ -1131,7 +1134,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     <div className="h-32 w-full relative overflow-hidden border-b bg-muted/20">
                       <NodeThumbnail
                         node={node}
-                        thumbnailUrl={api.getNodeThumbnailUrl(node.id)}
+                        thumbnailUrl={api.getNodeThumbnailUrl(node.id, node.current_version_id ?? node.updated_at)}
                       />
 
                       {/* Selection indicator */}
@@ -1807,7 +1810,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         files={items}
         initialMode={previewMode}
         onSelectNode={(n) => {
-          setPreviewMode('view');
+          if (n.id !== previewNode?.id) {
+            setPreviewMode('view');
+          }
           setPreviewNode(n);
         }}
         onClose={() => {

@@ -89,12 +89,13 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   const editorPlugin = pluginRegistry.getEditor(node);
   const EditorComponent = editorPlugin?.Editor;
 
+  const versionTag = node.current_version_id ?? node.updated_at;
   const inlineUrl = getDownloadUrl
     ? getDownloadUrl(node, true)
-    : api.getNodeDownloadUrl(node.id, true);
+    : api.getNodeDownloadUrl(node.id, true, versionTag);
   const downloadUrl = getDownloadUrl
     ? getDownloadUrl(node, false)
-    : api.getNodeDownloadUrl(node.id, false);
+    : api.getNodeDownloadUrl(node.id, false, versionTag);
 
   const canEdit =
     !readOnly &&
@@ -133,8 +134,13 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
         await api.uploadChunk(session.id, i, blob.slice(start, end));
       }
       const updated = await api.completeUploadSession(session.id);
+      if ((options?.conflictStrategy ?? 'replace') === 'replace' && updated.id === targetNode.id) {
+        onSelectNode(updated);
+      }
       await queryClient.invalidateQueries({ queryKey: ['nodes'] });
       await queryClient.invalidateQueries({ queryKey: ['node-versions', targetNode.id] });
+      await queryClient.invalidateQueries({ queryKey: ['spaces'] });
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       return updated;
     },
     enqueueJob: async (type, inputNodeId, payload) => {

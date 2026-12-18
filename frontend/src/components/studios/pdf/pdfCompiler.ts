@@ -219,7 +219,8 @@ async function renderFabricOverlayToPngBytes(
   const visH = Math.max(1, page.canvasHeightPt);
   const multiplier = 3;
 
-  const sc = new StaticCanvas(undefined, {
+  const el = document.createElement('canvas');
+  const sc = new StaticCanvas(el, {
     width: visW,
     height: visH,
     enableRetinaScaling: false,

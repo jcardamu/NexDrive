@@ -180,6 +180,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   const [resizeWidth, setResizeWidth] = useState(0);
   const [resizeHeight, setResizeHeight] = useState(0);
   const [lockAspect, setLockAspect] = useState(true);
+  const [customResized, setCustomResized] = useState(false);
 
   // Adjustments state
   const [adj, setAdj] = useState<ImageAdjustments>(DEFAULT_ADJUSTMENTS);
@@ -212,7 +213,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     setLoading(true);
     setLoadError(null);
 
-    fetch(inlineUrl, { credentials: 'include' })
+    fetch(inlineUrl, { credentials: 'include', cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.blob();
@@ -265,13 +266,16 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   // Compute active crop rectangle in pixels relative to transformedCanvas
   const activeCropBox = useMemo<Area | null>(() => {
     if (!transformedCanvas) return null;
-    if (appliedCropPixels && aspectPreset !== 'free') {
-      return {
-        x: Math.max(0, Math.min(transformedCanvas.width - 1, appliedCropPixels.x)),
-        y: Math.max(0, Math.min(transformedCanvas.height - 1, appliedCropPixels.y)),
-        width: Math.max(1, Math.min(transformedCanvas.width, appliedCropPixels.width)),
-        height: Math.max(1, Math.min(transformedCanvas.height, appliedCropPixels.height)),
-      };
+    if (aspectPreset !== 'free') {
+      const box = appliedCropPixels ?? easyCropPixels;
+      if (box) {
+        return {
+          x: Math.max(0, Math.min(transformedCanvas.width - 1, box.x)),
+          y: Math.max(0, Math.min(transformedCanvas.height - 1, box.y)),
+          width: Math.max(1, Math.min(transformedCanvas.width, box.width)),
+          height: Math.max(1, Math.min(transformedCanvas.height, box.height)),
+        };
+      }
     }
     return {
       x: Math.round(freeCrop.x * transformedCanvas.width),
@@ -279,9 +283,9 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       width: Math.max(1, Math.round(freeCrop.w * transformedCanvas.width)),
       height: Math.max(1, Math.round(freeCrop.h * transformedCanvas.height)),
     };
-  }, [transformedCanvas, appliedCropPixels, aspectPreset, freeCrop]);
+  }, [transformedCanvas, appliedCropPixels, easyCropPixels, aspectPreset, freeCrop]);
 
-  // Sync resize dimensions when crop or rotation changes (if user hasn't manually overridden or on crop apply)
+  // Sync resize dimensions when crop or rotation changes unless user set custom pixel dimensions
   const syncResizeToCrop = useCallback(
     (crop: Area) => {
       setResizeWidth(Math.max(1, Math.round(crop.width)));
@@ -290,12 +294,18 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     []
   );
 
+  useEffect(() => {
+    if (!customResized && activeCropBox) {
+      syncResizeToCrop(activeCropBox);
+    }
+  }, [customResized, activeCropBox, syncResizeToCrop]);
+
   // Build final output canvas at target resizeWidth x resizeHeight
   const renderOutputCanvas = useCallback(
-    (maxDimension?: number): HTMLCanvasElement | null => {
+    (maxDimension?: number, ignoreShowOriginal = false): HTMLCanvasElement | null => {
       if (!imgEl || !transformedCanvas || !activeCropBox) return null;
 
-      if (showOriginal) {
+      if (showOriginal && !ignoreShowOriginal) {
         const c = document.createElement('canvas');
         const scale =
           maxDimension && Math.max(imgEl.naturalWidth, imgEl.naturalHeight) > maxDimension
@@ -379,7 +389,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     if (!imgEl || loading) return;
     setEstimating(true);
     const timer = window.setTimeout(() => {
-      const full = renderOutputCanvas();
+      const full = renderOutputCanvas(undefined, true);
       if (!full) {
         setEstimating(false);
         return;
@@ -440,6 +450,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   }, []);
 
   const handleApplyCrop = () => {
+    setCustomResized(false);
     if (aspectPreset !== 'free' && easyCropPixels) {
       setAppliedCropPixels(easyCropPixels);
       syncResizeToCrop(easyCropPixels);
@@ -464,6 +475,8 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     setAspectPreset('free');
     setFreeCrop({ x: 0, y: 0, w: 1, h: 1 });
     setAppliedCropPixels(null);
+    setCustomResized(false);
+    setShowOriginal(false);
     setAdj(DEFAULT_ADJUSTMENTS);
     if (imgEl) {
       setResizeWidth(imgEl.naturalWidth);
@@ -473,9 +486,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
   const exportFinalBlob = (): Promise<Blob> =>
     new Promise((resolve, reject) => {
-      const wasShowingOriginal = showOriginal;
-      if (wasShowingOriginal) setShowOriginal(false);
-      const canvas = renderOutputCanvas();
+      const canvas = renderOutputCanvas(undefined, true);
       if (!canvas) {
         reject(new Error('No se pudo generar la imagen'));
         return;
@@ -545,9 +556,6 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onMouseDown={() => setShowOriginal(true)}
-            onMouseUp={() => setShowOriginal(false)}
-            onMouseLeave={() => setShowOriginal(false)}
             onClick={() => setShowOriginal((v) => !v)}
             className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
               showOriginal ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
@@ -918,6 +926,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                         max={16384}
                         value={resizeWidth}
                         onChange={(e) => {
+                          setCustomResized(true);
                           const w = Math.max(1, Number(e.target.value) || 1);
                           setResizeWidth(w);
                           if (lockAspect && cropRatio > 0) {
@@ -935,6 +944,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                         max={16384}
                         value={resizeHeight}
                         onChange={(e) => {
+                          setCustomResized(true);
                           const h = Math.max(1, Number(e.target.value) || 1);
                           setResizeHeight(h);
                           if (lockAspect && cropRatio > 0) {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   File,
   FileArchive,
@@ -63,11 +63,17 @@ export const NodeThumbnail: React.FC<NodeThumbnailProps> = ({
   className,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [thumbnailUrl, node.thumbnail_status]);
+
   const canShowThumb = !node.is_folder && node.thumbnail_status === 'ready' && Boolean(thumbnailUrl) && !imgFailed;
 
   if (canShowThumb) {
     return (
       <img
+        key={thumbnailUrl}
         src={thumbnailUrl}
         alt={node.name}
         loading="lazy"

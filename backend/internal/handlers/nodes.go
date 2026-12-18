@@ -2187,6 +2187,7 @@ func (h *Handler) DownloadNodeVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inline := strings.EqualFold(r.URL.Query().Get("inline"), "true") || r.URL.Query().Get("inline") == "1"
+	w.Header().Set("Cache-Control", "no-cache")
 	if err := storage.ServeFileContent(w, r, diskPath, node.Name, node.MimeType, modTime, inline); err != nil {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File content not found on disk")
 	}
@@ -2224,6 +2225,7 @@ func (h *Handler) DownloadNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inline := strings.EqualFold(r.URL.Query().Get("inline"), "true") || r.URL.Query().Get("inline") == "1"
+	w.Header().Set("Cache-Control", "no-cache")
 	if err := storage.ServeFileContent(w, r, diskPath, node.Name, node.MimeType, node.UpdatedAt, inline); err != nil {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File not found on disk")
 	}
