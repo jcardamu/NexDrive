@@ -1,0 +1,1609 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  Copy,
+  Download,
+  FolderInput,
+  FolderPlus,
+  Info,
+  LayoutGrid,
+  List,
+  Loader2,
+  MoreVertical,
+  Pencil,
+  Puzzle,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  Star,
+  Trash2,
+  Upload,
+  UploadCloud,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { api } from '@/api/client';
+import { formatBytes, formatRelativeDate } from '@/lib/format';
+import { extractFilesFromDataTransfer, type TraversedFile } from '@/lib/uploadTraversal';
+import { pluginRegistry, type PluginContext } from '@/plugins';
+import { useAuthStore } from '@/stores/authStore';
+import { useUploadStore } from '@/stores/uploadStore';
+import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
+import { CreateFolderModal } from '@/components/modals/CreateFolderModal';
+import { RenameModal } from '@/components/modals/RenameModal';
+import { DestinationModal } from '@/components/modals/DestinationModal';
+import { ShareModal } from '@/components/modals/ShareModal';
+import { DetailsPanel } from './DetailsPanel';
+import { LightboxModal } from './LightboxModal';
+import type {
+  BreadcrumbItem,
+  DriveNode,
+  DriveView,
+  ProcessorDescriptor,
+  SortField,
+  SortOrder,
+} from '@/types/api';
+
+interface FileExplorerProps {
+  title: string;
+  view: DriveView;
+  spaceId?: string;
+  parentId?: string | null;
+  onNavigateFolder?: (folderId: string | null) => void;
+  /** Allow creating folders & uploading into the current view */
+  canCreateHere?: boolean;
+  /** Triggered from sidebar "+ Nuevo" */
+  externalCreateFolderOpen?: boolean;
+  onExternalCreateFolderOpenChange?: (open: boolean) => void;
+  onTriggerFileUpload?: () => void;
+  onTriggerFolderUpload?: () => void;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  node: DriveNode | null; // null = empty workspace menu
+}
+
+interface MarqueeRect {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+}
+
+export const FileExplorer: React.FC<FileExplorerProps> = ({
+  title,
+  view,
+  spaceId,
+  parentId = null,
+  onNavigateFolder,
+  canCreateHere = false,
+  externalCreateFolderOpen,
+  onExternalCreateFolderOpenChange,
+  onTriggerFileUpload,
+  onTriggerFolderUpload,
+}) => {
+  const queryClient = useQueryClient();
+  const systemStatus = useAuthStore((s) => s.systemStatus);
+  const enqueue = useUploadStore((s) => s.enqueue);
+
+  const [layout, setLayout] = useState<'grid' | 'list'>(() => {
+    const saved = window.localStorage.getItem('nexdrive_layout');
+    return saved === 'list' ? 'list' : 'grid';
+  });
+  const [sort, setSort] = useState<SortField>('name');
+  const [order, setOrder] = useState<SortOrder>('asc');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [previewNode, setPreviewNode] = useState<DriveNode | null>(null);
+
+  const [internalCreateFolderOpen, setInternalCreateFolderOpen] = useState(false);
+  const createFolderOpen = externalCreateFolderOpen ?? internalCreateFolderOpen;
+  const setCreateFolderOpen = onExternalCreateFolderOpenChange ?? setInternalCreateFolderOpen;
+
+  const [renameNode, setRenameNode] = useState<DriveNode | null>(null);
+  const [shareNode, setShareNode] = useState<DriveNode | null>(null);
+  const [destModal, setDestModal] = useState<{
+    open: boolean;
+    mode: 'move' | 'copy';
+    nodeIds: string[];
+  }>({ open: false, mode: 'move', nodeIds: [] });
+
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [dragOverDesktop, setDragOverDesktop] = useState(false);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  // Marquee selection
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
+
+  const nodesQuery = useQuery({
+    queryKey: ['nodes', view, spaceId ?? '', parentId ?? '', sort, order],
+    queryFn: () =>
+      api.listNodes({
+        space_id: spaceId,
+        parent_id: parentId ?? undefined,
+        view,
+        sort,
+        order,
+        limit: 200,
+      }),
+    enabled: view !== 'files' || Boolean(spaceId),
+  });
+
+  const processorsQuery = useQuery({
+    queryKey: ['job-processors'],
+    queryFn: () => api.listJobProcessors(),
+    staleTime: 60_000,
+  });
+
+  const items = useMemo(() => nodesQuery.data?.items ?? [], [nodesQuery.data]);
+  const breadcrumbs: BreadcrumbItem[] = nodesQuery.data?.breadcrumbs ?? [];
+  const enabledProcessors: ProcessorDescriptor[] = useMemo(
+    () => (processorsQuery.data?.items ?? []).filter((p) => p.enabled),
+    [processorsQuery.data]
+  );
+
+  // Reset selection when navigating
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setLastSelectedIdx(null);
+    setContextMenu(null);
+  }, [view, spaceId, parentId]);
+
+  useEffect(() => {
+    window.localStorage.setItem('nexdrive_layout', layout);
+  }, [layout]);
+
+  const selectedNodes = useMemo(
+    () => items.filter((n) => selectedIds.has(n.id)),
+    [items, selectedIds]
+  );
+
+  const activeDetailNode =
+    selectedNodes.length === 1 ? selectedNodes[0] : null;
+
+  const toggleSort = (field: SortField) => {
+    if (sort === field) {
+      setOrder((o) => (o === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSort(field);
+      setOrder(field === 'updated_at' || field === 'size' ? 'desc' : 'asc');
+    }
+  };
+
+  const refreshNodes = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+    void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+    void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+  }, [queryClient]);
+
+  const handleOpenNode = useCallback(
+    (node: DriveNode) => {
+      if (view === 'trash') {
+        toast.info('Restaura el elemento para abrirlo.');
+        return;
+      }
+      if (node.is_folder) {
+        if (onNavigateFolder) {
+          onNavigateFolder(node.id);
+        }
+      } else {
+        setPreviewNode(node);
+      }
+    },
+    [view, onNavigateFolder]
+  );
+
+  const handleDownloadNodes = useCallback(async (nodes: DriveNode[]) => {
+    if (nodes.length === 0) return;
+    if (nodes.length === 1 && !nodes[0].is_folder) {
+      const a = document.createElement('a');
+      a.href = api.getNodeDownloadUrl(nodes[0].id, false);
+      a.download = nodes[0].name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    try {
+      const archiveName =
+        nodes.length === 1 ? `${nodes[0].name}.zip` : 'nexdrive-seleccion.zip';
+      await api.downloadNodesZip(
+        nodes.map((n) => n.id),
+        archiveName
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error descargando ZIP');
+    }
+  }, []);
+
+  const handleTrashNodes = useCallback(
+    async (nodes: DriveNode[]) => {
+      if (nodes.length === 0) return;
+      try {
+        if (nodes.length === 1) {
+          await api.deleteNode(nodes[0].id, false);
+        } else {
+          await api.batchNodes({
+            action: 'trash',
+            node_ids: nodes.map((n) => n.id),
+          });
+        }
+        setSelectedIds(new Set());
+        toast.success(
+          nodes.length === 1
+            ? `"${nodes[0].name}" movido a la papelera`
+            : `${nodes.length} elementos movidos a la papelera`
+        );
+        refreshNodes();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Error al mover a papelera');
+      }
+    },
+    [refreshNodes]
+  );
+
+  const handlePermanentDelete = useCallback(
+    async (nodes: DriveNode[]) => {
+      if (nodes.length === 0) return;
+      const confirmed = window.confirm(
+        nodes.length === 1
+          ? `¿Eliminar permanentemente "${nodes[0].name}"? Esta acción no se puede deshacer.`
+          : `¿Eliminar permanentemente ${nodes.length} elementos? Esta acción no se puede deshacer.`
+      );
+      if (!confirmed) return;
+      try {
+        if (nodes.length === 1) {
+          await api.deleteNode(nodes[0].id, true);
+        } else {
+          await api.batchNodes({
+            action: 'delete',
+            node_ids: nodes.map((n) => n.id),
+          });
+        }
+        setSelectedIds(new Set());
+        toast.success('Eliminado permanentemente');
+        refreshNodes();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Error al eliminar');
+      }
+    },
+    [refreshNodes]
+  );
+
+  const handleRestoreNodes = useCallback(
+    async (nodes: DriveNode[]) => {
+      if (nodes.length === 0) return;
+      try {
+        if (nodes.length === 1) {
+          await api.restoreTrashedNode(nodes[0].id);
+        } else {
+          await api.batchNodes({
+            action: 'restore',
+            node_ids: nodes.map((n) => n.id),
+          });
+        }
+        setSelectedIds(new Set());
+        toast.success('Elementos restaurados');
+        refreshNodes();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Error al restaurar');
+      }
+    },
+    [refreshNodes]
+  );
+
+  const handleEmptyTrash = async () => {
+    const confirmed = window.confirm(
+      '¿Vaciar toda la papelera? Todos los archivos y carpetas se eliminarán permanentemente.'
+    );
+    if (!confirmed) return;
+    try {
+      await api.emptyTrash(spaceId);
+      toast.success('Papelera vaciada');
+      refreshNodes();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al vaciar papelera');
+    }
+  };
+
+  const handleToggleStar = async (nodes: DriveNode[], star: boolean) => {
+    if (nodes.length === 0) return;
+    try {
+      if (nodes.length === 1) {
+        if (star) await api.starNode(nodes[0].id);
+        else await api.unstarNode(nodes[0].id);
+      } else {
+        await api.batchNodes({
+          action: star ? 'star' : 'unstar',
+          node_ids: nodes.map((n) => n.id),
+        });
+      }
+      toast.success(star ? 'Añadido a destacados' : 'Quitado de destacados');
+      refreshNodes();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al actualizar destacados');
+    }
+  };
+
+  const handleMoveToTarget = useCallback(
+    async (nodeIds: string[], targetSpaceId: string, targetParentId: string | null) => {
+      try {
+        if (nodeIds.length === 1) {
+          await api.updateNode(nodeIds[0], {
+            space_id: targetSpaceId,
+            parent_id: targetParentId,
+          });
+        } else {
+          await api.batchNodes({
+            action: 'move',
+            node_ids: nodeIds,
+            target_space_id: targetSpaceId,
+            target_parent_id: targetParentId,
+          });
+        }
+        setSelectedIds(new Set());
+        toast.success('Elemento(s) movido(s)');
+        refreshNodes();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo mover');
+      }
+    },
+    [refreshNodes]
+  );
+
+  const enqueueTraversedFiles = useCallback(
+    (traversed: TraversedFile[]) => {
+      if (!spaceId || traversed.length === 0) return;
+      const chunkBytes = (systemStatus?.max_upload_chunk_mb ?? 10) * 1024 * 1024;
+      const existingNames = new Set(
+        items.filter((i) => !i.is_folder).map((i) => i.name.toLowerCase())
+      );
+
+      enqueue(
+        traversed.map(({ file, relativePath }) => {
+          const isDirectSingle = !relativePath;
+          const hasConflict =
+            isDirectSingle && existingNames.has(file.name.toLowerCase());
+          return {
+            file,
+            spaceId,
+            parentId,
+            relativePath,
+            chunkSize: chunkBytes,
+            conflictStrategy: hasConflict ? 'fail' : 'rename',
+            initialStatus: hasConflict ? 'conflict' : 'queued',
+          };
+        })
+      );
+    },
+    [spaceId, parentId, systemStatus, items, enqueue]
+  );
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (previewNode || renameNode || shareNode || createFolderOpen || destModal.open) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setSelectedIds(new Set());
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedIds(new Set(items.map((n) => n.id)));
+      } else if (e.key === 'Delete' && selectedNodes.length > 0) {
+        e.preventDefault();
+        if (view === 'trash') {
+          void handlePermanentDelete(selectedNodes);
+        } else {
+          void handleTrashNodes(selectedNodes);
+        }
+      } else if (e.key === 'F2' && selectedNodes.length === 1 && view !== 'trash') {
+        e.preventDefault();
+        setRenameNode(selectedNodes[0]);
+      } else if (e.key === 'Enter' && selectedNodes.length === 1) {
+        e.preventDefault();
+        handleOpenNode(selectedNodes[0]);
+      } else if (
+        (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') &&
+        items.length > 0
+      ) {
+        e.preventDefault();
+        const delta = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+        const current = lastSelectedIdx ?? -1;
+        const nextIdx = Math.max(0, Math.min(items.length - 1, current + delta));
+        setSelectedIds(new Set([items[nextIdx].id]));
+        setLastSelectedIdx(nextIdx);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    items,
+    selectedNodes,
+    lastSelectedIdx,
+    view,
+    previewNode,
+    renameNode,
+    shareNode,
+    createFolderOpen,
+    destModal.open,
+    handleTrashNodes,
+    handlePermanentDelete,
+    handleOpenNode,
+  ]);
+
+  // Close context menu on global click
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [contextMenu]);
+
+  // Item click selection logic (Single, Ctrl/Cmd toggle, Shift range)
+  const handleItemClick = (e: React.MouseEvent, node: DriveNode, idx: number) => {
+    e.stopPropagation();
+    setContextMenu(null);
+    if (e.shiftKey && lastSelectedIdx !== null) {
+      const start = Math.min(lastSelectedIdx, idx);
+      const end = Math.max(lastSelectedIdx, idx);
+      const next = new Set(e.ctrlKey || e.metaKey ? selectedIds : []);
+      for (let i = start; i <= end; i++) {
+        next.add(items[i].id);
+      }
+      setSelectedIds(next);
+    } else if (e.ctrlKey || e.metaKey) {
+      const next = new Set(selectedIds);
+      if (next.has(node.id)) next.delete(node.id);
+      else next.add(node.id);
+      setSelectedIds(next);
+      setLastSelectedIdx(idx);
+    } else {
+      setSelectedIds(new Set([node.id]));
+      setLastSelectedIdx(idx);
+    }
+  };
+
+  // Drag & Drop (Internal move & Desktop file/folder drop)
+  const handleWorkspaceDragOver = (e: React.DragEvent) => {
+    if (!canCreateHere) return;
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      setDragOverDesktop(true);
+    }
+  };
+
+  const handleWorkspaceDragLeave = (e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setDragOverDesktop(false);
+    }
+  };
+
+  const handleWorkspaceDrop = async (e: React.DragEvent) => {
+    setDragOverDesktop(false);
+    if (!canCreateHere) return;
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      const traversed = await extractFilesFromDataTransfer(e.dataTransfer);
+      enqueueTraversedFiles(traversed);
+    }
+  };
+
+  const handleItemDragStart = (e: React.DragEvent, node: DriveNode) => {
+    const ids = selectedIds.has(node.id) ? Array.from(selectedIds) : [node.id];
+    e.dataTransfer.setData('application/x-nexdrive-nodes', JSON.stringify(ids));
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleFolderOrBreadcrumbDrop = async (
+    e: React.DragEvent,
+    targetFolderId: string | null
+  ) => {
+    setDropTargetId(null);
+    const raw = e.dataTransfer.getData('application/x-nexdrive-nodes');
+    if (!raw || !spaceId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const nodeIds = JSON.parse(raw) as string[];
+      const filtered = nodeIds.filter((id) => id !== targetFolderId);
+      if (filtered.length > 0) {
+        await handleMoveToTarget(filtered, spaceId, targetFolderId);
+      }
+    } catch {
+      // ignore invalid drag payload
+    }
+  };
+
+  // Marquee drag box
+  const handleWorkspaceMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('[data-node-item]')) return;
+    if (!workspaceRef.current) return;
+    const rect = workspaceRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left + workspaceRef.current.scrollLeft;
+    const y = e.clientY - rect.top + workspaceRef.current.scrollTop;
+    setMarquee({ startX: x, startY: y, currentX: x, currentY: y });
+    if (!e.ctrlKey && !e.metaKey) {
+      setSelectedIds(new Set());
+    }
+  };
+
+  useEffect(() => {
+    if (!marquee) return;
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if (!workspaceRef.current) return;
+      const rect = workspaceRef.current.getBoundingClientRect();
+      const x = ev.clientX - rect.left + workspaceRef.current.scrollLeft;
+      const y = ev.clientY - rect.top + workspaceRef.current.scrollTop;
+      const nextRect: MarqueeRect = { ...marquee, currentX: x, currentY: y };
+      setMarquee(nextRect);
+
+      const left = Math.min(nextRect.startX, nextRect.currentX);
+      const top = Math.min(nextRect.startY, nextRect.currentY);
+      const right = Math.max(nextRect.startX, nextRect.currentX);
+      const bottom = Math.max(nextRect.startY, nextRect.currentY);
+
+      if (right - left < 6 && bottom - top < 6) return;
+
+      const hitIds = new Set<string>();
+      itemRefs.current.forEach((el, id) => {
+        const er = el.getBoundingClientRect();
+        const elLeft = er.left - rect.left + workspaceRef.current!.scrollLeft;
+        const elTop = er.top - rect.top + workspaceRef.current!.scrollTop;
+        const elRight = elLeft + er.width;
+        const elBottom = elTop + er.height;
+        if (elLeft < right && elRight > left && elTop < bottom && elBottom > top) {
+          hitIds.add(id);
+        }
+      });
+      setSelectedIds(hitIds);
+    };
+
+    const onMouseUp = () => {
+      setMarquee(null);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [marquee]);
+
+  const pluginCtxForActions: PluginContext = {
+    saveNodeContent: async (node, blob, options) => {
+      const chunkBytes = (systemStatus?.max_upload_chunk_mb ?? 10) * 1024 * 1024;
+      const session = await api.createUploadSession({
+        space_id: node.space_id,
+        parent_id: node.parent_id,
+        relative_path: '',
+        filename: options?.filename ?? node.name,
+        mime_type: options?.mimeType ?? node.mime_type,
+        total_size: blob.size,
+        chunk_size: chunkBytes,
+        conflict_strategy: options?.conflictStrategy ?? 'replace',
+      });
+      for (let i = 0; i < session.total_chunks; i++) {
+        const s = i * session.chunk_size;
+        const end = Math.min(blob.size, s + session.chunk_size);
+        await api.uploadChunk(session.id, i, blob.slice(s, end));
+      }
+      const updated = await api.completeUploadSession(session.id);
+      refreshNodes();
+      return updated;
+    },
+    enqueueJob: async (type, inputNodeId, payload) => {
+      await api.createJob({ type, input_node_id: inputNodeId, payload_json: payload });
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    },
+    toast: (msg, variant = 'info') => {
+      if (variant === 'success') toast.success(msg);
+      else if (variant === 'error') toast.error(msg);
+      else toast.info(msg);
+    },
+    closeModal: () => setPreviewNode(null),
+    downloadFile: (node) => void handleDownloadNodes([node]),
+  };
+
+  const canWriteSelection = selectedNodes.every(
+    (n) => n.effective_permission === 'manager' || n.effective_permission === 'editor'
+  );
+  const canDeleteSelection = selectedNodes.every(
+    (n) => n.effective_permission === 'manager' || n.effective_permission === 'editor'
+  );
+
+  const marqueeStyle = marquee
+    ? {
+        left: Math.min(marquee.startX, marquee.currentX),
+        top: Math.min(marquee.startY, marquee.currentY),
+        width: Math.abs(marquee.currentX - marquee.startX),
+        height: Math.abs(marquee.currentY - marquee.startY),
+      }
+    : null;
+
+  return (
+    <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Sub-header: Breadcrumbs + View/Details Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b bg-card/40">
+          <div className="flex items-center gap-1 text-sm font-medium min-w-0 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => onNavigateFolder?.(null)}
+              onDragOver={(e) => {
+                if (view === 'files' && e.dataTransfer.types.includes('application/x-nexdrive-nodes')) {
+                  e.preventDefault();
+                  setDropTargetId('__root__');
+                }
+              }}
+              onDragLeave={() => setDropTargetId(null)}
+              onDrop={(e) => handleFolderOrBreadcrumbDrop(e, null)}
+              className={`px-2 py-1 rounded-lg transition-colors shrink-0 ${
+                dropTargetId === '__root__'
+                  ? 'bg-primary/20 text-primary ring-2 ring-primary'
+                  : 'hover:bg-accent'
+              }`}
+            >
+              {title}
+            </button>
+            {view === 'files' &&
+              breadcrumbs.map((crumb) => (
+                <React.Fragment key={crumb.id}>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => onNavigateFolder?.(crumb.id)}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer.types.includes('application/x-nexdrive-nodes')) {
+                        e.preventDefault();
+                        setDropTargetId(crumb.id);
+                      }
+                    }}
+                    onDragLeave={() => setDropTargetId(null)}
+                    onDrop={(e) => handleFolderOrBreadcrumbDrop(e, crumb.id)}
+                    className={`px-2 py-1 rounded-lg transition-colors truncate max-w-[180px] ${
+                      dropTargetId === crumb.id
+                        ? 'bg-primary/20 text-primary ring-2 ring-primary'
+                        : 'hover:bg-accent'
+                    }`}
+                  >
+                    {crumb.name}
+                  </button>
+                </React.Fragment>
+              ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {view === 'trash' && items.length > 0 && (
+              <button
+                type="button"
+                onClick={handleEmptyTrash}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-destructive text-destructive-foreground text-xs font-medium hover:opacity-90"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Vaciar papelera
+              </button>
+            )}
+
+            {canCreateHere && (
+              <div className="hidden sm:flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCreateFolderOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" /> Carpeta
+                </button>
+                {onTriggerFileUpload && (
+                  <button
+                    type="button"
+                    onClick={onTriggerFileUpload}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> Subir
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={refreshNodes}
+              className="p-1.5 rounded-lg border hover:bg-accent text-muted-foreground hover:text-foreground"
+              title="Actualizar"
+            >
+              <RefreshCw className={`w-4 h-4 ${nodesQuery.isFetching ? 'animate-spin' : ''}`} />
+            </button>
+
+            <div className="inline-flex rounded-lg border p-0.5 bg-muted/40">
+              <button
+                type="button"
+                onClick={() => setLayout('grid')}
+                className={`p-1.5 rounded-md ${
+                  layout === 'grid' ? 'bg-background shadow-xs text-foreground' : 'text-muted-foreground'
+                }`}
+                title="Vista cuadrícula"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayout('list')}
+                className={`p-1.5 rounded-md ${
+                  layout === 'list' ? 'bg-background shadow-xs text-foreground' : 'text-muted-foreground'
+                }`}
+                title="Vista lista"
+              >
+                <List className="w-4 h-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDetailsOpen((o) => !o)}
+              className={`p-1.5 rounded-lg border transition-colors ${
+                detailsOpen
+                  ? 'bg-primary text-primary-foreground border-primary'
+                  : 'hover:bg-accent text-muted-foreground hover:text-foreground'
+              }`}
+              title="Panel de detalles (i)"
+            >
+              <Info className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Dynamic Contextual Selection Toolbar */}
+        {selectedNodes.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 bg-primary/10 border-b text-xs">
+            <div className="flex items-center gap-2 font-medium">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="p-1 rounded hover:bg-primary/15"
+                title="Limpiar selección (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <span>
+                {selectedNodes.length} seleccionado{selectedNodes.length > 1 ? 's' : ''}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {view === 'trash' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestoreNodes(selectedNodes)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Restaurar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePermanentDelete(selectedNodes)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-destructive text-destructive-foreground font-medium hover:opacity-90"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Eliminar definitivamente
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadNodes(selectedNodes)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {selectedNodes.length > 1 || selectedNodes[0].is_folder
+                      ? 'Descargar ZIP'
+                      : 'Descargar'}
+                  </button>
+
+                  {selectedNodes.length === 1 && canWriteSelection && (
+                    <button
+                      type="button"
+                      onClick={() => setShareNode(selectedNodes[0])}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <Share2 className="w-3.5 h-3.5" /> Compartir
+                    </button>
+                  )}
+
+                  {canWriteSelection && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDestModal({
+                          open: true,
+                          mode: 'move',
+                          nodeIds: selectedNodes.map((n) => n.id),
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <FolderInput className="w-3.5 h-3.5" /> Mover
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDestModal({
+                        open: true,
+                        mode: 'copy',
+                        nodeIds: selectedNodes.map((n) => n.id),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copiar
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleToggleStar(
+                        selectedNodes,
+                        selectedNodes.some((n) => !n.is_starred)
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                  >
+                    <Star className="w-3.5 h-3.5" />
+                    {selectedNodes.some((n) => !n.is_starred) ? 'Destacar' : 'Quitar'}
+                  </button>
+
+                  {selectedNodes.length === 1 && canWriteSelection && (
+                    <button
+                      type="button"
+                      onClick={() => setRenameNode(selectedNodes[0])}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Renombrar
+                    </button>
+                  )}
+
+                  {canDeleteSelection && (
+                    <button
+                      type="button"
+                      onClick={() => void handleTrashNodes(selectedNodes)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-destructive hover:text-destructive-foreground font-medium transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Papelera
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Workspace Canvas */}
+        <div
+          ref={workspaceRef}
+          onDragOver={handleWorkspaceDragOver}
+          onDragLeave={handleWorkspaceDragLeave}
+          onDrop={handleWorkspaceDrop}
+          onMouseDown={handleWorkspaceMouseDown}
+          onContextMenu={(e) => {
+            if ((e.target as HTMLElement).closest('[data-node-item]')) return;
+            e.preventDefault();
+            setContextMenu({ x: e.clientX, y: e.clientY, node: null });
+          }}
+          className="relative flex-1 overflow-y-auto p-5 select-none"
+        >
+          {/* Desktop Drop Overlay */}
+          {dragOverDesktop && (
+            <div className="absolute inset-3 z-30 rounded-2xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-xs flex flex-col items-center justify-center gap-2 pointer-events-none">
+              <UploadCloud className="w-12 h-12 text-primary animate-bounce" />
+              <p className="text-sm font-semibold text-primary">
+                Suelta archivos o carpetas aquí para subirlos
+              </p>
+            </div>
+          )}
+
+          {/* Marquee Box */}
+          {marqueeStyle && marqueeStyle.width > 4 && marqueeStyle.height > 4 && (
+            <div
+              style={marqueeStyle}
+              className="absolute z-20 border border-primary bg-primary/15 rounded pointer-events-none"
+            />
+          )}
+
+          {nodesQuery.isLoading ? (
+            <div className="h-64 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="w-5 h-5 animate-spin" /> Cargando archivos...
+            </div>
+          ) : items.length === 0 ? (
+            <div className="h-72 flex flex-col items-center justify-center text-center gap-3 text-muted-foreground">
+              <div className="w-14 h-14 rounded-2xl bg-muted/60 flex items-center justify-center">
+                <UploadCloud className="w-7 h-7 opacity-60" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {view === 'trash'
+                    ? 'La papelera está vacía'
+                    : view === 'starred'
+                    ? 'Aún no tienes elementos destacados'
+                    : view === 'shared_with_me'
+                    ? 'Nadie ha compartido archivos contigo todavía'
+                    : 'Esta carpeta está vacía'}
+                </p>
+                {canCreateHere && (
+                  <p className="text-xs">
+                    Arrastra archivos o carpetas aquí, o usa el botón "+ Nuevo".
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : layout === 'grid' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3.5">
+              {items.map((node, idx) => {
+                const isSelected = selectedIds.has(node.id);
+                const isDropTarget = node.is_folder && dropTargetId === node.id;
+                return (
+                  <div
+                    key={node.id}
+                    data-node-item
+                    ref={(el) => {
+                      if (el) itemRefs.current.set(node.id, el);
+                      else itemRefs.current.delete(node.id);
+                    }}
+                    draggable={view !== 'trash'}
+                    onDragStart={(e) => handleItemDragStart(e, node)}
+                    onDragOver={(e) => {
+                      if (
+                        node.is_folder &&
+                        view === 'files' &&
+                        e.dataTransfer.types.includes('application/x-nexdrive-nodes')
+                      ) {
+                        e.preventDefault();
+                        setDropTargetId(node.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetId === node.id) setDropTargetId(null);
+                    }}
+                    onDrop={(e) => {
+                      if (node.is_folder && view === 'files') {
+                        void handleFolderOrBreadcrumbDrop(e, node.id);
+                      }
+                    }}
+                    onClick={(e) => handleItemClick(e, node, idx)}
+                    onDoubleClick={() => handleOpenNode(node)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!selectedIds.has(node.id)) {
+                        setSelectedIds(new Set([node.id]));
+                        setLastSelectedIdx(idx);
+                      }
+                      setContextMenu({ x: e.clientX, y: e.clientY, node });
+                    }}
+                    className={`group relative rounded-2xl border bg-card transition-all cursor-pointer overflow-hidden ${
+                      isDropTarget
+                        ? 'ring-2 ring-primary bg-primary/10 scale-[1.02]'
+                        : isSelected
+                        ? 'ring-2 ring-primary border-primary bg-primary/5 shadow-sm'
+                        : 'hover:border-primary/40 hover:shadow-md'
+                    }`}
+                  >
+                    <div className="h-32 w-full relative overflow-hidden border-b bg-muted/20">
+                      <NodeThumbnail
+                        node={node}
+                        thumbnailUrl={api.getNodeThumbnailUrl(node.id)}
+                      />
+
+                      {/* Selection indicator */}
+                      <div
+                        className={`absolute top-2 left-2 w-5 h-5 rounded-md border flex items-center justify-center transition-opacity ${
+                          isSelected
+                            ? 'bg-primary border-primary text-primary-foreground opacity-100'
+                            : 'bg-background/80 opacity-0 group-hover:opacity-100'
+                        }`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next = new Set(selectedIds);
+                          if (next.has(node.id)) next.delete(node.id);
+                          else next.add(node.id);
+                          setSelectedIds(next);
+                        }}
+                      >
+                        {isSelected && <Check className="w-3.5 h-3.5" />}
+                      </div>
+
+                      {node.is_starred && (
+                        <Star className="absolute top-2 right-2 w-4 h-4 text-amber-400 fill-amber-400 drop-shadow" />
+                      )}
+                    </div>
+
+                    <div className="p-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium truncate" title={node.name}>
+                          {node.name}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          {node.is_folder ? 'Carpeta' : formatBytes(node.size_bytes)} ·{' '}
+                          {formatRelativeDate(node.updated_at)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const r = e.currentTarget.getBoundingClientRect();
+                          setSelectedIds(new Set([node.id]));
+                          setContextMenu({ x: r.left, y: r.bottom + 4, node });
+                        }}
+                        className="p-1 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-accent text-muted-foreground shrink-0"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* List View */
+            <div className="rounded-2xl border bg-card overflow-hidden">
+              <div className="grid grid-cols-12 gap-3 px-4 py-2.5 border-b bg-muted/40 text-xs font-medium text-muted-foreground">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('name')}
+                  className="col-span-6 sm:col-span-6 flex items-center gap-1 text-left hover:text-foreground"
+                >
+                  Nombre
+                  {sort === 'name' &&
+                    (order === 'asc' ? (
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    ))}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleSort('updated_at')}
+                  className="col-span-3 hidden sm:flex items-center gap-1 text-left hover:text-foreground"
+                >
+                  Modificado
+                  {sort === 'updated_at' &&
+                    (order === 'asc' ? (
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    ))}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleSort('size')}
+                  className="col-span-4 sm:col-span-2 flex items-center gap-1 text-left hover:text-foreground"
+                >
+                  Tamaño
+                  {sort === 'size' &&
+                    (order === 'asc' ? (
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    ))}
+                </button>
+                <div className="col-span-2 sm:col-span-1 text-right">Acciones</div>
+              </div>
+
+              <div className="divide-y">
+                {items.map((node, idx) => {
+                  const isSelected = selectedIds.has(node.id);
+                  const isDropTarget = node.is_folder && dropTargetId === node.id;
+                  return (
+                    <div
+                      key={node.id}
+                      data-node-item
+                      ref={(el) => {
+                        if (el) itemRefs.current.set(node.id, el);
+                        else itemRefs.current.delete(node.id);
+                      }}
+                      draggable={view !== 'trash'}
+                      onDragStart={(e) => handleItemDragStart(e, node)}
+                      onDragOver={(e) => {
+                        if (
+                          node.is_folder &&
+                          view === 'files' &&
+                          e.dataTransfer.types.includes('application/x-nexdrive-nodes')
+                        ) {
+                          e.preventDefault();
+                          setDropTargetId(node.id);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dropTargetId === node.id) setDropTargetId(null);
+                      }}
+                      onDrop={(e) => {
+                        if (node.is_folder && view === 'files') {
+                          void handleFolderOrBreadcrumbDrop(e, node.id);
+                        }
+                      }}
+                      onClick={(e) => handleItemClick(e, node, idx)}
+                      onDoubleClick={() => handleOpenNode(node)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (!selectedIds.has(node.id)) {
+                          setSelectedIds(new Set([node.id]));
+                          setLastSelectedIdx(idx);
+                        }
+                        setContextMenu({ x: e.clientX, y: e.clientY, node });
+                      }}
+                      className={`grid grid-cols-12 gap-3 items-center px-4 py-2.5 text-sm cursor-pointer transition-colors ${
+                        isDropTarget
+                          ? 'bg-primary/15 ring-1 ring-inset ring-primary'
+                          : isSelected
+                          ? 'bg-primary/10'
+                          : 'hover:bg-accent/60'
+                      }`}
+                    >
+                      <div className="col-span-6 sm:col-span-6 flex items-center gap-3 min-w-0">
+                        <FileTypeIcon node={node} />
+                        <span className="truncate font-medium text-xs sm:text-sm">
+                          {node.name}
+                        </span>
+                        {node.is_starred && (
+                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
+                        )}
+                      </div>
+                      <div className="col-span-3 hidden sm:block text-xs text-muted-foreground truncate">
+                        {formatRelativeDate(node.updated_at)}
+                      </div>
+                      <div className="col-span-4 sm:col-span-2 text-xs text-muted-foreground">
+                        {node.is_folder ? '—' : formatBytes(node.size_bytes)}
+                      </div>
+                      <div className="col-span-2 sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setSelectedIds(new Set([node.id]));
+                            setContextMenu({ x: r.left - 140, y: r.bottom + 4, node });
+                          }}
+                          className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Collapsible Right Details Panel */}
+      {detailsOpen && (
+        <DetailsPanel
+          node={activeDetailNode}
+          onClose={() => setDetailsOpen(false)}
+          onOpenShare={(n) => setShareNode(n)}
+          onPreview={(n) => setPreviewNode(n)}
+        />
+      )}
+
+      {/* Right-click Context Menu */}
+      {contextMenu && (
+        <div
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 240),
+            top: Math.min(contextMenu.y, window.innerHeight - 360),
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-56 rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
+        >
+          {contextMenu.node ? (
+            (() => {
+              const target = contextMenu.node;
+              const canWrite =
+                target.effective_permission === 'manager' ||
+                target.effective_permission === 'editor';
+              const viewers = !target.is_folder
+                ? pluginRegistry.getViewersForMime(target.mime_type, target.name)
+                : [];
+              const pluginActions = !target.is_folder
+                ? pluginRegistry.getActions(target, canWrite)
+                : [];
+              const matchingProcessors = !target.is_folder
+                ? enabledProcessors.filter((proc) =>
+                    pluginRegistry.matchesMime(
+                      proc.supported_mime_types,
+                      target.mime_type,
+                      target.name
+                    )
+                  )
+                : [];
+
+              if (view === 'trash') {
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleRestoreNodes([target]);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Restaurar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handlePermanentDelete([target]);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-destructive text-left"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Eliminar definitivamente
+                    </button>
+                  </>
+                );
+              }
+
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      handleOpenNode(target);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent font-medium text-left"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                    {target.is_folder ? 'Abrir carpeta' : 'Vista previa'}
+                  </button>
+
+                  {viewers.length > 0 && (
+                    <div className="border-t my-1 pt-1">
+                      <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                        <Puzzle className="w-3 h-3" /> Abrir con...
+                      </p>
+                      {viewers.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            setPreviewNode(target);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                        >
+                          <span className="truncate">{v.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(pluginActions.length > 0 || matchingProcessors.length > 0) && (
+                    <div className="border-t my-1 pt-1">
+                      <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                        <Wrench className="w-3 h-3" /> Herramientas
+                      </p>
+                      {pluginActions.map((pa) => (
+                        <button
+                          key={`${pa.pluginId}:${pa.action.id}`}
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            void pa.action.onExecute(target, pluginCtxForActions);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span className="truncate">{pa.action.label}</span>
+                        </button>
+                      ))}
+                      {matchingProcessors.map((proc) => (
+                        <button
+                          key={proc.type}
+                          type="button"
+                          onClick={async () => {
+                            setContextMenu(null);
+                            try {
+                              await api.createJob({
+                                type: proc.type,
+                                input_node_id: target.id,
+                                payload_json: {},
+                              });
+                              toast.success(`Trabajo "${proc.name}" encolado`);
+                              void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+                            } catch (err) {
+                              toast.error(
+                                err instanceof Error ? err.message : 'Error al lanzar trabajo'
+                              );
+                            }
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span className="truncate">{proc.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="border-t my-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handleDownloadNodes([target]);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Descargar
+                  </button>
+
+                  {canWrite && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        setShareNode(target);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <Share2 className="w-3.5 h-3.5" /> Compartir
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handleToggleStar([target], !target.is_starred);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                  >
+                    <Star className="w-3.5 h-3.5" />
+                    {target.is_starred ? 'Quitar de destacados' : 'Destacar'}
+                  </button>
+
+                  {canWrite && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          setDestModal({ open: true, mode: 'move', nodeIds: [target.id] });
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      >
+                        <FolderInput className="w-3.5 h-3.5" /> Mover a...
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          setRenameNode(target);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      >
+                        <Pencil className="w-3.5 h-3.5" /> Renombrar (F2)
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      setDestModal({ open: true, mode: 'copy', nodeIds: [target.id] });
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copiar a...
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      setSelectedIds(new Set([target.id]));
+                      setDetailsOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                  >
+                    <Info className="w-3.5 h-3.5" /> Ver detalles y versiones
+                  </button>
+
+                  {canWrite && (
+                    <>
+                      <div className="border-t my-1" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          void handleTrashNodes([target]);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-destructive text-left"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Mover a la papelera
+                      </button>
+                    </>
+                  )}
+                </>
+              );
+            })()
+          ) : (
+            /* Workspace background context menu */
+            <>
+              {canCreateHere && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      setCreateFolderOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" /> Nueva carpeta
+                  </button>
+                  {onTriggerFileUpload && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onTriggerFileUpload();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> Subir archivos
+                    </button>
+                  )}
+                  {onTriggerFolderUpload && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onTriggerFolderUpload();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" /> Subir carpeta
+                    </button>
+                  )}
+                  <div className="border-t my-1" />
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  refreshNodes();
+                }}
+                className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Actualizar vista
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Modals */}
+      <CreateFolderModal
+        open={createFolderOpen}
+        onOpenChange={setCreateFolderOpen}
+        onSubmit={async (name) => {
+          if (!spaceId) return;
+          try {
+            await api.createFolder({
+              space_id: spaceId,
+              parent_id: parentId ?? null,
+              name,
+            });
+            toast.success(`Carpeta "${name}" creada`);
+            refreshNodes();
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Error al crear carpeta');
+            throw err;
+          }
+        }}
+      />
+
+      <RenameModal
+        node={renameNode}
+        onOpenChange={(o) => {
+          if (!o) setRenameNode(null);
+        }}
+        onSubmit={async (target, newName) => {
+          try {
+            await api.updateNode(target.id, { name: newName });
+            toast.success('Nombre actualizado');
+            refreshNodes();
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Error al renombrar');
+            throw err;
+          }
+        }}
+      />
+
+      <ShareModal
+        node={shareNode}
+        onOpenChange={(o) => {
+          if (!o) setShareNode(null);
+        }}
+      />
+
+      <DestinationModal
+        open={destModal.open}
+        onOpenChange={(o) => setDestModal((prev) => ({ ...prev, open: o }))}
+        mode={destModal.mode}
+        excludedNodeIds={destModal.mode === 'move' ? destModal.nodeIds : []}
+        initialSpaceId={spaceId}
+        onConfirm={async (targetSpaceId, targetParentId) => {
+          if (destModal.mode === 'move') {
+            await handleMoveToTarget(destModal.nodeIds, targetSpaceId, targetParentId);
+          } else {
+            try {
+              if (destModal.nodeIds.length === 1) {
+                await api.copyNode(destModal.nodeIds[0], {
+                  target_space_id: targetSpaceId,
+                  target_parent_id: targetParentId,
+                });
+              } else {
+                await api.batchNodes({
+                  action: 'copy',
+                  node_ids: destModal.nodeIds,
+                  target_space_id: targetSpaceId,
+                  target_parent_id: targetParentId,
+                });
+              }
+              toast.success('Copiado correctamente');
+              refreshNodes();
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : 'Error al copiar');
+            }
+          }
+        }}
+      />
+
+      <LightboxModal
+        node={previewNode}
+        files={items}
+        onSelectNode={(n) => setPreviewNode(n)}
+        onClose={() => setPreviewNode(null)}
+      />
+    </div>
+  );
+};

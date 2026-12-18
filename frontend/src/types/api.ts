@@ -1,0 +1,86 @@
+import type { components } from '@/api/schema';
+
+export type ErrorEnvelope = components['schemas']['ErrorEnvelope'];
+export type PaginationMeta = components['schemas']['PaginationMeta'];
+export type HealthResponse = components['schemas']['HealthResponse'];
+export type SystemStatus = components['schemas']['SystemStatus'];
+export type SetupRequest = components['schemas']['SetupRequest'];
+export type User = components['schemas']['User'];
+export type UserSummary = components['schemas']['UserSummary'];
+export type AuthResponse = components['schemas']['AuthResponse'];
+export type RegisterRequest = components['schemas']['RegisterRequest'];
+export type LoginRequest = components['schemas']['LoginRequest'];
+export type UpdateMeRequest = components['schemas']['UpdateMeRequest'];
+export type AdminCreateUserRequest = components['schemas']['AdminCreateUserRequest'];
+export type AdminUpdateUserRequest = components['schemas']['AdminUpdateUserRequest'];
+export type SystemSettings = components['schemas']['SystemSettings'];
+export type UpdateSystemSettingsRequest = components['schemas']['UpdateSystemSettingsRequest'];
+export type AdminStats = components['schemas']['AdminStats'];
+export type Space = components['schemas']['Space'];
+export type CreateSpaceRequest = components['schemas']['CreateSpaceRequest'];
+export type UpdateSpaceRequest = components['schemas']['UpdateSpaceRequest'];
+export type SpaceMember = components['schemas']['SpaceMember'];
+export type AddSpaceMemberRequest = components['schemas']['AddSpaceMemberRequest'];
+export type UpdateSpaceMemberRequest = components['schemas']['UpdateSpaceMemberRequest'];
+export type BreadcrumbItem = components['schemas']['BreadcrumbItem'];
+export type DriveNode = components['schemas']['Node'];
+export type NodeListResponse = components['schemas']['NodeListResponse'];
+export type CreateFolderRequest = components['schemas']['CreateFolderRequest'];
+export type UpdateNodeRequest = components['schemas']['UpdateNodeRequest'];
+export type CopyNodeRequest = components['schemas']['CopyNodeRequest'];
+export type BatchNodesRequest = components['schemas']['BatchNodesRequest'];
+export type BatchNodesResponse = components['schemas']['BatchNodesResponse'];
+export type NodeVersion = components['schemas']['NodeVersion'];
+export type DownloadZipRequest = components['schemas']['DownloadZipRequest'];
+export type CreateUploadRequest = components['schemas']['CreateUploadRequest'];
+export type CreatePublicUploadRequest = components['schemas']['CreatePublicUploadRequest'];
+export type UploadSession = components['schemas']['UploadSession'];
+export type NodeShare = components['schemas']['NodeShare'];
+export type CreateNodeShareRequest = components['schemas']['CreateNodeShareRequest'];
+export type UpdateNodeShareRequest = components['schemas']['UpdateNodeShareRequest'];
+export type PublicLink = components['schemas']['PublicLink'];
+export type CreatePublicLinkRequest = components['schemas']['CreatePublicLinkRequest'];
+export type UpdatePublicLinkRequest = components['schemas']['UpdatePublicLinkRequest'];
+export type PublicLinkInfo = components['schemas']['PublicLinkInfo'];
+export type PublicVerifyRequest = components['schemas']['PublicVerifyRequest'];
+export type PublicVerifyResponse = components['schemas']['PublicVerifyResponse'];
+export type BackgroundJob = components['schemas']['BackgroundJob'];
+export type CreateJobRequest = components['schemas']['CreateJobRequest'];
+export type ProcessorDescriptor = components['schemas']['ProcessorDescriptor'];
+
+export type DriveView = 'files' | 'recent' | 'starred' | 'shared_with_me' | 'trash';
+export type SortField = 'name' | 'size' | 'updated_at' | 'created_at' | 'type';
+export type SortOrder = 'asc' | 'desc';
+export type SearchFileType = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'archive' | 'code';
+
+export interface SseNodeEvent {
+  event: 'node.created' | 'node.updated' | 'node.deleted';
+  space_id: string;
+  node_id: string;
+  parent_id?: string | null;
+  is_folder?: boolean;
+  name?: string;
+  trashed_at?: string | null;
+  timestamp: string;
+}
+
+export interface SseThumbnailEvent {
+  event: 'thumbnail.ready';
+  space_id: string;
+  node_id: string;
+  version_id?: string;
+  thumbnail_status: 'none' | 'pending' | 'ready' | 'failed';
+  timestamp: string;
+}
+
+export interface SseJobEvent {
+  event: 'job.updated';
+  job_id: string;
+  type: string;
+  status: BackgroundJob['status'];
+  progress: number;
+  input_node_id?: string | null;
+  output_node_id?: string | null;
+  error?: string | null;
+  timestamp: string;
+}

@@ -1,0 +1,308 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Loader2,
+  Search,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { FilePlugin, PluginViewerProps } from '../types';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const PdfViewerComponent: React.FC<PluginViewerProps> = ({
+  node,
+  inlineUrl,
+  ctx,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState(0);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [scale, setScale] = useState(1.25);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchMatches, setSearchMatches] = useState<number[]>([]);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
+    setLoading(true);
+    setError(null);
+    setPdfDoc(null);
+    setPageNumber(1);
+    setSearchMatches([]);
+
+    const task = pdfjsLib.getDocument({
+      url: inlineUrl,
+      withCredentials: true,
+    });
+
+    task.promise
+      .then((doc) => {
+        if (cancelled) {
+          void doc.destroy();
+          return;
+        }
+        loadedDoc = doc;
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (loadedDoc) {
+        void loadedDoc.destroy();
+      } else {
+        void task.destroy();
+      }
+    };
+  }, [inlineUrl]);
+
+  useEffect(() => {
+    if (!pdfDoc || !canvasRef.current) return;
+    let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+
+    pdfDoc.getPage(pageNumber).then((page) => {
+      if (cancelled || !canvasRef.current) return;
+      const viewport = page.getViewport({ scale });
+      const canvas = canvasRef.current;
+      const context = canvas.getContext('2d');
+      if (!context) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      renderTask = page.render({
+        canvasContext: context,
+        viewport,
+      });
+      renderTask.promise.catch(() => {
+        // Render cancelled when navigating rapidly
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      if (renderTask) {
+        renderTask.cancel();
+      }
+    };
+  }, [pdfDoc, pageNumber, scale]);
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pdfDoc || !searchQuery.trim()) {
+      setSearchMatches([]);
+      return;
+    }
+    setSearching(true);
+    const q = searchQuery.trim().toLowerCase();
+    const matches: number[] = [];
+    try {
+      for (let i = 1; i <= pdfDoc.numPages; i++) {
+        const page = await pdfDoc.getPage(i);
+        const content = await page.getTextContent();
+        const text = content.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .join(' ')
+          .toLowerCase();
+        if (text.includes(q)) {
+          matches.push(i);
+        }
+      }
+      setSearchMatches(matches);
+      setActiveMatchIdx(0);
+      if (matches.length > 0) {
+        setPageNumber(matches[0]);
+      } else {
+        ctx.toast('No se encontraron coincidencias en el PDF', 'info');
+      }
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const jumpMatch = (dir: 1 | -1) => {
+    if (searchMatches.length === 0) return;
+    const nextIdx = (activeMatchIdx + dir + searchMatches.length) % searchMatches.length;
+    setActiveMatchIdx(nextIdx);
+    setPageNumber(searchMatches[nextIdx]);
+  };
+
+  return (
+    <div className="flex flex-col h-full w-full">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b bg-card/80 backdrop-blur-sm">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={pageNumber <= 1}
+            onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+            className="p-1.5 rounded-md hover:bg-accent disabled:opacity-40"
+            title="Página anterior"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="text-xs font-medium tabular-nums px-1">
+            Página{' '}
+            <input
+              type="number"
+              min={1}
+              max={Math.max(1, numPages)}
+              value={pageNumber}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (v >= 1 && v <= numPages) setPageNumber(v);
+              }}
+              className="w-12 text-center rounded border bg-background px-1 py-0.5 text-xs"
+            />{' '}
+            / {numPages || '—'}
+          </span>
+          <button
+            type="button"
+            disabled={pageNumber >= numPages}
+            onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+            className="p-1.5 rounded-md hover:bg-accent disabled:opacity-40"
+            title="Página siguiente"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          <div className="w-px h-5 bg-border mx-1" />
+
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.max(0.5, +(s - 0.2).toFixed(2)))}
+            className="p-1.5 rounded-md hover:bg-accent"
+            title="Alejar"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+          <span className="text-xs font-medium min-w-[46px] text-center tabular-nums">
+            {Math.round(scale * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.min(3, +(s + 0.2).toFixed(2)))}
+            className="p-1.5 rounded-md hover:bg-accent"
+            title="Acercar"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <form onSubmit={handleSearch} className="flex items-center gap-1">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar texto en PDF..."
+                className="pl-8 pr-2.5 py-1 text-xs rounded-md border bg-background w-44 focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={searching || !pdfDoc}
+              className="px-2.5 py-1 rounded-md bg-secondary text-secondary-foreground text-xs font-medium hover:bg-accent"
+            >
+              {searching ? '...' : 'Buscar'}
+            </button>
+            {searchMatches.length > 0 && (
+              <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                <span>
+                  {activeMatchIdx + 1}/{searchMatches.length} págs
+                </span>
+                <button
+                  type="button"
+                  onClick={() => jumpMatch(-1)}
+                  className="p-1 rounded hover:bg-accent"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jumpMatch(1)}
+                  className="p-1 rounded hover:bg-accent"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </form>
+
+          <button
+            type="button"
+            onClick={() => ctx.downloadFile(node)}
+            className="px-2.5 py-1 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Descargar
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-auto flex justify-center items-start p-6 bg-black/10 dark:bg-black/35">
+        {loading && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground my-auto">
+            <Loader2 className="w-5 h-5 animate-spin" />
+            Cargando documento PDF...
+          </div>
+        )}
+        {error && (
+          <div className="text-center my-auto space-y-3">
+            <p className="text-sm text-destructive">{error}</p>
+            <button
+              type="button"
+              onClick={() => ctx.downloadFile(node)}
+              className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium"
+            >
+              Descargar PDF
+            </button>
+          </div>
+        )}
+        {!loading && !error && (
+          <canvas
+            ref={canvasRef}
+            className="shadow-xl rounded bg-white"
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const pdfViewerPlugin: FilePlugin = {
+  id: 'pdf-viewer',
+  name: 'Visor de PDF',
+  version: '1.0.0',
+  icon: 'FileText',
+  kind: 'viewer',
+  mimeTypes: ['application/pdf'],
+  mimePatterns: ['application/pdf'],
+  extensions: ['.pdf'],
+  priority: 80,
+  Viewer: PdfViewerComponent,
+  component: PdfViewerComponent,
+};

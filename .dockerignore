@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+backend/bin/
+backend/nexdrive
+*.exe
+
+# Persistent data & logs
+data/
+**/data/
+*.log
+
+# Git & editor metadata
+.git/
+.gitignore
+.gitattributes
+.DS_Store
+Thumbs.db
+
+# Environment & secret files (keep .env.example out of secret leaks too)
+.env
+.env.*
+!.env.example

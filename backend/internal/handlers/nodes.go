@@ -1,0 +1,2422 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nexdrive/backend/internal/auth"
+	"github.com/nexdrive/backend/internal/jobs"
+	"github.com/nexdrive/backend/internal/models"
+	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/storage"
+)
+
+func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	q := r.URL.Query()
+
+	view := strings.TrimSpace(q.Get("view"))
+	if view == "" {
+		view = "files"
+	}
+	switch view {
+	case "files", "recent", "starred", "shared_with_me", "trash":
+	default:
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "invalid view parameter")
+		return
+	}
+
+	sortCol := strings.TrimSpace(q.Get("sort"))
+	if sortCol == "" {
+		sortCol = "name"
+	}
+	orderDir := strings.ToLower(strings.TrimSpace(q.Get("order")))
+	if orderDir != "desc" {
+		orderDir = "asc"
+	}
+	orderClause := buildNodeOrderClause(sortCol, orderDir)
+	limit, offset := parsePagination(r, 50, 200)
+
+	var spaceFilter *uuid.UUID
+	if raw := strings.TrimSpace(q.Get("space_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid space_id")
+			return
+		}
+		spaceFilter = &id
+	}
+
+	var parentFilter *uuid.UUID
+	if raw := strings.TrimSpace(q.Get("parent_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid parent_id")
+			return
+		}
+		parentFilter = &id
+	}
+
+	var breadcrumbs []models.BreadcrumbItem
+	var total int64
+	items := make([]models.Node, 0)
+
+	switch view {
+	case "files":
+		var targetSpaceID uuid.UUID
+		var effPerm string
+		var shareStopID *uuid.UUID
+
+		if parentFilter != nil {
+			capab, parentNode, err := h.Perm.CheckNode(r.Context(), u.ID, *parentFilter)
+			if err != nil {
+				writePermError(w, err)
+				return
+			}
+			if !parentNode.IsFolder || parentNode.TrashedAt != nil {
+				models.WriteError(w, http.StatusBadRequest, "INVALID_PARENT", "parent_id must reference an active folder")
+				return
+			}
+			if spaceFilter != nil && parentNode.SpaceID != *spaceFilter {
+				models.WriteError(w, http.StatusBadRequest, "SPACE_MISMATCH", "parent_id does not belong to space_id")
+				return
+			}
+			targetSpaceID = parentNode.SpaceID
+			effPerm = capab.EffectiveRole
+			if capab.ViaNodeShare {
+				shareStopID = capab.ShareRootID
+			}
+			bc, err := h.loadNodeBreadcrumbs(r.Context(), parentNode.ID, shareStopID)
+			if err == nil {
+				breadcrumbs = bc
+			}
+		} else {
+			if spaceFilter != nil {
+				capab, _, err := h.Perm.CheckSpace(r.Context(), u.ID, *spaceFilter)
+				if err != nil {
+					writePermError(w, err)
+					return
+				}
+				targetSpaceID = *spaceFilter
+				effPerm = capab.EffectiveRole
+			} else {
+				err := h.Pool.QueryRow(r.Context(), `
+					SELECT id FROM spaces WHERE owner_id = $1 AND type = 'personal' LIMIT 1
+				`, u.ID).Scan(&targetSpaceID)
+				if err != nil {
+					models.WriteError(w, http.StatusNotFound, "SPACE_NOT_FOUND", "Personal space not found")
+					return
+				}
+				effPerm = "manager"
+			}
+		}
+
+		err := h.Pool.QueryRow(r.Context(), `
+			SELECT COUNT(*) FROM nodes
+			WHERE space_id = $1
+			  AND (($2::uuid IS NULL AND parent_id IS NULL) OR parent_id = $2::uuid)
+			  AND trashed_at IS NULL
+		`, targetSpaceID, parentFilter).Scan(&total)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count nodes")
+			return
+		}
+
+		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
+			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       (us.user_id IS NOT NULL) AS is_starred,
+			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+			       n.created_at, n.updated_at
+			FROM nodes n
+			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $3
+			WHERE n.space_id = $1
+			  AND (($2::uuid IS NULL AND n.parent_id IS NULL) OR n.parent_id = $2::uuid)
+			  AND n.trashed_at IS NULL
+			ORDER BY %s
+			LIMIT $4 OFFSET $5
+		`, orderClause), targetSpaceID, parentFilter, u.ID, limit, offset)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query nodes")
+			return
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			n, err := scanNodeRow(rows, effPerm)
+			if err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan node")
+				return
+			}
+			items = append(items, n)
+		}
+
+	case "shared_with_me":
+		err := h.Pool.QueryRow(r.Context(), `
+			SELECT COUNT(*)
+			FROM node_shares ns
+			JOIN nodes n ON n.id = ns.node_id
+			WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+		`, u.ID, spaceFilter).Scan(&total)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count shared nodes")
+			return
+		}
+
+		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
+			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       (us.user_id IS NOT NULL) AS is_starred,
+			       ns.permission,
+			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+			       n.created_at, n.updated_at
+			FROM node_shares ns
+			JOIN nodes n ON n.id = ns.node_id
+			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
+			WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			ORDER BY %s
+			LIMIT $3 OFFSET $4
+		`, orderClause), u.ID, spaceFilter, limit, offset)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query shared nodes")
+			return
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			n, err := scanNodeRowWithRole(rows)
+			if err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan shared node")
+				return
+			}
+			items = append(items, n)
+		}
+
+	case "recent":
+		if spaceFilter != nil {
+			if _, _, err := h.Perm.CheckSpace(r.Context(), u.ID, *spaceFilter); err != nil {
+				writePermError(w, err)
+				return
+			}
+		}
+		err := h.Pool.QueryRow(r.Context(), `
+			SELECT COUNT(*)
+			FROM nodes n
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			WHERE n.trashed_at IS NULL AND n.is_folder = FALSE
+			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+		`, u.ID, spaceFilter).Scan(&total)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count recent files")
+			return
+		}
+
+		rows, err := h.Pool.Query(r.Context(), `
+			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       (us.user_id IS NOT NULL) AS is_starred,
+			       CASE WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager' ELSE COALESCE(sm.role, 'viewer') END,
+			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+			       n.created_at, n.updated_at
+			FROM nodes n
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
+			WHERE n.trashed_at IS NULL AND n.is_folder = FALSE
+			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			ORDER BY n.updated_at DESC
+			LIMIT $3 OFFSET $4
+		`, u.ID, spaceFilter, limit, offset)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query recent files")
+			return
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			n, err := scanNodeRowWithRole(rows)
+			if err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan recent file")
+				return
+			}
+			items = append(items, n)
+		}
+
+	case "starred":
+		if spaceFilter != nil {
+			if _, _, err := h.Perm.CheckSpace(r.Context(), u.ID, *spaceFilter); err != nil {
+				writePermError(w, err)
+				return
+			}
+		}
+		err := h.Pool.QueryRow(r.Context(), `
+			SELECT COUNT(*)
+			FROM user_stars us
+			JOIN nodes n ON n.id = us.node_id
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			WHERE us.user_id = $1 AND n.trashed_at IS NULL
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			  AND (
+			    (s.type = 'personal' AND s.owner_id = $1)
+			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+			    OR EXISTS (
+			      WITH RECURSIVE anc AS (
+			        SELECT id, parent_id FROM nodes WHERE id = n.id AND trashed_at IS NULL
+			        UNION ALL
+			        SELECT p.id, p.parent_id FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
+			      )
+			      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
+			    )
+			  )
+		`, u.ID, spaceFilter).Scan(&total)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count starred nodes")
+			return
+		}
+
+		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
+			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       TRUE AS is_starred,
+			       CASE
+			         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
+			         WHEN sm.role IS NOT NULL THEN sm.role
+			         ELSE COALESCE((
+			           WITH RECURSIVE anc AS (
+			             SELECT id, parent_id, 0 AS depth FROM nodes WHERE id = n.id AND trashed_at IS NULL
+			             UNION ALL
+			             SELECT p.id, p.parent_id, a.depth + 1 FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
+			           )
+			           SELECT ns.permission FROM anc JOIN node_shares ns ON ns.node_id = anc.id
+			           WHERE ns.shared_with_user_id = $1
+			           ORDER BY CASE WHEN ns.permission = 'editor' THEN 0 ELSE 1 END, anc.depth ASC LIMIT 1
+			         ), 'viewer')
+			       END,
+			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+			       n.created_at, n.updated_at
+			FROM user_stars us
+			JOIN nodes n ON n.id = us.node_id
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			WHERE us.user_id = $1 AND n.trashed_at IS NULL
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			  AND (
+			    (s.type = 'personal' AND s.owner_id = $1)
+			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+			    OR EXISTS (
+			      WITH RECURSIVE anc AS (
+			        SELECT id, parent_id FROM nodes WHERE id = n.id AND trashed_at IS NULL
+			        UNION ALL
+			        SELECT p.id, p.parent_id FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
+			      )
+			      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
+			    )
+			  )
+			ORDER BY %s
+			LIMIT $3 OFFSET $4
+		`, orderClause), u.ID, spaceFilter, limit, offset)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query starred nodes")
+			return
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			n, err := scanNodeRowWithRole(rows)
+			if err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan starred node")
+				return
+			}
+			items = append(items, n)
+		}
+
+	case "trash":
+		if spaceFilter != nil {
+			if _, _, err := h.Perm.CheckSpace(r.Context(), u.ID, *spaceFilter); err != nil {
+				writePermError(w, err)
+				return
+			}
+		}
+		err := h.Pool.QueryRow(r.Context(), `
+			SELECT COUNT(*)
+			FROM nodes n
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			WHERE n.trashed_at IS NOT NULL
+			  AND (n.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.trashed_at IS NOT NULL))
+			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+		`, u.ID, spaceFilter).Scan(&total)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count trash")
+			return
+		}
+
+		rows, err := h.Pool.Query(r.Context(), `
+			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       FALSE AS is_starred,
+			       CASE WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager' ELSE COALESCE(sm.role, 'viewer') END,
+			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+			       n.created_at, n.updated_at
+			FROM nodes n
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			WHERE n.trashed_at IS NOT NULL
+			  AND (n.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.trashed_at IS NOT NULL))
+			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			ORDER BY n.trashed_at DESC
+			LIMIT $3 OFFSET $4
+		`, u.ID, spaceFilter, limit, offset)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query trash")
+			return
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			n, err := scanNodeRowWithRole(rows)
+			if err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan trashed node")
+				return
+			}
+			items = append(items, n)
+		}
+	}
+
+	models.WriteJSON(w, http.StatusOK, models.NodeListResponse{
+		Items:       items,
+		Breadcrumbs: breadcrumbs,
+		Pagination: models.PaginationMeta{
+			Total:  total,
+			Limit:  limit,
+			Offset: offset,
+		},
+	})
+}
+
+func (h *Handler) CreateFolder(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	var req models.CreateFolderRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+
+	name, err := validateNodeName(req.Name)
+	if err != nil {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
+
+	var effPerm string
+	if req.ParentID != nil {
+		capab, parentNode, err := h.Perm.CheckNode(r.Context(), u.ID, *req.ParentID)
+		if err != nil {
+			writePermError(w, err)
+			return
+		}
+		if !capab.CanWrite {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Write permission required")
+			return
+		}
+		if !parentNode.IsFolder || parentNode.TrashedAt != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_PARENT", "parent_id must reference an active folder")
+			return
+		}
+		if parentNode.SpaceID != req.SpaceID {
+			models.WriteError(w, http.StatusBadRequest, "SPACE_MISMATCH", "parent_id does not belong to space_id")
+			return
+		}
+		effPerm = capab.EffectiveRole
+	} else {
+		capab, _, err := h.Perm.CheckSpace(r.Context(), u.ID, req.SpaceID)
+		if err != nil {
+			writePermError(w, err)
+			return
+		}
+		if !capab.CanWrite {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Write permission required")
+			return
+		}
+		effPerm = capab.EffectiveRole
+	}
+
+	folderID := uuid.New()
+	var n permissions.NodeRecord
+	err = h.Pool.QueryRow(r.Context(), `
+		INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, thumbnail_status, created_by)
+		VALUES ($1, $2, $3, $4, TRUE, 'inode/directory', 0, 'none', $5)
+		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
+		          sha256, current_version_id, thumbnail_status, created_by,
+		          trashed_at, trashed_by, original_parent_id, original_path,
+		          created_at, updated_at
+	`, folderID, req.SpaceID, req.ParentID, name, u.ID).Scan(
+		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
+		&n.CreatedAt, &n.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			models.WriteError(w, http.StatusConflict, "NODE_ALREADY_EXISTS", "A file or folder with that name already exists here")
+			return
+		}
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create folder")
+		return
+	}
+
+	h.logActivity(r.Context(), h.Pool, &req.SpaceID, &folderID, &u.ID, "folder.created", map[string]any{"name": name})
+	isFolder := true
+	h.publishNodeEvent(r.Context(), "node.created", req.SpaceID, folderID, req.ParentID, &isFolder, name, nil)
+
+	models.WriteJSON(w, http.StatusCreated, nodeRecordToModel(n, false, effPerm, nil))
+}
+
+func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	capab, n, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	var stopAt *uuid.UUID
+	if capab.ViaNodeShare {
+		stopAt = capab.ShareRootID
+	}
+	bc, _ := h.loadNodeBreadcrumbs(r.Context(), n.ID, stopAt)
+	starred := h.isNodeStarred(r.Context(), u.ID, n.ID)
+	models.WriteJSON(w, http.StatusOK, nodeRecordToModel(n, starred, capab.EffectiveRole, bc))
+}
+
+func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanWrite {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Write permission required")
+		return
+	}
+	if capab.ViaNodeShare && capab.ShareRootID != nil && *capab.ShareRootID == node.ID {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot rename or move the shared root item")
+		return
+	}
+	if node.TrashedAt != nil {
+		models.WriteError(w, http.StatusBadRequest, "NODE_TRASHED", "Cannot modify a trashed node; restore it first")
+		return
+	}
+
+	var req models.UpdateNodeRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+
+	newName := node.Name
+	if req.Name != nil {
+		validated, err := validateNodeName(*req.Name)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+			return
+		}
+		newName = validated
+	}
+
+	targetSpaceID := node.SpaceID
+	if req.SpaceID != nil {
+		targetSpaceID = *req.SpaceID
+	}
+
+	targetParentID := node.ParentID
+	if req.ParentID.Set {
+		if req.ParentID.Valid {
+			v := req.ParentID.Value
+			targetParentID = &v
+		} else {
+			targetParentID = nil
+		}
+	}
+
+	movingLocation := targetSpaceID != node.SpaceID || !equalUUIDPtr(targetParentID, node.ParentID)
+	if movingLocation {
+		if targetSpaceID != node.SpaceID && !capab.CanDelete {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Delete permission required on source to move across spaces")
+			return
+		}
+		if targetParentID != nil {
+			if node.IsFolder {
+				desc, err := h.Perm.IsDescendantOrSelf(r.Context(), node.ID, *targetParentID)
+				if err != nil {
+					models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to check folder hierarchy")
+					return
+				}
+				if desc {
+					models.WriteError(w, http.StatusBadRequest, "CANNOT_MOVE_INTO_DESCENDANT", "Cannot move a folder into itself or a descendant")
+					return
+				}
+			}
+			tCapab, tParent, err := h.Perm.CheckNode(r.Context(), u.ID, *targetParentID)
+			if err != nil {
+				writePermError(w, err)
+				return
+			}
+			if !tCapab.CanWrite || !tParent.IsFolder || tParent.TrashedAt != nil {
+				models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Target parent must be a writable active folder")
+				return
+			}
+			if tParent.SpaceID != targetSpaceID {
+				models.WriteError(w, http.StatusBadRequest, "SPACE_MISMATCH", "Target parent does not belong to target space")
+				return
+			}
+		} else {
+			tCapab, _, err := h.Perm.CheckSpace(r.Context(), u.ID, targetSpaceID)
+			if err != nil {
+				writePermError(w, err)
+				return
+			}
+			if !tCapab.CanWrite {
+				models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Write permission required in target space")
+				return
+			}
+		}
+	}
+
+	tx, err := h.Pool.Begin(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	if targetSpaceID != node.SpaceID {
+		var subtreeBytes int64
+		if err := tx.QueryRow(r.Context(), `
+			WITH RECURSIVE sub AS (
+				SELECT id FROM nodes WHERE id = $1
+				UNION ALL
+				SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id
+			)
+			SELECT COALESCE(SUM(nv.size_bytes), 0)
+			FROM node_versions nv
+			JOIN sub ON sub.id = nv.node_id
+		`, node.ID).Scan(&subtreeBytes); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to calculate subtree size")
+			return
+		}
+
+		var dstQuota *int64
+		var dstUsed int64
+		if err := tx.QueryRow(r.Context(), `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, targetSpaceID).
+			Scan(&dstQuota, &dstUsed); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to lock target space")
+			return
+		}
+		if dstQuota != nil && *dstQuota > 0 && dstUsed+subtreeBytes > *dstQuota {
+			models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Target space storage quota exceeded")
+			return
+		}
+
+		if _, err := tx.Exec(r.Context(), `
+			WITH RECURSIVE sub AS (
+				SELECT id FROM nodes WHERE id = $1
+				UNION ALL
+				SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id
+			)
+			UPDATE nodes SET space_id = $2, updated_at = NOW()
+			WHERE id IN (SELECT id FROM sub)
+		`, node.ID, targetSpaceID); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to move subtree across spaces")
+			return
+		}
+
+		if subtreeBytes > 0 {
+			_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, node.SpaceID, subtreeBytes)
+			_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, targetSpaceID, subtreeBytes)
+		}
+	}
+
+	var updated permissions.NodeRecord
+	err = tx.QueryRow(r.Context(), `
+		UPDATE nodes
+		SET name = $2, parent_id = $3, space_id = $4, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
+		          sha256, current_version_id, thumbnail_status, created_by,
+		          trashed_at, trashed_by, original_parent_id, original_path,
+		          created_at, updated_at
+	`, node.ID, newName, targetParentID, targetSpaceID).Scan(
+		&updated.ID, &updated.SpaceID, &updated.ParentID, &updated.Name, &updated.IsFolder, &updated.MimeType, &updated.SizeBytes,
+		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.CreatedBy,
+		&updated.TrashedAt, &updated.TrashedBy, &updated.OriginalParentID, &updated.OriginalPath,
+		&updated.CreatedAt, &updated.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			models.WriteError(w, http.StatusConflict, "NODE_ALREADY_EXISTS", "A file or folder with that name already exists in the destination")
+			return
+		}
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update node")
+		return
+	}
+
+	h.logActivity(r.Context(), tx, &updated.SpaceID, &updated.ID, &u.ID, "node.updated", map[string]any{"name": updated.Name})
+	if err := tx.Commit(r.Context()); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit node update")
+		return
+	}
+
+	h.publishNodeEvent(r.Context(), "node.updated", updated.SpaceID, updated.ID, updated.ParentID, &updated.IsFolder, updated.Name, updated.TrashedAt)
+	starred := h.isNodeStarred(r.Context(), u.ID, updated.ID)
+	models.WriteJSON(w, http.StatusOK, nodeRecordToModel(updated, starred, capab.EffectiveRole, nil))
+}
+
+func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	permanent := strings.EqualFold(r.URL.Query().Get("permanent"), "true") || r.URL.Query().Get("permanent") == "1"
+
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+
+	if !permanent {
+		if !capab.CanDelete {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Delete permission required")
+			return
+		}
+		if node.TrashedAt != nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		origPath := buildNodePathString(r.Context(), h.Pool, node.ID)
+		now := time.Now().UTC()
+
+		tx, err := h.Pool.Begin(r.Context())
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
+			return
+		}
+		defer tx.Rollback(r.Context())
+
+		if _, err := tx.Exec(r.Context(), `
+			WITH RECURSIVE sub AS (
+				SELECT id FROM nodes WHERE id = $1
+				UNION ALL
+				SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
+			)
+			UPDATE nodes
+			SET trashed_at = $2, trashed_by = $3, updated_at = $2
+			WHERE id IN (SELECT id FROM sub)
+		`, node.ID, now, u.ID); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to trash node")
+			return
+		}
+
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE nodes SET original_parent_id = $2, original_path = $3 WHERE id = $1
+		`, node.ID, node.ParentID, origPath); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to record original path")
+			return
+		}
+
+		h.logActivity(r.Context(), tx, &node.SpaceID, &node.ID, &u.ID, "node.trashed", map[string]any{"name": node.Name})
+		if err := tx.Commit(r.Context()); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit trash")
+			return
+		}
+
+		h.publishNodeEvent(r.Context(), "node.updated", node.SpaceID, node.ID, node.ParentID, &node.IsFolder, node.Name, &now)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// Permanent deletion
+	if !capab.CanPurge {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Only space owners or managers can permanently delete items")
+		return
+	}
+
+	if err := h.purgeSubtree(r.Context(), node.SpaceID, node.ID, &u.ID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to permanently delete node")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	srcID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	var req models.CopyNodeRequest
+	if r.ContentLength > 0 {
+		if err := models.DecodeJSON(w, r, &req); err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+			return
+		}
+	}
+
+	srcCapab, srcNode, err := h.Perm.CheckNode(r.Context(), u.ID, srcID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !srcCapab.CanRead || srcNode.TrashedAt != nil {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot read source node")
+		return
+	}
+
+	dstSpaceID := srcNode.SpaceID
+	if req.TargetSpaceID != nil {
+		dstSpaceID = *req.TargetSpaceID
+	}
+	dstParentID := srcNode.ParentID
+	if req.TargetParentID.Set {
+		if req.TargetParentID.Valid {
+			v := req.TargetParentID.Value
+			dstParentID = &v
+		} else {
+			dstParentID = nil
+		}
+	}
+
+	var dstEffPerm string
+	if dstParentID != nil {
+		if srcNode.IsFolder {
+			desc, err := h.Perm.IsDescendantOrSelf(r.Context(), srcNode.ID, *dstParentID)
+			if err == nil && desc {
+				models.WriteError(w, http.StatusBadRequest, "CANNOT_COPY_INTO_DESCENDANT", "Cannot copy folder into itself or a descendant")
+				return
+			}
+		}
+		dCapab, dParent, err := h.Perm.CheckNode(r.Context(), u.ID, *dstParentID)
+		if err != nil {
+			writePermError(w, err)
+			return
+		}
+		if !dCapab.CanWrite || !dParent.IsFolder || dParent.TrashedAt != nil {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Destination folder is not writable")
+			return
+		}
+		if dParent.SpaceID != dstSpaceID {
+			models.WriteError(w, http.StatusBadRequest, "SPACE_MISMATCH", "target_parent_id does not belong to target_space_id")
+			return
+		}
+		dstEffPerm = dCapab.EffectiveRole
+	} else {
+		dCapab, _, err := h.Perm.CheckSpace(r.Context(), u.ID, dstSpaceID)
+		if err != nil {
+			writePermError(w, err)
+			return
+		}
+		if !dCapab.CanWrite {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Destination space is not writable")
+			return
+		}
+		dstEffPerm = dCapab.EffectiveRole
+	}
+
+	desiredName := srcNode.Name
+	if req.Name != nil {
+		validated, err := validateNodeName(*req.Name)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+			return
+		}
+		desiredName = validated
+	}
+
+	type srcItem struct {
+		ID               uuid.UUID
+		ParentID         *uuid.UUID
+		Name             string
+		IsFolder         bool
+		MimeType         string
+		SizeBytes        int64
+		Sha256           *string
+		CurrentVersionID *uuid.UUID
+		StorageKey       *string
+	}
+
+	rows, err := h.Pool.Query(r.Context(), `
+		WITH RECURSIVE sub AS (
+			SELECT id, parent_id, name, is_folder, mime_type, size_bytes, sha256, current_version_id, 0 AS depth
+			FROM nodes WHERE id = $1 AND trashed_at IS NULL
+			UNION ALL
+			SELECT c.id, c.parent_id, c.name, c.is_folder, c.mime_type, c.size_bytes, c.sha256, c.current_version_id, s.depth + 1
+			FROM nodes c JOIN sub s ON c.parent_id = s.id
+			WHERE c.trashed_at IS NULL
+		)
+		SELECT sub.id, sub.parent_id, sub.name, sub.is_folder, sub.mime_type, sub.size_bytes, sub.sha256, sub.current_version_id, nv.storage_key
+		FROM sub
+		LEFT JOIN node_versions nv ON nv.id = sub.current_version_id
+		ORDER BY sub.depth ASC
+	`, srcNode.ID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to read source subtree")
+		return
+	}
+	var srcItems []srcItem
+	var totalBytes int64
+	for rows.Next() {
+		var it srcItem
+		if err := rows.Scan(&it.ID, &it.ParentID, &it.Name, &it.IsFolder, &it.MimeType, &it.SizeBytes, &it.Sha256, &it.CurrentVersionID, &it.StorageKey); err != nil {
+			rows.Close()
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan subtree item")
+			return
+		}
+		if !it.IsFolder {
+			totalBytes += it.SizeBytes
+		}
+		srcItems = append(srcItems, it)
+	}
+	rows.Close()
+
+	tx, err := h.Pool.Begin(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start copy transaction")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	var userQuota *int64
+	var userUsed int64
+	if err := tx.QueryRow(r.Context(), `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE`, u.ID).
+		Scan(&userQuota, &userUsed); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to check user quota")
+		return
+	}
+	if userQuota != nil && *userQuota > 0 && userUsed+totalBytes > *userQuota {
+		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded")
+		return
+	}
+
+	var spaceQuota *int64
+	var spaceUsed int64
+	if err := tx.QueryRow(r.Context(), `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, dstSpaceID).
+		Scan(&spaceQuota, &spaceUsed); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to check space quota")
+		return
+	}
+	if spaceQuota != nil && *spaceQuota > 0 && spaceUsed+totalBytes > *spaceQuota {
+		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded")
+		return
+	}
+
+	rootName, err := jobs.ResolveUniqueNameTx(r.Context(), tx, dstSpaceID, dstParentID, desiredName)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to resolve destination name")
+		return
+	}
+
+	idMap := make(map[uuid.UUID]uuid.UUID, len(srcItems))
+	var copiedKeys []string
+	var thumbJobs []struct{ nodeID, versionID uuid.UUID }
+	var rootCreated permissions.NodeRecord
+
+	cleanupBlobs := func() {
+		for _, k := range copiedKeys {
+			_ = h.Storage.DeleteBlob(k)
+		}
+	}
+
+	for idx, it := range srcItems {
+		newID := uuid.New()
+		idMap[it.ID] = newID
+
+		var newParent *uuid.UUID
+		nodeName := it.Name
+		if idx == 0 {
+			newParent = dstParentID
+			nodeName = rootName
+		} else if it.ParentID != nil {
+			if mapped, ok := idMap[*it.ParentID]; ok {
+				newParent = &mapped
+			}
+		}
+
+		thumbStatus := "none"
+		var newVerID *uuid.UUID
+		if !it.IsFolder && it.StorageKey != nil {
+			vid := uuid.New()
+			newVerID = &vid
+			if err := h.Storage.CopyBlob(*it.StorageKey, dstSpaceID, newID, vid); err != nil {
+				cleanupBlobs()
+				models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to copy file blob")
+				return
+			}
+			newKey := storage.BlobStorageKey(dstSpaceID, newID, vid)
+			copiedKeys = append(copiedKeys, newKey)
+			if jobs.IsPreviewableMime(it.MimeType) {
+				thumbStatus = "pending"
+				thumbJobs = append(thumbJobs, struct{ nodeID, versionID uuid.UUID }{newID, vid})
+			}
+		}
+
+		var inserted permissions.NodeRecord
+		err := tx.QueryRow(r.Context(), `
+			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
+			          sha256, current_version_id, thumbnail_status, created_by,
+			          trashed_at, trashed_by, original_parent_id, original_path,
+			          created_at, updated_at
+		`, newID, dstSpaceID, newParent, nodeName, it.IsFolder, it.MimeType, it.SizeBytes, it.Sha256, thumbStatus, u.ID).Scan(
+			&inserted.ID, &inserted.SpaceID, &inserted.ParentID, &inserted.Name, &inserted.IsFolder, &inserted.MimeType, &inserted.SizeBytes,
+			&inserted.Sha256, &inserted.CurrentVersionID, &inserted.ThumbnailStatus, &inserted.CreatedBy,
+			&inserted.TrashedAt, &inserted.TrashedBy, &inserted.OriginalParentID, &inserted.OriginalPath,
+			&inserted.CreatedAt, &inserted.UpdatedAt,
+		)
+		if err != nil {
+			cleanupBlobs()
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to insert copied node")
+			return
+		}
+
+		if newVerID != nil {
+			shaVal := ""
+			if it.Sha256 != nil {
+				shaVal = *it.Sha256
+			}
+			newKey := storage.BlobStorageKey(dstSpaceID, newID, *newVerID)
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
+				VALUES ($1, $2, 1, $3, $4, $5, $6)
+			`, *newVerID, newID, it.SizeBytes, shaVal, newKey, u.ID); err != nil {
+				cleanupBlobs()
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create copied node version")
+				return
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE nodes SET current_version_id = $2 WHERE id = $1`, newID, *newVerID); err != nil {
+				cleanupBlobs()
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to link copied version")
+				return
+			}
+			inserted.CurrentVersionID = newVerID
+		}
+
+		if idx == 0 {
+			rootCreated = inserted
+		}
+	}
+
+	if totalBytes > 0 {
+		_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`, u.ID, totalBytes)
+		_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`, dstSpaceID, totalBytes)
+	}
+
+	h.logActivity(r.Context(), tx, &dstSpaceID, &rootCreated.ID, &u.ID, "node.copied", map[string]any{"source_id": srcNode.ID.String(), "name": rootCreated.Name})
+	if err := tx.Commit(r.Context()); err != nil {
+		cleanupBlobs()
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit copy")
+		return
+	}
+
+	for _, tj := range thumbJobs {
+		_ = h.Jobs.EnqueueThumbnail(r.Context(), tj.nodeID, tj.versionID)
+	}
+	h.publishNodeEvent(r.Context(), "node.created", rootCreated.SpaceID, rootCreated.ID, rootCreated.ParentID, &rootCreated.IsFolder, rootCreated.Name, nil)
+	models.WriteJSON(w, http.StatusCreated, nodeRecordToModel(rootCreated, false, dstEffPerm, nil))
+}
+
+func (h *Handler) StarNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	capab, _, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanRead {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Read permission required")
+		return
+	}
+	if _, err := h.Pool.Exec(r.Context(), `
+		INSERT INTO user_stars (user_id, node_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+	`, u.ID, nodeID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to star node")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) UnstarNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	if _, _, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID); err != nil {
+		writePermError(w, err)
+		return
+	}
+	_, _ = h.Pool.Exec(r.Context(), `DELETE FROM user_stars WHERE user_id = $1 AND node_id = $2`, u.ID, nodeID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) BatchNodes(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	var req models.BatchNodesRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if len(req.NodeIDs) == 0 || len(req.NodeIDs) > 500 {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "node_ids must contain between 1 and 500 items")
+		return
+	}
+
+	switch req.Action {
+	case "move", "copy", "trash", "restore", "delete", "star", "unstar":
+	default:
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "unsupported batch action")
+		return
+	}
+
+	resp := models.BatchNodesResponse{
+		SucceededIDs: make([]uuid.UUID, 0),
+		Failed:       make([]models.BatchNodeFailure, 0),
+	}
+
+	for _, id := range req.NodeIDs {
+		var opErr error
+		switch req.Action {
+		case "star":
+			capab, _, err := h.Perm.CheckNode(r.Context(), u.ID, id)
+			if err != nil {
+				opErr = err
+			} else if !capab.CanRead {
+				opErr = permissions.ErrForbidden
+			} else {
+				_, opErr = h.Pool.Exec(r.Context(), `INSERT INTO user_stars (user_id, node_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, u.ID, id)
+			}
+		case "unstar":
+			_, _, err := h.Perm.CheckNode(r.Context(), u.ID, id)
+			if err != nil {
+				opErr = err
+			} else {
+				_, opErr = h.Pool.Exec(r.Context(), `DELETE FROM user_stars WHERE user_id = $1 AND node_id = $2`, u.ID, id)
+			}
+		case "trash":
+			capab, n, err := h.Perm.CheckNode(r.Context(), u.ID, id)
+			if err != nil {
+				opErr = err
+			} else if !capab.CanDelete {
+				opErr = permissions.ErrForbidden
+			} else if n.TrashedAt == nil {
+				now := time.Now().UTC()
+				origPath := buildNodePathString(r.Context(), h.Pool, n.ID)
+				_, opErr = h.Pool.Exec(r.Context(), `
+					WITH RECURSIVE sub AS (
+						SELECT id FROM nodes WHERE id = $1
+						UNION ALL
+						SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
+					)
+					UPDATE nodes SET trashed_at = $2, trashed_by = $3, updated_at = $2 WHERE id IN (SELECT id FROM sub)
+				`, n.ID, now, u.ID)
+				if opErr == nil {
+					_, _ = h.Pool.Exec(r.Context(), `UPDATE nodes SET original_parent_id = $2, original_path = $3 WHERE id = $1`, n.ID, n.ParentID, origPath)
+					h.publishNodeEvent(r.Context(), "node.updated", n.SpaceID, n.ID, n.ParentID, &n.IsFolder, n.Name, &now)
+				}
+			}
+		case "delete":
+			capab, n, err := h.Perm.CheckNode(r.Context(), u.ID, id)
+			if err != nil {
+				opErr = err
+			} else if !capab.CanPurge {
+				opErr = permissions.ErrForbidden
+			} else {
+				opErr = h.purgeSubtree(r.Context(), n.SpaceID, n.ID, &u.ID)
+			}
+		case "restore":
+			_, opErr = h.restoreNodeInternal(r.Context(), u.ID, id)
+		case "move":
+			opErr = h.batchMoveOne(r.Context(), u.ID, id, req.TargetSpaceID, req.TargetParentID)
+		case "copy":
+			opErr = h.batchCopyOne(r.Context(), u.ID, id, req.TargetSpaceID, req.TargetParentID)
+		}
+
+		if opErr != nil {
+			code := "FAILED"
+			if errors.Is(opErr, permissions.ErrNotFound) {
+				code = "NOT_FOUND"
+			} else if errors.Is(opErr, permissions.ErrForbidden) {
+				code = "FORBIDDEN"
+			}
+			resp.Failed = append(resp.Failed, models.BatchNodeFailure{
+				NodeID:  id,
+				Code:    code,
+				Message: opErr.Error(),
+			})
+		} else {
+			resp.SucceededIDs = append(resp.SucceededIDs, id)
+		}
+	}
+
+	models.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) batchMoveOne(ctx context.Context, userID, nodeID uuid.UUID, targetSpace *uuid.UUID, targetParent models.Optional[uuid.UUID]) error {
+	capab, node, err := h.Perm.CheckNode(ctx, userID, nodeID)
+	if err != nil {
+		return err
+	}
+	if !capab.CanWrite || node.TrashedAt != nil {
+		return permissions.ErrForbidden
+	}
+	if capab.ViaNodeShare && capab.ShareRootID != nil && *capab.ShareRootID == node.ID {
+		return permissions.ErrForbidden
+	}
+
+	dstSpace := node.SpaceID
+	if targetSpace != nil {
+		dstSpace = *targetSpace
+	}
+	var dstParent *uuid.UUID
+	if targetParent.Set {
+		if targetParent.Valid {
+			v := targetParent.Value
+			dstParent = &v
+		}
+	} else {
+		dstParent = node.ParentID
+	}
+
+	if dstParent != nil {
+		if node.IsFolder {
+			desc, err := h.Perm.IsDescendantOrSelf(ctx, node.ID, *dstParent)
+			if err != nil {
+				return err
+			}
+			if desc {
+				return errors.New("cannot move folder into descendant")
+			}
+		}
+		tCapab, tParent, err := h.Perm.CheckNode(ctx, userID, *dstParent)
+		if err != nil {
+			return err
+		}
+		if !tCapab.CanWrite || !tParent.IsFolder || tParent.TrashedAt != nil || tParent.SpaceID != dstSpace {
+			return permissions.ErrForbidden
+		}
+	} else {
+		tCapab, _, err := h.Perm.CheckSpace(ctx, userID, dstSpace)
+		if err != nil {
+			return err
+		}
+		if !tCapab.CanWrite {
+			return permissions.ErrForbidden
+		}
+	}
+
+	if dstSpace != node.SpaceID {
+		if !capab.CanDelete {
+			return permissions.ErrForbidden
+		}
+		tx, err := h.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		var subtreeBytes int64
+		_ = tx.QueryRow(ctx, `
+			WITH RECURSIVE sub AS (SELECT id FROM nodes WHERE id = $1 UNION ALL SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id)
+			SELECT COALESCE(SUM(nv.size_bytes), 0) FROM node_versions nv JOIN sub ON sub.id = nv.node_id
+		`, node.ID).Scan(&subtreeBytes)
+		var dstQuota *int64
+		var dstUsed int64
+		if err := tx.QueryRow(ctx, `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, dstSpace).Scan(&dstQuota, &dstUsed); err != nil {
+			return err
+		}
+		if dstQuota != nil && *dstQuota > 0 && dstUsed+subtreeBytes > *dstQuota {
+			return errors.New("target space storage quota exceeded")
+		}
+		if _, err := tx.Exec(ctx, `
+			WITH RECURSIVE sub AS (SELECT id FROM nodes WHERE id = $1 UNION ALL SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id)
+			UPDATE nodes SET space_id = $2, updated_at = NOW() WHERE id IN (SELECT id FROM sub)
+		`, node.ID, dstSpace); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE nodes SET parent_id = $2, updated_at = NOW() WHERE id = $1`, node.ID, dstParent); err != nil {
+			return err
+		}
+		if subtreeBytes > 0 {
+			_, _ = tx.Exec(ctx, `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, node.SpaceID, subtreeBytes)
+			_, _ = tx.Exec(ctx, `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, dstSpace, subtreeBytes)
+		}
+		return tx.Commit(ctx)
+	}
+
+	_, err = h.Pool.Exec(ctx, `UPDATE nodes SET parent_id = $2, updated_at = NOW() WHERE id = $1`, node.ID, dstParent)
+	return err
+}
+
+func (h *Handler) batchCopyOne(ctx context.Context, userID, nodeID uuid.UUID, targetSpace *uuid.UUID, targetParent models.Optional[uuid.UUID]) error {
+	capab, src, err := h.Perm.CheckNode(ctx, userID, nodeID)
+	if err != nil {
+		return err
+	}
+	if !capab.CanRead || src.TrashedAt != nil {
+		return permissions.ErrForbidden
+	}
+	dstSpace := src.SpaceID
+	if targetSpace != nil {
+		dstSpace = *targetSpace
+	}
+	var dstParent *uuid.UUID
+	if targetParent.Set {
+		if targetParent.Valid {
+			v := targetParent.Value
+			dstParent = &v
+		}
+	} else {
+		dstParent = src.ParentID
+	}
+	if dstParent != nil {
+		tCapab, tParent, err := h.Perm.CheckNode(ctx, userID, *dstParent)
+		if err != nil {
+			return err
+		}
+		if !tCapab.CanWrite || !tParent.IsFolder || tParent.TrashedAt != nil || tParent.SpaceID != dstSpace {
+			return permissions.ErrForbidden
+		}
+	} else {
+		tCapab, _, err := h.Perm.CheckSpace(ctx, userID, dstSpace)
+		if err != nil {
+			return err
+		}
+		if !tCapab.CanWrite {
+			return permissions.ErrForbidden
+		}
+	}
+	if src.IsFolder {
+		// Delegate simple non-conflicting subtree copy via internal helper
+		if dstParent != nil {
+			desc, err := h.Perm.IsDescendantOrSelf(ctx, src.ID, *dstParent)
+			if err == nil && desc {
+				return errors.New("cannot copy folder into descendant")
+			}
+		}
+	}
+	// Reuse CopyNode SQL/blob logic by executing a focused copy transaction
+	return h.copySubtreeInternal(ctx, userID, src, dstSpace, dstParent)
+}
+
+func (h *Handler) copySubtreeInternal(ctx context.Context, userID uuid.UUID, src permissions.NodeRecord, dstSpaceID uuid.UUID, dstParentID *uuid.UUID) error {
+	type srcItem struct {
+		ID               uuid.UUID
+		ParentID         *uuid.UUID
+		Name             string
+		IsFolder         bool
+		MimeType         string
+		SizeBytes        int64
+		Sha256           *string
+		StorageKey       *string
+	}
+	rows, err := h.Pool.Query(ctx, `
+		WITH RECURSIVE sub AS (
+			SELECT id, parent_id, name, is_folder, mime_type, size_bytes, sha256, current_version_id, 0 AS depth
+			FROM nodes WHERE id = $1 AND trashed_at IS NULL
+			UNION ALL
+			SELECT c.id, c.parent_id, c.name, c.is_folder, c.mime_type, c.size_bytes, c.sha256, c.current_version_id, s.depth + 1
+			FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
+		)
+		SELECT sub.id, sub.parent_id, sub.name, sub.is_folder, sub.mime_type, sub.size_bytes, sub.sha256, nv.storage_key
+		FROM sub LEFT JOIN node_versions nv ON nv.id = sub.current_version_id ORDER BY sub.depth ASC
+	`, src.ID)
+	if err != nil {
+		return err
+	}
+	var srcItems []srcItem
+	var totalBytes int64
+	for rows.Next() {
+		var it srcItem
+		if err := rows.Scan(&it.ID, &it.ParentID, &it.Name, &it.IsFolder, &it.MimeType, &it.SizeBytes, &it.Sha256, &it.StorageKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if !it.IsFolder {
+			totalBytes += it.SizeBytes
+		}
+		srcItems = append(srcItems, it)
+	}
+	rows.Close()
+
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var uQ, sQ *int64
+	var uU, sU int64
+	if err := tx.QueryRow(ctx, `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&uQ, &uU); err != nil {
+		return err
+	}
+	if uQ != nil && *uQ > 0 && uU+totalBytes > *uQ {
+		return errors.New("user storage quota exceeded")
+	}
+	if err := tx.QueryRow(ctx, `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, dstSpaceID).Scan(&sQ, &sU); err != nil {
+		return err
+	}
+	if sQ != nil && *sQ > 0 && sU+totalBytes > *sQ {
+		return errors.New("space storage quota exceeded")
+	}
+
+	rootName, err := jobs.ResolveUniqueNameTx(ctx, tx, dstSpaceID, dstParentID, src.Name)
+	if err != nil {
+		return err
+	}
+
+	idMap := make(map[uuid.UUID]uuid.UUID, len(srcItems))
+	var copiedKeys []string
+	var thumbJobs []struct{ nodeID, versionID uuid.UUID }
+	cleanup := func() {
+		for _, k := range copiedKeys {
+			_ = h.Storage.DeleteBlob(k)
+		}
+	}
+
+	for idx, it := range srcItems {
+		newID := uuid.New()
+		idMap[it.ID] = newID
+		var newParent *uuid.UUID
+		nodeName := it.Name
+		if idx == 0 {
+			newParent = dstParentID
+			nodeName = rootName
+		} else if it.ParentID != nil {
+			if m, ok := idMap[*it.ParentID]; ok {
+				newParent = &m
+			}
+		}
+		thumbStatus := "none"
+		var newVerID *uuid.UUID
+		if !it.IsFolder && it.StorageKey != nil {
+			vid := uuid.New()
+			newVerID = &vid
+			if err := h.Storage.CopyBlob(*it.StorageKey, dstSpaceID, newID, vid); err != nil {
+				cleanup()
+				return err
+			}
+			copiedKeys = append(copiedKeys, storage.BlobStorageKey(dstSpaceID, newID, vid))
+			if jobs.IsPreviewableMime(it.MimeType) {
+				thumbStatus = "pending"
+				thumbJobs = append(thumbJobs, struct{ nodeID, versionID uuid.UUID }{newID, vid})
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, newID, dstSpaceID, newParent, nodeName, it.IsFolder, it.MimeType, it.SizeBytes, it.Sha256, thumbStatus, userID); err != nil {
+			cleanup()
+			return err
+		}
+		if newVerID != nil {
+			shaVal := ""
+			if it.Sha256 != nil {
+				shaVal = *it.Sha256
+			}
+			key := storage.BlobStorageKey(dstSpaceID, newID, *newVerID)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
+				VALUES ($1, $2, 1, $3, $4, $5, $6)
+			`, *newVerID, newID, it.SizeBytes, shaVal, key, userID); err != nil {
+				cleanup()
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE nodes SET current_version_id = $2 WHERE id = $1`, newID, *newVerID); err != nil {
+				cleanup()
+				return err
+			}
+		}
+	}
+	if totalBytes > 0 {
+		_, _ = tx.Exec(ctx, `UPDATE users SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, userID, totalBytes)
+		_, _ = tx.Exec(ctx, `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, dstSpaceID, totalBytes)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		cleanup()
+		return err
+	}
+	for _, tj := range thumbJobs {
+		_ = h.Jobs.EnqueueThumbnail(ctx, tj.nodeID, tj.versionID)
+	}
+	return nil
+}
+
+func (h *Handler) RestoreTrashedNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	restored, err := h.restoreNodeInternal(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, restored)
+}
+
+func (h *Handler) restoreNodeInternal(ctx context.Context, userID, nodeID uuid.UUID) (models.Node, error) {
+	capab, node, err := h.Perm.CheckNode(ctx, userID, nodeID)
+	if err != nil {
+		return models.Node{}, err
+	}
+	if !capab.CanDelete {
+		return models.Node{}, permissions.ErrForbidden
+	}
+	if node.TrashedAt == nil {
+		return nodeRecordToModel(node, h.isNodeStarred(ctx, userID, node.ID), capab.EffectiveRole, nil), nil
+	}
+
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return models.Node{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var restoreParent *uuid.UUID
+	if node.OriginalParentID != nil {
+		var parentActive bool
+		_ = tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM nodes WHERE id = $1 AND trashed_at IS NULL AND is_folder = TRUE)
+		`, *node.OriginalParentID).Scan(&parentActive)
+		if parentActive {
+			restoreParent = node.OriginalParentID
+		}
+	}
+
+	finalName, err := jobs.ResolveUniqueNameTx(ctx, tx, node.SpaceID, restoreParent, node.Name)
+	if err != nil {
+		return models.Node{}, err
+	}
+
+	// Restore root node and descendants that were trashed in the same batch (matching trashed_at).
+	if _, err := tx.Exec(ctx, `
+		WITH RECURSIVE sub AS (
+			SELECT id FROM nodes WHERE id = $1
+			UNION ALL
+			SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at = $2
+		)
+		UPDATE nodes
+		SET trashed_at = NULL, trashed_by = NULL, updated_at = NOW()
+		WHERE id IN (SELECT id FROM sub)
+	`, node.ID, *node.TrashedAt); err != nil {
+		return models.Node{}, err
+	}
+
+	var restored permissions.NodeRecord
+	err = tx.QueryRow(ctx, `
+		UPDATE nodes
+		SET parent_id = $2, name = $3, original_parent_id = NULL, original_path = NULL, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
+		          sha256, current_version_id, thumbnail_status, created_by,
+		          trashed_at, trashed_by, original_parent_id, original_path,
+		          created_at, updated_at
+	`, node.ID, restoreParent, finalName).Scan(
+		&restored.ID, &restored.SpaceID, &restored.ParentID, &restored.Name, &restored.IsFolder, &restored.MimeType, &restored.SizeBytes,
+		&restored.Sha256, &restored.CurrentVersionID, &restored.ThumbnailStatus, &restored.CreatedBy,
+		&restored.TrashedAt, &restored.TrashedBy, &restored.OriginalParentID, &restored.OriginalPath,
+		&restored.CreatedAt, &restored.UpdatedAt,
+	)
+	if err != nil {
+		return models.Node{}, err
+	}
+
+	h.logActivity(ctx, tx, &restored.SpaceID, &restored.ID, &userID, "node.restored", map[string]any{"name": restored.Name})
+	if err := tx.Commit(ctx); err != nil {
+		return models.Node{}, err
+	}
+
+	h.publishNodeEvent(ctx, "node.updated", restored.SpaceID, restored.ID, restored.ParentID, &restored.IsFolder, restored.Name, nil)
+	return nodeRecordToModel(restored, h.isNodeStarred(ctx, userID, restored.ID), capab.EffectiveRole, nil), nil
+}
+
+func (h *Handler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	rawSpace := strings.TrimSpace(r.URL.Query().Get("space_id"))
+
+	var spaceIDs []uuid.UUID
+	if rawSpace != "" {
+		sid, err := uuid.Parse(rawSpace)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid space_id")
+			return
+		}
+		capab, _, err := h.Perm.CheckSpace(r.Context(), u.ID, sid)
+		if err != nil {
+			writePermError(w, err)
+			return
+		}
+		if !capab.CanPurge {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Manager or owner role required to empty trash")
+			return
+		}
+		spaceIDs = []uuid.UUID{sid}
+	} else {
+		rows, err := h.Pool.Query(r.Context(), `
+			SELECT s.id FROM spaces s
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			WHERE (s.type = 'personal' AND s.owner_id = $1)
+			   OR (s.type = 'shared' AND sm.role = 'manager')
+		`, u.ID)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to resolve purgeable spaces")
+			return
+		}
+		for rows.Next() {
+			var sid uuid.UUID
+			if err := rows.Scan(&sid); err == nil {
+				spaceIDs = append(spaceIDs, sid)
+			}
+		}
+		rows.Close()
+	}
+
+	if len(spaceIDs) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	type blobRef struct {
+		nodeID     uuid.UUID
+		versionID  uuid.UUID
+		spaceID    uuid.UUID
+		parentID   *uuid.UUID
+		ownerID    uuid.UUID
+		createdBy  *uuid.UUID
+		sizeBytes  int64
+		storageKey string
+	}
+
+	tx, err := h.Pool.Begin(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	nRows, err := tx.Query(r.Context(), `
+		SELECT id, space_id, parent_id FROM nodes
+		WHERE space_id = ANY($1) AND trashed_at IS NOT NULL
+	`, spaceIDs)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to enumerate trashed nodes")
+		return
+	}
+	var nodeIDs []uuid.UUID
+	type delEvt struct {
+		id, spaceID uuid.UUID
+		parentID    *uuid.UUID
+	}
+	var delEvents []delEvt
+	for nRows.Next() {
+		var d delEvt
+		if err := nRows.Scan(&d.id, &d.spaceID, &d.parentID); err == nil {
+			nodeIDs = append(nodeIDs, d.id)
+			delEvents = append(delEvents, d)
+		}
+	}
+	nRows.Close()
+
+	if len(nodeIDs) == 0 {
+		_ = tx.Commit(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	bRows, err := tx.Query(r.Context(), `
+		SELECT nv.node_id, nv.id, n.space_id, s.owner_id, nv.created_by, nv.size_bytes, nv.storage_key
+		FROM node_versions nv
+		JOIN nodes n ON n.id = nv.node_id
+		JOIN spaces s ON s.id = n.space_id
+		WHERE nv.node_id = ANY($1)
+	`, nodeIDs)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to collect trashed blobs")
+		return
+	}
+	var blobs []blobRef
+	spaceDeltas := make(map[uuid.UUID]int64)
+	userDeltas := make(map[uuid.UUID]int64)
+	for bRows.Next() {
+		var b blobRef
+		if err := bRows.Scan(&b.nodeID, &b.versionID, &b.spaceID, &b.ownerID, &b.createdBy, &b.sizeBytes, &b.storageKey); err == nil {
+			blobs = append(blobs, b)
+			spaceDeltas[b.spaceID] += b.sizeBytes
+			payer := b.ownerID
+			if b.createdBy != nil {
+				payer = *b.createdBy
+			}
+			userDeltas[payer] += b.sizeBytes
+		}
+	}
+	bRows.Close()
+
+	if _, err := tx.Exec(r.Context(), `UPDATE nodes SET current_version_id = NULL WHERE id = ANY($1)`, nodeIDs); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to unlink trashed versions")
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `DELETE FROM nodes WHERE id = ANY($1)`, nodeIDs); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to delete trashed nodes")
+		return
+	}
+	for sid, delta := range spaceDeltas {
+		if delta > 0 {
+			_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, sid, delta)
+		}
+	}
+	for uid, delta := range userDeltas {
+		if delta > 0 {
+			_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, uid, delta)
+		}
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit empty trash")
+		return
+	}
+
+	for _, b := range blobs {
+		_ = h.Storage.DeleteBlob(b.storageKey)
+		_ = h.Storage.DeleteThumbnail(b.nodeID, b.versionID)
+	}
+	for _, ev := range delEvents {
+		h.publishNodeEvent(r.Context(), "node.deleted", ev.spaceID, ev.id, ev.parentID, nil, "", nil)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) purgeSubtree(ctx context.Context, spaceID, rootID uuid.UUID, actorID *uuid.UUID) error {
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	nRows, err := tx.Query(ctx, `
+		WITH RECURSIVE sub AS (
+			SELECT id, parent_id FROM nodes WHERE id = $1
+			UNION ALL
+			SELECT c.id, c.parent_id FROM nodes c JOIN sub s ON c.parent_id = s.id
+		)
+		SELECT id, parent_id FROM sub
+	`, rootID)
+	if err != nil {
+		return err
+	}
+	var nodeIDs []uuid.UUID
+	type delEvt struct {
+		id       uuid.UUID
+		parentID *uuid.UUID
+	}
+	var eventsList []delEvt
+	for nRows.Next() {
+		var d delEvt
+		if err := nRows.Scan(&d.id, &d.parentID); err == nil {
+			nodeIDs = append(nodeIDs, d.id)
+			eventsList = append(eventsList, d)
+		}
+	}
+	nRows.Close()
+	if len(nodeIDs) == 0 {
+		return tx.Commit(ctx)
+	}
+
+	type blobRef struct {
+		nodeID     uuid.UUID
+		versionID  uuid.UUID
+		ownerID    uuid.UUID
+		createdBy  *uuid.UUID
+		sizeBytes  int64
+		storageKey string
+	}
+	bRows, err := tx.Query(ctx, `
+		SELECT nv.node_id, nv.id, s.owner_id, nv.created_by, nv.size_bytes, nv.storage_key
+		FROM node_versions nv
+		JOIN nodes n ON n.id = nv.node_id
+		JOIN spaces s ON s.id = n.space_id
+		WHERE nv.node_id = ANY($1)
+	`, nodeIDs)
+	if err != nil {
+		return err
+	}
+	var blobs []blobRef
+	var spaceDelta int64
+	userDeltas := make(map[uuid.UUID]int64)
+	for bRows.Next() {
+		var b blobRef
+		if err := bRows.Scan(&b.nodeID, &b.versionID, &b.ownerID, &b.createdBy, &b.sizeBytes, &b.storageKey); err == nil {
+			blobs = append(blobs, b)
+			spaceDelta += b.sizeBytes
+			payer := b.ownerID
+			if b.createdBy != nil {
+				payer = *b.createdBy
+			}
+			userDeltas[payer] += b.sizeBytes
+		}
+	}
+	bRows.Close()
+
+	if _, err := tx.Exec(ctx, `UPDATE nodes SET current_version_id = NULL WHERE id = ANY($1)`, nodeIDs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM nodes WHERE id = ANY($1)`, nodeIDs); err != nil {
+		return err
+	}
+	if spaceDelta > 0 {
+		_, _ = tx.Exec(ctx, `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, spaceID, spaceDelta)
+	}
+	for uid, delta := range userDeltas {
+		if delta > 0 {
+			_, _ = tx.Exec(ctx, `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, uid, delta)
+		}
+	}
+	h.logActivity(ctx, tx, &spaceID, nil, actorID, "node.purged", map[string]any{"root_id": rootID.String()})
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	for _, b := range blobs {
+		_ = h.Storage.DeleteBlob(b.storageKey)
+		_ = h.Storage.DeleteThumbnail(b.nodeID, b.versionID)
+	}
+	for _, ev := range eventsList {
+		h.publishNodeEvent(ctx, "node.deleted", spaceID, ev.id, ev.parentID, nil, "", nil)
+	}
+	return nil
+}
+
+func (h *Handler) ListNodeVersions(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	capab, n, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanRead || n.IsFolder {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_NODE", "Version history is only available for readable files")
+		return
+	}
+
+	rows, err := h.Pool.Query(r.Context(), `
+		SELECT id, node_id, version_number, size_bytes, sha256, created_by, created_at
+		FROM node_versions
+		WHERE node_id = $1
+		ORDER BY version_number DESC
+	`, nodeID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load versions")
+		return
+	}
+	defer rows.Close()
+
+	items := make([]models.NodeVersion, 0)
+	for rows.Next() {
+		var v models.NodeVersion
+		if err := rows.Scan(&v.ID, &v.NodeID, &v.VersionNumber, &v.SizeBytes, &v.Sha256, &v.CreatedBy, &v.CreatedAt); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan version")
+			return
+		}
+		items = append(items, v)
+	}
+	models.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	verID, ok := parseUUIDParam(w, r, "version_id")
+	if !ok {
+		return
+	}
+
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanWrite {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Write permission required")
+		return
+	}
+	if node.IsFolder || node.TrashedAt != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_NODE", "Cannot restore version on a folder or trashed item")
+		return
+	}
+
+	var srcSize int64
+	var srcSha, srcKey string
+	err = h.Pool.QueryRow(r.Context(), `
+		SELECT size_bytes, sha256, storage_key
+		FROM node_versions WHERE id = $1 AND node_id = $2
+	`, verID, nodeID).Scan(&srcSize, &srcSha, &srcKey)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Version not found")
+			return
+		}
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load version")
+		return
+	}
+
+	newVerID := uuid.New()
+	if err := h.Storage.CopyBlob(srcKey, node.SpaceID, node.ID, newVerID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to duplicate version blob")
+		return
+	}
+	newKey := storage.BlobStorageKey(node.SpaceID, node.ID, newVerID)
+
+	tx, err := h.Pool.Begin(r.Context())
+	if err != nil {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	var uQ, sQ *int64
+	var uU, sU int64
+	if err := tx.QueryRow(r.Context(), `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE`, u.ID).Scan(&uQ, &uU); err != nil {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Quota check failed")
+		return
+	}
+	if uQ != nil && *uQ > 0 && uU+srcSize > *uQ {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded")
+		return
+	}
+	if err := tx.QueryRow(ctxOrBg(r), `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, node.SpaceID).Scan(&sQ, &sU); err != nil {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Space quota check failed")
+		return
+	}
+	if sQ != nil && *sQ > 0 && sU+srcSize > *sQ {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded")
+		return
+	}
+
+	var maxVer int
+	_ = tx.QueryRow(r.Context(), `SELECT COALESCE(MAX(version_number), 0) FROM node_versions WHERE node_id = $1`, node.ID).Scan(&maxVer)
+
+	if _, err := tx.Exec(r.Context(), `
+		INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`, newVerID, node.ID, maxVer+1, srcSize, srcSha, newKey, u.ID); err != nil {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create restored version")
+		return
+	}
+
+	thumbStatus := "none"
+	if jobs.IsPreviewableMime(node.MimeType) {
+		thumbStatus = "pending"
+	}
+
+	var updated permissions.NodeRecord
+	err = tx.QueryRow(r.Context(), `
+		UPDATE nodes
+		SET current_version_id = $2, size_bytes = $3, sha256 = $4, thumbnail_status = $5, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
+		          sha256, current_version_id, thumbnail_status, created_by,
+		          trashed_at, trashed_by, original_parent_id, original_path,
+		          created_at, updated_at
+	`, node.ID, newVerID, srcSize, srcSha, thumbStatus).Scan(
+		&updated.ID, &updated.SpaceID, &updated.ParentID, &updated.Name, &updated.IsFolder, &updated.MimeType, &updated.SizeBytes,
+		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.CreatedBy,
+		&updated.TrashedAt, &updated.TrashedBy, &updated.OriginalParentID, &updated.OriginalPath,
+		&updated.CreatedAt, &updated.UpdatedAt,
+	)
+	if err != nil {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update node version")
+		return
+	}
+
+	if srcSize > 0 {
+		_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, u.ID, srcSize)
+		_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, node.SpaceID, srcSize)
+	}
+	h.logActivity(r.Context(), tx, &updated.SpaceID, &updated.ID, &u.ID, "node.version_restored", map[string]any{"version_number": maxVer + 1})
+
+	if err := tx.Commit(r.Context()); err != nil {
+		_ = h.Storage.DeleteBlob(newKey)
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit version restore")
+		return
+	}
+
+	if thumbStatus == "pending" {
+		_ = h.Jobs.EnqueueThumbnail(r.Context(), updated.ID, newVerID)
+	}
+	h.publishNodeEvent(r.Context(), "node.updated", updated.SpaceID, updated.ID, updated.ParentID, &updated.IsFolder, updated.Name, nil)
+	models.WriteJSON(w, http.StatusOK, nodeRecordToModel(updated, h.isNodeStarred(r.Context(), u.ID, updated.ID), capab.EffectiveRole, nil))
+}
+
+func (h *Handler) DownloadNodeVersion(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	verID, ok := parseUUIDParam(w, r, "version_id")
+	if !ok {
+		return
+	}
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanRead || node.IsFolder {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot download this resource")
+		return
+	}
+
+	var storageKey string
+	var modTime time.Time
+	err = h.Pool.QueryRow(r.Context(), `SELECT storage_key, created_at FROM node_versions WHERE id = $1 AND node_id = $2`, verID, nodeID).Scan(&storageKey, &modTime)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Version not found")
+		return
+	}
+
+	diskPath, err := h.Storage.ResolveStorageKey(storageKey)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Version blob missing")
+		return
+	}
+	inline := strings.EqualFold(r.URL.Query().Get("inline"), "true") || r.URL.Query().Get("inline") == "1"
+	if err := storage.ServeFileContent(w, r, diskPath, node.Name, node.MimeType, modTime, inline); err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File content not found on disk")
+	}
+}
+
+func (h *Handler) DownloadNode(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanRead {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Read permission required")
+		return
+	}
+	if node.IsFolder || node.CurrentVersionID == nil {
+		models.WriteError(w, http.StatusBadRequest, "CANNOT_DOWNLOAD_FOLDER", "Use POST /nodes/download-zip for folders")
+		return
+	}
+
+	var storageKey string
+	err = h.Pool.QueryRow(r.Context(), `SELECT storage_key FROM node_versions WHERE id = $1`, *node.CurrentVersionID).Scan(&storageKey)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File version not found")
+		return
+	}
+	diskPath, err := h.Storage.ResolveStorageKey(storageKey)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File blob not found")
+		return
+	}
+	inline := strings.EqualFold(r.URL.Query().Get("inline"), "true") || r.URL.Query().Get("inline") == "1"
+	if err := storage.ServeFileContent(w, r, diskPath, node.Name, node.MimeType, node.UpdatedAt, inline); err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File not found on disk")
+	}
+}
+
+func (h *Handler) GetNodeThumbnail(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	nodeID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	if err != nil {
+		writePermError(w, err)
+		return
+	}
+	if !capab.CanRead || node.CurrentVersionID == nil || node.ThumbnailStatus != "ready" {
+		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail is not available")
+		return
+	}
+	thumbPath, err := h.Storage.ThumbnailPath(node.ID, *node.CurrentVersionID)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail path invalid")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if err := storage.ServeFileContent(w, r, thumbPath, node.ID.String()+".webp", "image/webp", node.UpdatedAt, true); err != nil {
+		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail file not found")
+	}
+}
+
+func (h *Handler) DownloadNodesZip(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	var req models.DownloadZipRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if len(req.NodeIDs) == 0 || len(req.NodeIDs) > 500 {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "node_ids must contain 1..500 UUIDs")
+		return
+	}
+
+	var entries []storage.ZipEntry
+	for _, id := range req.NodeIDs {
+		capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, id)
+		if err != nil {
+			writePermError(w, err)
+			return
+		}
+		if !capab.CanRead || node.TrashedAt != nil {
+			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot access requested node")
+			return
+		}
+		nodeEntries, err := h.collectZipEntries(r.Context(), node, "")
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "ZIP_ERROR", "Failed to collect files for ZIP")
+			return
+		}
+		entries = append(entries, nodeEntries...)
+	}
+
+	_ = storage.StreamZIP(w, req.ArchiveName, entries)
+}
+
+func (h *Handler) collectZipEntries(ctx context.Context, root permissions.NodeRecord, basePrefix string) ([]storage.ZipEntry, error) {
+	rows, err := h.Pool.Query(ctx, `
+		WITH RECURSIVE tree AS (
+			SELECT id, parent_id, name, is_folder, current_version_id, updated_at,
+			       CASE WHEN $2 = '' THEN name ELSE $2 || '/' || name END AS rel_path
+			FROM nodes
+			WHERE id = $1 AND trashed_at IS NULL
+			UNION ALL
+			SELECT c.id, c.parent_id, c.name, c.is_folder, c.current_version_id, c.updated_at,
+			       t.rel_path || '/' || c.name
+			FROM nodes c
+			JOIN tree t ON c.parent_id = t.id
+			WHERE c.trashed_at IS NULL
+		)
+		SELECT t.is_folder, t.rel_path, t.updated_at, nv.storage_key
+		FROM tree t
+		LEFT JOIN node_versions nv ON nv.id = t.current_version_id
+		ORDER BY t.rel_path ASC
+	`, root.ID, strings.Trim(basePrefix, "/"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []storage.ZipEntry
+	for rows.Next() {
+		var isFolder bool
+		var relPath string
+		var modTime time.Time
+		var storageKey *string
+		if err := rows.Scan(&isFolder, &relPath, &modTime, &storageKey); err != nil {
+			return nil, err
+		}
+		if isFolder {
+			entries = append(entries, storage.ZipEntry{ArchivePath: relPath + "/", ModTime: modTime})
+			continue
+		}
+		if storageKey == nil {
+			continue
+		}
+		diskPath, err := h.Storage.ResolveStorageKey(*storageKey)
+		if err != nil {
+			continue
+		}
+		entries = append(entries, storage.ZipEntry{
+			ArchivePath: relPath,
+			DiskPath:    diskPath,
+			ModTime:     modTime,
+		})
+	}
+	return entries, rows.Err()
+}
+
+func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	q := r.URL.Query()
+	queryText := strings.TrimSpace(q.Get("q"))
+	typeFilter := strings.TrimSpace(q.Get("type"))
+	if typeFilter == "" {
+		typeFilter = "all"
+	}
+	limit, offset := parsePagination(r, 50, 200)
+
+	var spaceFilter, ownerFilter *uuid.UUID
+	if raw := strings.TrimSpace(q.Get("space_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid space_id")
+			return
+		}
+		spaceFilter = &id
+	}
+	if raw := strings.TrimSpace(q.Get("owner_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid owner_id")
+			return
+		}
+		ownerFilter = &id
+	}
+	var fromTime, toTime *time.Time
+	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "invalid from RFC3339 timestamp")
+			return
+		}
+		fromTime = &t
+	}
+	if raw := strings.TrimSpace(q.Get("to")); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "invalid to RFC3339 timestamp")
+			return
+		}
+		toTime = &t
+	}
+
+	typeSQL := buildTypeFilterSQL(typeFilter)
+	if typeSQL == "" {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "invalid type filter")
+		return
+	}
+
+	baseWhere := fmt.Sprintf(`
+		FROM nodes n
+		JOIN spaces s ON s.id = n.space_id
+		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+		LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
+		WHERE n.trashed_at IS NULL
+		  AND (
+		    (s.type = 'personal' AND s.owner_id = $1)
+		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+		    OR EXISTS (
+		      WITH RECURSIVE anc AS (
+		        SELECT id, parent_id FROM nodes WHERE id = n.id AND trashed_at IS NULL
+		        UNION ALL
+		        SELECT p.id, p.parent_id FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
+		      )
+		      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
+		    )
+		  )
+		  AND ($2 = '' OR n.name ILIKE '%%' || $2 || '%%' OR similarity(n.name, $2) > 0.15)
+		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
+		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
+		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
+		  AND ($6::timestamptz IS NULL OR n.updated_at <= $6::timestamptz)
+		  AND %s
+	`, typeSQL)
+
+	var total int64
+	if err := h.Pool.QueryRow(r.Context(), "SELECT COUNT(*) "+baseWhere, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime).Scan(&total); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
+		return
+	}
+
+	selectSQL := `
+		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+		       (us.user_id IS NOT NULL) AS is_starred,
+		       CASE
+		         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
+		         WHEN sm.role IS NOT NULL THEN sm.role
+		         ELSE COALESCE((
+		           WITH RECURSIVE anc AS (
+		             SELECT id, parent_id, 0 AS depth FROM nodes WHERE id = n.id AND trashed_at IS NULL
+		             UNION ALL
+		             SELECT p.id, p.parent_id, a.depth + 1 FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
+		           )
+		           SELECT ns.permission FROM anc JOIN node_shares ns ON ns.node_id = anc.id
+		           WHERE ns.shared_with_user_id = $1
+		           ORDER BY CASE WHEN ns.permission = 'editor' THEN 0 ELSE 1 END, anc.depth ASC LIMIT 1
+		         ), 'viewer')
+		       END,
+		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+		       n.created_at, n.updated_at
+	` + baseWhere + `
+		ORDER BY CASE WHEN $2 = '' THEN 0 ELSE similarity(n.name, $2) END DESC, n.is_folder DESC, n.updated_at DESC
+		LIMIT $7 OFFSET $8
+	`
+
+	rows, err := h.Pool.Query(r.Context(), selectSQL, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime, limit, offset)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search query failed")
+		return
+	}
+	defer rows.Close()
+
+	items := make([]models.Node, 0)
+	for rows.Next() {
+		n, err := scanNodeRowWithRole(rows)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan search result")
+			return
+		}
+		items = append(items, n)
+	}
+
+	models.WriteJSON(w, http.StatusOK, models.NodeListResponse{
+		Items: items,
+		Pagination: models.PaginationMeta{
+			Total:  total,
+			Limit:  limit,
+			Offset: offset,
+		},
+	})
+}
+
+func buildTypeFilterSQL(t string) string {
+	switch t {
+	case "all":
+		return "TRUE"
+	case "folder":
+		return "n.is_folder = TRUE"
+	case "image":
+		return "n.is_folder = FALSE AND n.mime_type LIKE 'image/%'"
+	case "video":
+		return "n.is_folder = FALSE AND n.mime_type LIKE 'video/%'"
+	case "audio":
+		return "n.is_folder = FALSE AND n.mime_type LIKE 'audio/%'"
+	case "document":
+		return "n.is_folder = FALSE AND (n.mime_type = 'application/pdf' OR n.mime_type LIKE 'text/%' OR n.mime_type LIKE 'application/vnd.openxmlformats-officedocument.%' OR n.mime_type LIKE 'application/vnd.oasis.opendocument.%' OR n.mime_type IN ('application/msword', 'application/rtf'))"
+	case "archive":
+		return "n.is_folder = FALSE AND n.mime_type IN ('application/zip', 'application/x-tar', 'application/gzip', 'application/x-7z-compressed', 'application/x-rar-compressed', 'application/vnd.rar')"
+	case "code":
+		return "n.is_folder = FALSE AND (n.mime_type IN ('application/json', 'application/javascript', 'application/xml', 'application/x-sh', 'text/x-go', 'text/x-python', 'text/typescript', 'text/css', 'text/html') OR n.name ~* '\\.(go|ts|tsx|js|jsx|py|rs|java|c|cpp|h|hpp|sh|sql|yaml|yml|toml|json|md)$')"
+	default:
+		return ""
+	}
+}
+
+func buildNodeOrderClause(sortCol, orderDir string) string {
+	dir := "ASC"
+	if orderDir == "desc" {
+		dir = "DESC"
+	}
+	switch sortCol {
+	case "size":
+		return fmt.Sprintf("n.is_folder DESC, n.size_bytes %s, LOWER(n.name) ASC", dir)
+	case "updated_at":
+		return fmt.Sprintf("n.is_folder DESC, n.updated_at %s, LOWER(n.name) ASC", dir)
+	case "created_at":
+		return fmt.Sprintf("n.is_folder DESC, n.created_at %s, LOWER(n.name) ASC", dir)
+	case "type":
+		return fmt.Sprintf("n.is_folder DESC, n.mime_type %s, LOWER(n.name) ASC", dir)
+	default:
+		return fmt.Sprintf("n.is_folder DESC, LOWER(n.name) %s", dir)
+	}
+}
+
+func scanNodeRow(rows pgx.Rows, effPerm string) (models.Node, error) {
+	var n permissions.NodeRecord
+	var isStarred bool
+	err := rows.Scan(
+		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&isStarred,
+		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
+		&n.CreatedAt, &n.UpdatedAt,
+	)
+	if err != nil {
+		return models.Node{}, err
+	}
+	return nodeRecordToModel(n, isStarred, effPerm, nil), nil
+}
+
+func scanNodeRowWithRole(rows pgx.Rows) (models.Node, error) {
+	var n permissions.NodeRecord
+	var isStarred bool
+	var effPerm string
+	err := rows.Scan(
+		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&isStarred, &effPerm,
+		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
+		&n.CreatedAt, &n.UpdatedAt,
+	)
+	if err != nil {
+		return models.Node{}, err
+	}
+	return nodeRecordToModel(n, isStarred, effPerm, nil), nil
+}
+
+func equalUUIDPtr(a, b *uuid.UUID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func ctxOrBg(r *http.Request) context.Context {
+	return r.Context()
+}
+
+// unused imports safeguard
+var _ = strconv.Itoa
+var _ = filepath.Ext

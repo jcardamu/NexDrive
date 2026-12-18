@@ -1,0 +1,491 @@
+import React, { useRef, useState } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ChevronRight,
+  Cloud,
+  Download,
+  Eye,
+  FolderUp,
+  LayoutGrid,
+  List,
+  Loader2,
+  Lock,
+  Monitor,
+  Moon,
+  Sun,
+  Upload,
+  UploadCloud,
+} from 'lucide-react';
+import { api, ApiError } from '@/api/client';
+import { formatBytes, formatDateTime, formatRelativeDate } from '@/lib/format';
+import {
+  extractFilesFromDataTransfer,
+  extractFilesFromInputList,
+  type TraversedFile,
+} from '@/lib/uploadTraversal';
+import { useThemeStore } from '@/stores/themeStore';
+import { useUploadStore } from '@/stores/uploadStore';
+import { useAuthStore } from '@/stores/authStore';
+import { useUploadQueue } from '@/hooks/useUploadQueue';
+import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
+import { LightboxModal } from '@/components/explorer/LightboxModal';
+import { UploadManager } from '@/components/upload/UploadManager';
+import type { DriveNode } from '@/types/api';
+
+export const PublicSharePage: React.FC = () => {
+  const { token = '' } = useParams<{ token: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const folderNodeId = searchParams.get('node_id') ?? undefined;
+
+  const { mode: themeMode, cycleMode } = useThemeStore();
+  const systemStatus = useAuthStore((s) => s.systemStatus);
+  const enqueue = useUploadStore((s) => s.enqueue);
+  useUploadQueue();
+
+  const [publicAccessToken, setPublicAccessToken] = useState<string | undefined>(undefined);
+  const [password, setPassword] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  const [layout, setLayout] = useState<'grid' | 'list'>('grid');
+  const [previewNode, setPreviewNode] = useState<DriveNode | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  const infoQuery = useQuery({
+    queryKey: ['public-link', token, folderNodeId ?? '', publicAccessToken ?? ''],
+    queryFn: () =>
+      api.getPublicLinkInfo(
+        token,
+        { node_id: folderNodeId, limit: 200 },
+        publicAccessToken
+      ),
+    enabled: Boolean(token),
+    retry: false,
+  });
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError(null);
+    setVerifying(true);
+    try {
+      const res = await api.verifyPublicLinkPassword(token, password);
+      setPublicAccessToken(res.public_token);
+      setPassword('');
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error ? err.message : 'Contraseña incorrecta'
+      );
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const enqueuePublicFiles = (traversed: TraversedFile[]) => {
+    if (traversed.length === 0) return;
+    const chunkBytes = (systemStatus?.max_upload_chunk_mb ?? 10) * 1024 * 1024;
+    enqueue(
+      traversed.map(({ file, relativePath }) => ({
+        file,
+        relativePath,
+        publicToken: token,
+        publicAccessToken,
+        chunkSize: chunkBytes,
+        conflictStrategy: 'rename',
+      }))
+    );
+  };
+
+  const triggerDownload = (url: string, filename?: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    if (filename) a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const info = infoQuery.data;
+  const err = infoQuery.error as ApiError | null;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-background text-foreground">
+      {/* Topbar */}
+      <header className="h-16 border-b bg-card/70 backdrop-blur-sm px-4 sm:px-6 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shrink-0">
+            <Cloud className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <span className="font-bold text-sm sm:text-base">NexDrive</span>
+            <span className="hidden sm:inline text-xs text-muted-foreground ml-2">
+              · Enlace compartido
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {info?.is_unlocked && info.permission === 'viewer' && info.node && (
+            <button
+              type="button"
+              onClick={() =>
+                triggerDownload(
+                  api.getPublicDownloadUrl(token, folderNodeId ?? info.node!.id, false),
+                  info.node!.is_folder ? `${info.node!.name}.zip` : info.node!.name
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {info.node.is_folder ? 'Descargar ZIP' : 'Descargar'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={cycleMode}
+            className="p-2 rounded-xl hover:bg-accent text-muted-foreground"
+            title={`Tema: ${themeMode}`}
+          >
+            {themeMode === 'light' ? (
+              <Sun className="w-4 h-4" />
+            ) : themeMode === 'dark' ? (
+              <Moon className="w-4 h-4" />
+            ) : (
+              <Monitor className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Main */}
+      <main className="flex-1 flex flex-col p-4 sm:p-6 max-w-6xl w-full mx-auto">
+        {infoQuery.isLoading ? (
+          <div className="flex-1 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="w-5 h-5 animate-spin" /> Cargando enlace compartido...
+          </div>
+        ) : err ? (
+          <div className="flex-1 flex items-center justify-center">
+            <div className="max-w-md w-full rounded-3xl border bg-card p-8 text-center space-y-3 shadow-xl">
+              <Cloud className="w-10 h-10 text-muted-foreground mx-auto opacity-60" />
+              <h1 className="text-lg font-bold">
+                {err.status === 410 ? 'Este enlace ha expirado' : 'Enlace no disponible'}
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                {err.message || 'El recurso ya no existe o el enlace fue revocado.'}
+              </p>
+            </div>
+          </div>
+        ) : info && info.requires_password && !info.is_unlocked ? (
+          <div className="flex-1 flex items-center justify-center">
+            <form
+              onSubmit={handleUnlock}
+              className="max-w-sm w-full rounded-3xl border bg-card p-8 space-y-5 shadow-2xl"
+            >
+              <div className="flex flex-col items-center text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h1 className="text-lg font-bold">Enlace protegido</h1>
+                <p className="text-xs text-muted-foreground">
+                  Introduce la contraseña para acceder a este contenido.
+                </p>
+              </div>
+              {passwordError && (
+                <p className="text-xs text-destructive text-center font-medium">
+                  {passwordError}
+                </p>
+              )}
+              <input
+                type="password"
+                required
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Contraseña"
+                className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+              <button
+                type="submit"
+                disabled={verifying}
+                className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold flex items-center justify-center gap-2"
+              >
+                {verifying && <Loader2 className="w-4 h-4 animate-spin" />}
+                Desbloquear
+              </button>
+            </form>
+          </div>
+        ) : info && info.permission === 'upload' ? (
+          /* Public File Drop Mode */
+          <div className="flex-1 flex items-center justify-center">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  enqueuePublicFiles(extractFilesFromInputList(e.target.files));
+                }
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              // @ts-expect-error webkitdirectory
+              webkitdirectory=""
+              directory=""
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  enqueuePublicFiles(extractFilesFromInputList(e.target.files));
+                }
+                e.target.value = '';
+              }}
+            />
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={async (e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const traversed = await extractFilesFromDataTransfer(e.dataTransfer);
+                enqueuePublicFiles(traversed);
+              }}
+              className={`max-w-xl w-full rounded-3xl border-2 border-dashed p-10 text-center space-y-5 transition-colors bg-card ${
+                dragOver ? 'border-primary bg-primary/5' : 'border-border'
+              }`}
+            >
+              <div className="w-16 h-16 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto">
+                <UploadCloud className="w-8 h-8" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-bold">
+                  Buzón de archivos{info.node ? `: ${info.node.name}` : ''}
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                  Arrastra y suelta archivos o carpetas aquí para enviarlos de forma segura.
+                  {info.expires_at && ` Expira el ${formatDateTime(info.expires_at)}.`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                >
+                  <Upload className="w-4 h-4" /> Seleccionar archivos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent"
+                >
+                  <FolderUp className="w-4 h-4" /> Subir carpeta
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : info && info.node && !info.node.is_folder ? (
+          /* Single Public File Share */
+          <div className="flex-1 flex items-center justify-center">
+            <div className="max-w-lg w-full rounded-3xl border bg-card p-8 shadow-xl space-y-6 text-center">
+              <div className="h-48 rounded-2xl overflow-hidden border bg-muted/20 flex items-center justify-center">
+                <NodeThumbnail
+                  node={info.node}
+                  thumbnailUrl={api.getPublicThumbnailUrl(token, info.node.id)}
+                />
+              </div>
+              <div className="space-y-1">
+                <h1 className="text-lg font-bold break-all">{info.node.name}</h1>
+                <p className="text-xs text-muted-foreground">
+                  {info.node.mime_type} · {formatBytes(info.node.size_bytes)}
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPreviewNode(info.node!)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent"
+                >
+                  <Eye className="w-4 h-4" /> Vista previa
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerDownload(
+                      api.getPublicDownloadUrl(token, info.node!.id, false),
+                      info.node!.name
+                    )
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                >
+                  <Download className="w-4 h-4" /> Descargar
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : info && info.node ? (
+          /* Public Folder Share Browser */
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1 text-sm font-medium overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setSearchParams({})}
+                  className="px-2 py-1 rounded-lg hover:bg-accent shrink-0"
+                >
+                  {info.node.name}
+                </button>
+                {(info.breadcrumbs ?? []).map((b) => (
+                  <React.Fragment key={b.id}>
+                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setSearchParams({ node_id: b.id })}
+                      className="px-2 py-1 rounded-lg hover:bg-accent truncate max-w-[160px]"
+                    >
+                      {b.name}
+                    </button>
+                  </React.Fragment>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-lg border p-0.5 bg-muted/40">
+                <button
+                  type="button"
+                  onClick={() => setLayout('grid')}
+                  className={`p-1.5 rounded-md ${
+                    layout === 'grid' ? 'bg-background shadow-xs' : 'text-muted-foreground'
+                  }`}
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout('list')}
+                  className={`p-1.5 rounded-md ${
+                    layout === 'list' ? 'bg-background shadow-xs' : 'text-muted-foreground'
+                  }`}
+                >
+                  <List className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {(info.children ?? []).length === 0 ? (
+              <div className="py-16 text-center text-sm text-muted-foreground border rounded-2xl bg-card">
+                Esta carpeta compartida está vacía.
+              </div>
+            ) : layout === 'grid' ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+                {(info.children ?? []).map((child) => (
+                  <div
+                    key={child.id}
+                    onClick={() => {
+                      if (child.is_folder) {
+                        setSearchParams({ node_id: child.id });
+                      } else {
+                        setPreviewNode(child);
+                      }
+                    }}
+                    className="group rounded-2xl border bg-card overflow-hidden cursor-pointer hover:border-primary/50 hover:shadow-md transition-all"
+                  >
+                    <div className="h-32 border-b bg-muted/20">
+                      <NodeThumbnail
+                        node={child}
+                        thumbnailUrl={api.getPublicThumbnailUrl(token, child.id)}
+                      />
+                    </div>
+                    <div className="p-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium truncate">{child.name}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {child.is_folder ? 'Carpeta' : formatBytes(child.size_bytes)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerDownload(
+                            api.getPublicDownloadUrl(token, child.id, false),
+                            child.is_folder ? `${child.name}.zip` : child.name
+                          );
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
+                        title="Descargar"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-2xl border bg-card divide-y overflow-hidden">
+                {(info.children ?? []).map((child) => (
+                  <div
+                    key={child.id}
+                    onClick={() => {
+                      if (child.is_folder) {
+                        setSearchParams({ node_id: child.id });
+                      } else {
+                        setPreviewNode(child);
+                      }
+                    }}
+                    className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-accent/50 cursor-pointer text-sm"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FileTypeIcon node={child} />
+                      <span className="truncate font-medium">{child.name}</span>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs text-muted-foreground shrink-0">
+                      <span>{child.is_folder ? 'Carpeta' : formatBytes(child.size_bytes)}</span>
+                      <span className="hidden sm:inline">
+                        {formatRelativeDate(child.updated_at)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerDownload(
+                            api.getPublicDownloadUrl(token, child.id, false),
+                            child.is_folder ? `${child.name}.zip` : child.name
+                          );
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-accent"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </main>
+
+      <LightboxModal
+        node={previewNode}
+        files={info?.children ?? (info?.node ? [info.node] : [])}
+        onSelectNode={(n) => setPreviewNode(n)}
+        onClose={() => setPreviewNode(null)}
+        readOnly
+        getDownloadUrl={(n, inline) => api.getPublicDownloadUrl(token, n.id, inline)}
+      />
+
+      <UploadManager />
+    </div>
+  );
+};

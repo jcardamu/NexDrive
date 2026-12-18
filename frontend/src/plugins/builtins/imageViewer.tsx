@@ -1,0 +1,129 @@
+import React, { useState } from 'react';
+import {
+  Download,
+  RotateCcw,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+} from 'lucide-react';
+import type { FilePlugin, PluginViewerProps } from '../types';
+
+const ImageViewerComponent: React.FC<PluginViewerProps> = ({
+  node,
+  inlineUrl,
+  ctx,
+}) => {
+  const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [error, setError] = useState(false);
+
+  const handleReset = () => {
+    setZoom(1);
+    setRotation(0);
+  };
+
+  return (
+    <div className="flex flex-col h-full w-full">
+      <div className="flex items-center justify-center gap-1.5 px-4 py-2 border-b bg-card/70 backdrop-blur-sm">
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.25).toFixed(2)))}
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          title="Alejar"
+        >
+          <ZoomOut className="w-4 h-4" />
+        </button>
+        <span className="text-xs font-medium min-w-[52px] text-center tabular-nums">
+          {Math.round(zoom * 100)}%
+        </span>
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          title="Acercar"
+        >
+          <ZoomIn className="w-4 h-4" />
+        </button>
+        <div className="w-px h-5 bg-border mx-1" />
+        <button
+          type="button"
+          onClick={() => setRotation((r) => (r - 90 + 360) % 360)}
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          title="Rotar izquierda"
+        >
+          <RotateCcw className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setRotation((r) => (r + 90) % 360)}
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          title="Rotar derecha"
+        >
+          <RotateCw className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleReset}
+          className="px-2.5 py-1.5 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5"
+          title="Restablecer vista"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+          Restablecer
+        </button>
+        <div className="w-px h-5 bg-border mx-1" />
+        <button
+          type="button"
+          onClick={() => ctx.downloadFile(node)}
+          className="px-2.5 py-1.5 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Descargar
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-auto flex items-center justify-center p-6 bg-black/5 dark:bg-black/30">
+        {error ? (
+          <div className="text-center space-y-3">
+            <p className="text-sm text-muted-foreground">
+              No se pudo cargar la vista previa de esta imagen.
+            </p>
+            <button
+              type="button"
+              onClick={() => ctx.downloadFile(node)}
+              className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium"
+            >
+              Descargar archivo
+            </button>
+          </div>
+        ) : (
+          <img
+            src={inlineUrl}
+            alt={node.name}
+            onError={() => setError(true)}
+            style={{
+              transform: `scale(${zoom}) rotate(${rotation}deg)`,
+              transition: 'transform 150ms ease-out',
+            }}
+            className="max-h-full max-w-full object-contain rounded shadow-lg select-none"
+            draggable={false}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const imageViewerPlugin: FilePlugin = {
+  id: 'image-viewer',
+  name: 'Visor de imágenes',
+  version: '1.0.0',
+  icon: 'Image',
+  kind: 'viewer',
+  mimeTypes: ['image/*'],
+  mimePatterns: ['image/*'],
+  extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.avif'],
+  priority: 80,
+  Viewer: ImageViewerComponent,
+  component: ImageViewerComponent,
+};

@@ -1,0 +1,635 @@
+import React, { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Activity,
+  Database,
+  Files,
+  Folder,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  Shield,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { api } from '@/api/client';
+import { formatBytes } from '@/lib/format';
+import { useAuthStore } from '@/stores/authStore';
+import { AppShell } from '@/components/layout/AppShell';
+import { Dialog } from '@/components/ui/Dialog';
+import type { User } from '@/types/api';
+
+export const AdminPage: React.FC = () => {
+  const queryClient = useQueryClient();
+  const currentUser = useAuthStore((s) => s.user);
+  const setSystemStatus = useAuthStore((s) => s.setSystemStatus);
+  const systemStatus = useAuthStore((s) => s.systemStatus);
+
+  const [userSearch, setUserSearch] = useState('');
+  const [createUserOpen, setCreateUserOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+
+  // Create user form
+  const [newEmail, setNewEmail] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
+  const [newQuotaGb, setNewQuotaGb] = useState('');
+
+  // Edit user form
+  const [editName, setEditName] = useState('');
+  const [editRole, setEditRole] = useState<'user' | 'admin'>('user');
+  const [editActive, setEditActive] = useState(true);
+  const [editQuotaGb, setEditQuotaGb] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+
+  // Settings form
+  const [regOpen, setRegOpen] = useState(false);
+  const [defaultQuotaGb, setDefaultQuotaGb] = useState('0');
+  const [chunkMb, setChunkMb] = useState('10');
+  const [trashDays, setTrashDays] = useState('30');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const statsQuery = useQuery({
+    queryKey: ['admin', 'stats'],
+    queryFn: () => api.getAdminStats(),
+    refetchInterval: 15_000,
+  });
+
+  const usersQuery = useQuery({
+    queryKey: ['admin', 'users', userSearch],
+    queryFn: () => api.listAdminUsers({ q: userSearch.trim() || undefined, limit: 100 }),
+  });
+
+  const settingsQuery = useQuery({
+    queryKey: ['admin', 'settings'],
+    queryFn: () => api.getAdminSettings(),
+  });
+
+  useEffect(() => {
+    if (settingsQuery.data) {
+      setRegOpen(settingsQuery.data.registration_open);
+      setDefaultQuotaGb(
+        String(
+          +(settingsQuery.data.default_quota_bytes / (1024 * 1024 * 1024)).toFixed(2)
+        )
+      );
+      setChunkMb(String(settingsQuery.data.max_upload_chunk_mb));
+      setTrashDays(String(settingsQuery.data.trash_retention_days));
+    }
+  }, [settingsQuery.data]);
+
+  if (currentUser?.role !== 'admin') {
+    return (
+      <AppShell>
+        {() => (
+          <div className="flex-1 flex items-center justify-center p-6 text-center">
+            <div className="space-y-2">
+              <Shield className="w-10 h-10 text-destructive mx-auto" />
+              <h1 className="text-xl font-bold">Acceso restringido</h1>
+              <p className="text-sm text-muted-foreground">
+                Solo los administradores pueden acceder a este panel.
+              </p>
+            </div>
+          </div>
+        )}
+      </AppShell>
+    );
+  }
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const quotaBytes =
+        newQuotaGb.trim() && Number(newQuotaGb) > 0
+          ? Math.round(Number(newQuotaGb) * 1024 * 1024 * 1024)
+          : null;
+      await api.createAdminUser({
+        email: newEmail.trim(),
+        name: newName.trim(),
+        password: newPassword,
+        role: newRole,
+        storage_quota_bytes: quotaBytes,
+      });
+      toast.success('Usuario creado');
+      setCreateUserOpen(false);
+      setNewEmail('');
+      setNewName('');
+      setNewPassword('');
+      setNewRole('user');
+      setNewQuotaGb('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin', 'users'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al crear usuario');
+    }
+  };
+
+  const openEditUser = (u: User) => {
+    setEditingUser(u);
+    setEditName(u.name);
+    setEditRole(u.role);
+    setEditActive(u.is_active);
+    setEditQuotaGb(
+      u.storage_quota_bytes && u.storage_quota_bytes > 0
+        ? String(+(u.storage_quota_bytes / (1024 * 1024 * 1024)).toFixed(2))
+        : ''
+    );
+    setEditPassword('');
+  };
+
+  const handleUpdateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    try {
+      const quotaBytes =
+        editQuotaGb.trim() && Number(editQuotaGb) > 0
+          ? Math.round(Number(editQuotaGb) * 1024 * 1024 * 1024)
+          : null;
+      await api.updateAdminUser(editingUser.id, {
+        name: editName.trim(),
+        role: editRole,
+        is_active: editActive,
+        storage_quota_bytes: quotaBytes,
+        ...(editPassword.trim() ? { password: editPassword.trim() } : {}),
+      });
+      toast.success('Usuario actualizado');
+      setEditingUser(null);
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al actualizar usuario');
+    }
+  };
+
+  const handleDeleteUser = async (u: User) => {
+    if (!window.confirm(`¿Eliminar al usuario "${u.email}" y todos sus archivos personales?`)) {
+      return;
+    }
+    try {
+      await api.deleteAdminUser(u.id);
+      toast.success('Usuario eliminado');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin', 'users'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al eliminar usuario');
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const updated = await api.updateAdminSettings({
+        registration_open: regOpen,
+        default_quota_bytes: Math.max(
+          0,
+          Math.round((Number(defaultQuotaGb) || 0) * 1024 * 1024 * 1024)
+        ),
+        max_upload_chunk_mb: Math.min(100, Math.max(1, Number(chunkMb) || 10)),
+        trash_retention_days: Math.max(1, Number(trashDays) || 30),
+      });
+      if (systemStatus) {
+        setSystemStatus({
+          ...systemStatus,
+          registration_open: updated.registration_open,
+          max_upload_chunk_mb: updated.max_upload_chunk_mb,
+        });
+      }
+      toast.success('Configuración global guardada');
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'settings'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al guardar ajustes');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const stats = statsQuery.data;
+  const users = usersQuery.data?.items ?? [];
+
+  return (
+    <AppShell>
+      {() => (
+        <div className="flex-1 overflow-y-auto p-6 space-y-8">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Panel de Administración</h1>
+            <p className="text-sm text-muted-foreground">
+              Métricas de la instancia, gestión de usuarios y configuración global.
+            </p>
+          </div>
+
+          {/* Stats Grid */}
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
+            <div className="rounded-2xl border bg-card p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Usuarios</span>
+                <Users className="w-4 h-4 text-primary" />
+              </div>
+              <p className="text-2xl font-bold">{stats?.total_users ?? '—'}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {stats?.active_users ?? 0} activos
+              </p>
+            </div>
+            <div className="rounded-2xl border bg-card p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Espacios</span>
+                <Database className="w-4 h-4 text-indigo-500" />
+              </div>
+              <p className="text-2xl font-bold">{stats?.total_spaces ?? '—'}</p>
+            </div>
+            <div className="rounded-2xl border bg-card p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Archivos</span>
+                <Files className="w-4 h-4 text-sky-500" />
+              </div>
+              <p className="text-2xl font-bold">{stats?.total_files ?? '—'}</p>
+            </div>
+            <div className="rounded-2xl border bg-card p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Carpetas</span>
+                <Folder className="w-4 h-4 text-amber-500" />
+              </div>
+              <p className="text-2xl font-bold">{stats?.total_folders ?? '—'}</p>
+            </div>
+            <div className="rounded-2xl border bg-card p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Uso total</span>
+                <Database className="w-4 h-4 text-emerald-500" />
+              </div>
+              <p className="text-xl font-bold">
+                {stats ? formatBytes(stats.total_storage_used_bytes) : '—'}
+              </p>
+            </div>
+            <div className="rounded-2xl border bg-card p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Trabajos activos</span>
+                <Activity className="w-4 h-4 text-rose-500" />
+              </div>
+              <p className="text-2xl font-bold">{stats?.active_jobs ?? '—'}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+            {/* Users Table */}
+            <section className="xl:col-span-2 rounded-2xl border bg-card overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-b">
+                <h2 className="font-semibold text-base flex items-center gap-2">
+                  <Users className="w-4 h-4 text-primary" /> Usuarios
+                </h2>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Filtrar usuarios..."
+                      className="pl-8 pr-3 py-1.5 rounded-xl border bg-background text-xs w-44"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCreateUserOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Nuevo usuario
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 text-muted-foreground border-b">
+                    <tr>
+                      <th className="text-left px-4 py-2.5 font-medium">Usuario</th>
+                      <th className="text-left px-4 py-2.5 font-medium">Rol</th>
+                      <th className="text-left px-4 py-2.5 font-medium">Uso / Cuota</th>
+                      <th className="text-left px-4 py-2.5 font-medium">Estado</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {usersQuery.isLoading ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-muted-foreground">
+                          Cargando usuarios...
+                        </td>
+                      </tr>
+                    ) : (
+                      users.map((u) => (
+                        <tr key={u.id} className="hover:bg-accent/40">
+                          <td className="px-4 py-3">
+                            <p className="font-medium">{u.name}</p>
+                            <p className="text-muted-foreground">{u.email}</p>
+                          </td>
+                          <td className="px-4 py-3 capitalize">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                u.role === 'admin'
+                                  ? 'bg-primary/15 text-primary'
+                                  : 'bg-muted text-muted-foreground'
+                              }`}
+                            >
+                              {u.role}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            {formatBytes(u.storage_used_bytes)} /{' '}
+                            {u.storage_quota_bytes && u.storage_quota_bytes > 0
+                              ? formatBytes(u.storage_quota_bytes)
+                              : 'Ilimitado'}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                u.is_active
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-destructive/15 text-destructive'
+                              }`}
+                            >
+                              {u.is_active ? 'Activo' : 'Suspendido'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditUser(u)}
+                              className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground"
+                              title="Editar"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            {u.id !== currentUser?.id && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteUser(u)}
+                                className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground hover:text-destructive"
+                                title="Eliminar"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* System Settings */}
+            <section className="rounded-2xl border bg-card p-5 space-y-4">
+              <h2 className="font-semibold text-base flex items-center gap-2">
+                <Settings className="w-4 h-4 text-primary" /> Ajustes globales
+              </h2>
+              <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
+                <label className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+                  <div>
+                    <p className="font-medium text-sm">Registro abierto</p>
+                    <p className="text-muted-foreground">
+                      Permite que nuevos usuarios se registren libremente.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={regOpen}
+                    onChange={(e) => setRegOpen(e.target.checked)}
+                    className="w-4 h-4 accent-primary"
+                  />
+                </label>
+
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">
+                    Cuota por defecto (GB, 0 = ilimitado)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={defaultQuotaGb}
+                    onChange={(e) => setDefaultQuotaGb(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">
+                    Tamaño de chunk de subida (MB, 1-100)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={chunkMb}
+                    onChange={(e) => setChunkMb(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">
+                    Retención de papelera (días)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={trashDays}
+                    onChange={(e) => setTrashDays(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                >
+                  {savingSettings && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Guardar configuración
+                </button>
+              </form>
+            </section>
+          </div>
+
+          {/* Create User Modal */}
+          <Dialog
+            open={createUserOpen}
+            onOpenChange={setCreateUserOpen}
+            title="Nuevo usuario"
+            maxWidthClass="max-w-md"
+          >
+            <form onSubmit={handleCreateUser} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-muted-foreground mb-1">Nombre</label>
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-muted-foreground mb-1">Email</label>
+                <input
+                  type="email"
+                  required
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-muted-foreground mb-1">Contraseña</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">Rol</label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="user">Usuario</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">
+                    Cuota GB (opcional)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={newQuotaGb}
+                    onChange={(e) => setNewQuotaGb(e.target.value)}
+                    placeholder="Ilimitado"
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateUserOpen(false)}
+                  className="px-4 py-2 rounded-xl border text-sm font-medium"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                >
+                  Crear usuario
+                </button>
+              </div>
+            </form>
+          </Dialog>
+
+          {/* Edit User Modal */}
+          <Dialog
+            open={Boolean(editingUser)}
+            onOpenChange={(o) => {
+              if (!o) setEditingUser(null);
+            }}
+            title={`Editar ${editingUser?.email ?? ''}`}
+            maxWidthClass="max-w-md"
+          >
+            <form onSubmit={handleUpdateUser} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-muted-foreground mb-1">Nombre</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">Rol</label>
+                  <select
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value as 'user' | 'admin')}
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="user">Usuario</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-muted-foreground mb-1">
+                    Cuota GB (vacío = ilimitado)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={editQuotaGb}
+                    onChange={(e) => setEditQuotaGb(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-muted-foreground mb-1">
+                  Nueva contraseña (opcional)
+                </label>
+                <input
+                  type="password"
+                  minLength={8}
+                  value={editPassword}
+                  onChange={(e) => setEditPassword(e.target.value)}
+                  placeholder="Dejar vacío para no cambiar"
+                  className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editActive}
+                  onChange={(e) => setEditActive(e.target.checked)}
+                  className="w-4 h-4 accent-primary"
+                />
+                <span className="text-sm font-medium">Cuenta activa</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-4 py-2 rounded-xl border text-sm font-medium"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                >
+                  Guardar cambios
+                </button>
+              </div>
+            </form>
+          </Dialog>
+        </div>
+      )}
+    </AppShell>
+  );
+};

@@ -1,0 +1,149 @@
+package auth
+
+import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+)
+
+func TestHashAndVerifyPassword(t *testing.T) {
+	hash, err := HashPassword("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("HashPassword failed: %v", err)
+	}
+	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=3,p=2$") {
+		t.Fatalf("unexpected PHC hash prefix: %s", hash)
+	}
+
+	ok, err := VerifyPassword("correct-horse-battery-staple", hash)
+	if err != nil || !ok {
+		t.Fatalf("expected valid password to verify, got ok=%v err=%v", ok, err)
+	}
+
+	ok, err = VerifyPassword("wrong-password", hash)
+	if err != nil || ok {
+		t.Fatalf("expected wrong password to fail, got ok=%v err=%v", ok, err)
+	}
+
+	if _, err := VerifyPassword("anything", "not-a-phc-hash"); err == nil {
+		t.Fatal("expected error for malformed hash")
+	}
+}
+
+func TestJWTAccessAndPublicTokens(t *testing.T) {
+	mgr := NewJWTManager("super-secret-key-at-least-32-bytes-long")
+	otherMgr := NewJWTManager("different-secret-key-at-least-32-bytes")
+
+	uid := uuid.New()
+	tok, err := mgr.GenerateAccessToken(uid, "admin", "admin@example.com")
+	if err != nil {
+		t.Fatalf("GenerateAccessToken: %v", err)
+	}
+
+	claims, err := mgr.ParseAccessToken(tok)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
+	}
+	if claims.Subject != uid.String() || claims.Role != "admin" || claims.Email != "admin@example.com" {
+		t.Fatalf("unexpected claims: %+v", claims)
+	}
+
+	if _, err := otherMgr.ParseAccessToken(tok); err == nil {
+		t.Fatal("expected verification with wrong secret to fail")
+	}
+
+	linkID := uuid.New()
+	pubTok, err := mgr.GeneratePublicToken(linkID, "abc123")
+	if err != nil {
+		t.Fatalf("GeneratePublicToken: %v", err)
+	}
+	pubClaims, err := mgr.ParsePublicToken(pubTok)
+	if err != nil {
+		t.Fatalf("ParsePublicToken: %v", err)
+	}
+	if pubClaims.LinkID != linkID.String() || pubClaims.Token != "abc123" || pubClaims.Typ != "public_link" {
+		t.Fatalf("unexpected public claims: %+v", pubClaims)
+	}
+
+	// Ensure access token cannot pass as public token.
+	if _, err := mgr.ParsePublicToken(tok); err == nil {
+		t.Fatal("expected access token to be rejected by ParsePublicToken")
+	}
+
+	// Expired token must fail.
+	expired := AccessClaims{
+		Role:  "user",
+		Email: "u@example.com",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    jwtIssuer,
+			Subject:   uid.String(),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-1 * time.Minute)),
+		},
+	}
+	expStr, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, expired).SignedString([]byte("super-secret-key-at-least-32-bytes-long"))
+	if _, err := mgr.ParseAccessToken(expStr); err == nil {
+		t.Fatal("expected expired token to fail")
+	}
+}
+
+func TestRefreshTokenGeneration(t *testing.T) {
+	raw1, hash1, err := GenerateRefreshToken()
+	if err != nil {
+		t.Fatalf("GenerateRefreshToken: %v", err)
+	}
+	raw2, hash2, err := GenerateRefreshToken()
+	if err != nil {
+		t.Fatalf("GenerateRefreshToken 2: %v", err)
+	}
+	if raw1 == raw2 || hash1 == hash2 {
+		t.Fatal("expected distinct refresh tokens")
+	}
+	if len(hash1) != 64 || HashToken(raw1) != hash1 {
+		t.Fatalf("unexpected SHA-256 hash format: %s", hash1)
+	}
+}
+
+func TestCookiesAndClientIP(t *testing.T) {
+	rec := httptest.NewRecorder()
+	SetAuthCookies(rec, "acc", "ref", true)
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 2 {
+		t.Fatalf("expected 2 cookies, got %d", len(cookies))
+	}
+	for _, c := range cookies {
+		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode {
+			t.Fatalf("cookie %s missing security flags: %+v", c.Name, c)
+		}
+		if c.Name == AccessCookieName && c.Path != "/api" {
+			t.Fatalf("unexpected access cookie path %s", c.Path)
+		}
+		if c.Name == RefreshCookieName && c.Path != "/api/v1/auth" {
+			t.Fatalf("unexpected refresh cookie path %s", c.Path)
+		}
+	}
+
+	_, trustedNet, _ := net.ParseCIDR("10.0.0.0/8")
+	trusted := []*net.IPNet{trustedNet}
+
+	// Untrusted peer cannot spoof X-Forwarded-For.
+	req1 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req1.RemoteAddr = "203.0.113.5:1234"
+	req1.Header.Set("X-Forwarded-For", "198.51.100.99")
+	if got := ClientIP(req1, trusted); got != "203.0.113.5" {
+		t.Fatalf("expected untrusted remote IP 203.0.113.5, got %s", got)
+	}
+
+	// Trusted proxy peer extracts real client IP from X-Forwarded-For.
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.RemoteAddr = "10.0.0.5:4321"
+	req2.Header.Set("X-Forwarded-For", "198.51.100.42, 10.0.0.2")
+	if got := ClientIP(req2, trusted); got != "198.51.100.42" {
+		t.Fatalf("expected client IP 198.51.100.42, got %s", got)
+	}
+}

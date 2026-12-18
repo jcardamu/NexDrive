@@ -1,0 +1,174 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/nexdrive/backend/internal/auth"
+	"github.com/nexdrive/backend/internal/config"
+	"github.com/nexdrive/backend/internal/database"
+	"github.com/nexdrive/backend/internal/events"
+	"github.com/nexdrive/backend/internal/handlers"
+	"github.com/nexdrive/backend/internal/jobs"
+	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/storage"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("configuration error", "err", err)
+		os.Exit(1)
+	}
+
+	if cfg.TZ != "" {
+		if loc, err := time.LoadLocation(cfg.TZ); err == nil {
+			time.Local = loc
+		} else {
+			slog.Warn("failed to load timezone, falling back to UTC", "tz", cfg.TZ, "err", err)
+		}
+	}
+
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := database.RunMigrations(cfg.MigrateDSN()); err != nil {
+		slog.Error("database migration failed", "err", err)
+		os.Exit(1)
+	}
+
+	pool, err := database.Connect(rootCtx, cfg.PostgresDSN())
+	if err != nil {
+		slog.Error("postgres connection failed", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := database.EnsureBootstrap(rootCtx, pool, cfg, auth.HashPassword); err != nil {
+		slog.Error("bootstrap failed", "err", err)
+		os.Exit(1)
+	}
+
+	store, err := storage.NewLocalStorage(cfg.StorageDir, cfg.ThumbnailsDir, cfg.UploadsDir)
+	if err != nil {
+		slog.Error("storage initialization failed", "err", err)
+		os.Exit(1)
+	}
+
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     cfg.RedisAddr(),
+		Password: cfg.RedisPassword,
+		DB:       cfg.RedisDB,
+	})
+	defer rdb.Close()
+
+	pingCtx, pingCancel := context.WithTimeout(rootCtx, 5*time.Second)
+	if err := rdb.Ping(pingCtx).Err(); err != nil {
+		slog.Warn("initial redis ping failed (will keep retrying)", "err", err)
+	}
+	pingCancel()
+
+	permEval := permissions.NewEvaluator(pool)
+	evtPub := events.NewPublisher(rdb)
+	jobClient := jobs.NewClient(cfg, rdb)
+	defer jobClient.Close()
+
+	procDeps := jobs.ProcessorDeps{
+		Pool:    pool,
+		Storage: store,
+		Perm:    permEval,
+		Events:  evtPub,
+	}
+	thumbGen := jobs.NewThumbnailGenerator(procDeps)
+
+	registry := jobs.NewProcessorRegistry()
+	registry.Register(&jobs.ThumbnailProcessor{Gen: thumbGen})
+	registry.Register(&jobs.SidecarConverterProcessor{
+		SidecarURL: cfg.ConverterSidecarURL,
+		HTTPClient: &http.Client{Timeout: 5 * time.Minute},
+		Deps:       procDeps,
+	})
+
+	var worker *jobs.Worker
+	if cfg.Mode == "all" || cfg.Mode == "worker" {
+		worker, err = jobs.NewWorker(cfg, pool, rdb, store, evtPub, registry, thumbGen)
+		if err != nil {
+			slog.Error("worker initialization failed", "err", err)
+			os.Exit(1)
+		}
+		if err := worker.Start(); err != nil {
+			slog.Error("worker start failed", "err", err)
+			os.Exit(1)
+		}
+	}
+
+	var httpServer *http.Server
+	httpErrCh := make(chan error, 1)
+
+	if cfg.Mode == "all" || cfg.Mode == "api" {
+		hub := events.NewHub(rdb, permEval)
+		go hub.Run(rootCtx)
+
+		jwtMgr := auth.NewJWTManager(cfg.JWTSecret)
+		h := &handlers.Handler{
+			Cfg:      cfg,
+			Pool:     pool,
+			RDB:      rdb,
+			JWT:      jwtMgr,
+			Storage:  store,
+			Perm:     permEval,
+			Events:   evtPub,
+			Hub:      hub,
+			Jobs:     jobClient,
+			Registry: registry,
+		}
+
+		httpServer = &http.Server{
+			Addr:              ":" + cfg.AppPort,
+			Handler:           h.Router(),
+			ReadHeaderTimeout: 15 * time.Second,
+			WriteTimeout:      0, // Required for SSE, large file downloads, and streaming ZIP archives
+			IdleTimeout:       120 * time.Second,
+		}
+
+		go func() {
+			slog.Info("nexdrive API server listening", "addr", httpServer.Addr, "mode", cfg.Mode)
+			if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				httpErrCh <- err
+			}
+		}()
+	} else {
+		slog.Info("nexdrive running in worker-only mode")
+	}
+
+	select {
+	case <-rootCtx.Done():
+		slog.Info("shutdown signal received")
+	case err := <-httpErrCh:
+		slog.Error("http server error", "err", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if httpServer != nil {
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("http server graceful shutdown error", "err", err)
+		}
+	}
+	if worker != nil {
+		worker.Shutdown()
+	}
+	slog.Info("nexdrive exited cleanly")
+}
