@@ -211,6 +211,7 @@ CREATE TABLE background_jobs (
     input_node_id UUID NULL REFERENCES nodes(id) ON DELETE SET NULL,
     output_node_id UUID NULL REFERENCES nodes(id) ON DELETE SET NULL,
     payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     error TEXT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -218,6 +219,19 @@ CREATE TABLE background_jobs (
 
 CREATE INDEX idx_background_jobs_user_created ON background_jobs (user_id, created_at DESC);
 CREATE INDEX idx_background_jobs_status ON background_jobs (status) WHERE status IN ('queued', 'running');
+
+-- ---------------------------------------------------------------------------
+-- 8. User Signatures (Phase 2 PDF Studio)
+-- ---------------------------------------------------------------------------
+CREATE TABLE user_signatures (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    data_url TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_user_signatures_user_id ON user_signatures (user_id, created_at DESC);
 
 CREATE TABLE activity_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
