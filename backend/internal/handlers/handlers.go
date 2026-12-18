@@ -147,6 +147,29 @@ func (h *Handler) Router() http.Handler {
 			r.Get("/jobs/{id}", h.GetJob)
 			r.Delete("/jobs/{id}", h.CancelJob)
 
+			// Phase 2: Saved Signatures
+			r.Get("/signatures", h.ListSignatures)
+			r.Post("/signatures", h.CreateSignature)
+			r.Delete("/signatures/{id}", h.DeleteSignature)
+
+			// Phase 2: Universal Converter
+			r.Get("/convert/formats", h.GetConvertFormats)
+			r.Post("/convert", h.ConvertFiles)
+
+			// Phase 2: PDF Tools
+			r.Post("/pdf/compress", h.PdfCompress)
+			r.Post("/pdf/protect", h.PdfProtect)
+			r.Post("/pdf/unlock", h.PdfUnlock)
+			r.Post("/pdf/watermark", h.PdfWatermark)
+			r.Post("/pdf/page-numbers", h.PdfPageNumbers)
+			r.Post("/pdf/extract", h.PdfExtract)
+			r.Post("/pdf/merge", h.PdfMerge)
+			r.Post("/pdf/ocr", h.PdfOcr)
+
+			// Phase 2: Archives
+			r.Post("/archives/compress", h.ArchiveCompress)
+			r.Post("/archives/extract", h.ArchiveExtract)
+
 			// SSE stream
 			r.Get("/events", h.Hub.ServeSSE)
 		})

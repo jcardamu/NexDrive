@@ -31,7 +31,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, error, created_at, updated_at
+		SELECT id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, result_json, error, created_at, updated_at
 		FROM background_jobs
 		WHERE user_id = $1
 		ORDER BY created_at DESC
@@ -105,20 +105,21 @@ func (h *Handler) CreateJob(w http.ResponseWriter, r *http.Request) {
 
 	jobID := uuid.New()
 	var j models.BackgroundJob
-	var outPayloadRaw []byte
+	var outPayloadRaw, outResultRaw []byte
 	err = h.Pool.QueryRow(r.Context(), `
 		INSERT INTO background_jobs (id, user_id, type, status, progress, input_node_id, payload_json)
 		VALUES ($1, $2, $3, 'queued', 0, $4, $5)
-		RETURNING id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, error, created_at, updated_at
+		RETURNING id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, result_json, error, created_at, updated_at
 	`, jobID, u.ID, req.Type, req.InputNodeID, payloadRaw).Scan(
 		&j.ID, &j.UserID, &j.Type, &j.Status, &j.Progress,
-		&j.InputNodeID, &j.OutputNodeID, &outPayloadRaw, &j.Error, &j.CreatedAt, &j.UpdatedAt,
+		&j.InputNodeID, &j.OutputNodeID, &outPayloadRaw, &outResultRaw, &j.Error, &j.CreatedAt, &j.UpdatedAt,
 	)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create job")
 		return
 	}
 	j.PayloadJSON = decodePayloadMap(outPayloadRaw)
+	j.ResultJSON = decodePayloadMap(outResultRaw)
 
 	if err := h.Jobs.EnqueueProcessorJob(r.Context(), jobID); err != nil {
 		_, _ = h.Pool.Exec(r.Context(), `UPDATE background_jobs SET status = 'failed', error = $2 WHERE id = $1`, jobID, err.Error())
@@ -155,7 +156,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	row := h.Pool.QueryRow(r.Context(), `
-		SELECT id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, error, created_at, updated_at
+		SELECT id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, result_json, error, created_at, updated_at
 		FROM background_jobs WHERE id = $1
 	`, jobID)
 	j, err := scanJobRow(row)
@@ -220,15 +221,16 @@ type scannable interface {
 
 func scanJobRow(row scannable) (models.BackgroundJob, error) {
 	var j models.BackgroundJob
-	var payloadRaw []byte
+	var payloadRaw, resultRaw []byte
 	err := row.Scan(
 		&j.ID, &j.UserID, &j.Type, &j.Status, &j.Progress,
-		&j.InputNodeID, &j.OutputNodeID, &payloadRaw, &j.Error, &j.CreatedAt, &j.UpdatedAt,
+		&j.InputNodeID, &j.OutputNodeID, &payloadRaw, &resultRaw, &j.Error, &j.CreatedAt, &j.UpdatedAt,
 	)
 	if err != nil {
 		return j, err
 	}
 	j.PayloadJSON = decodePayloadMap(payloadRaw)
+	j.ResultJSON = decodePayloadMap(resultRaw)
 	return j, nil
 }
 

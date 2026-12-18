@@ -21,6 +21,7 @@ interface LightboxModalProps {
   /** Optional custom URL builders for public share mode */
   getDownloadUrl?: (node: DriveNode, inline: boolean) => string;
   readOnly?: boolean;
+  initialMode?: 'view' | 'edit';
 }
 
 export const LightboxModal: React.FC<LightboxModalProps> = ({
@@ -30,10 +31,12 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   onClose,
   getDownloadUrl,
   readOnly = false,
+  initialMode = 'view',
 }) => {
   const queryClient = useQueryClient();
   const systemStatus = useAuthStore((s) => s.systemStatus);
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
+  const [mode, setMode] = useState<'view' | 'edit'>(initialMode);
 
   const previewableFiles = useMemo(
     () => files.filter((f) => !f.is_folder),
@@ -49,10 +52,11 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
 
   useEffect(() => {
     setSelectedPluginId(null);
-  }, [node?.id]);
+    setMode(initialMode);
+  }, [node?.id, initialMode]);
 
   useEffect(() => {
-    if (!node) return;
+    if (!node || mode === 'edit') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -67,7 +71,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [node, hasPrev, hasNext, currentIdx, previewableFiles, onSelectNode, onClose]);
+  }, [node, mode, hasPrev, hasNext, currentIdx, previewableFiles, onSelectNode, onClose]);
 
   if (!node) return null;
 
@@ -82,6 +86,8 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   const ViewerComponent = activePlugin
     ? pluginRegistry.getViewerComponent(activePlugin)
     : undefined;
+  const editorPlugin = pluginRegistry.getEditor(node);
+  const EditorComponent = editorPlugin?.Editor;
 
   const inlineUrl = getDownloadUrl
     ? getDownloadUrl(node, true)
@@ -146,7 +152,29 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
     },
     closeModal: onClose,
     downloadFile: triggerDownload,
+    openEditor: () => setMode('edit'),
   };
+
+  if (mode === 'edit' && EditorComponent && canEdit) {
+    return (
+      <EditorComponent
+        node={node}
+        downloadUrl={downloadUrl}
+        inlineUrl={inlineUrl}
+        canEdit={canEdit}
+        ctx={{
+          ...ctx,
+          closeModal: () => {
+            if (initialMode === 'edit') {
+              onClose();
+            } else {
+              setMode('view');
+            }
+          },
+        }}
+      />
+    );
+  }
 
   const actions = pluginRegistry.getActions(node, canEdit);
 
@@ -233,6 +261,8 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
               downloadUrl={downloadUrl}
               inlineUrl={inlineUrl}
               ctx={ctx}
+              canEdit={canEdit}
+              onOpenEditor={EditorComponent && canEdit ? () => setMode('edit') : undefined}
             />
           ) : null}
         </div>

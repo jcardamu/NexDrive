@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Archive,
   ArrowDown,
   ArrowUp,
   Check,
   ChevronRight,
   Copy,
   Download,
+  FileSpreadsheet,
+  FolderArchive,
   FolderInput,
   FolderPlus,
+  ImagePlus,
   Info,
   LayoutGrid,
   List,
@@ -30,6 +34,12 @@ import {
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { formatBytes, formatRelativeDate } from '@/lib/format';
+import {
+  areAllImageNodes,
+  canConvertNode,
+  getCommonTargetFormats,
+  isSupportedArchive,
+} from '@/lib/convertHelpers';
 import { extractFilesFromDataTransfer, type TraversedFile } from '@/lib/uploadTraversal';
 import { pluginRegistry, type PluginContext } from '@/plugins';
 import { useAuthStore } from '@/stores/authStore';
@@ -39,6 +49,12 @@ import { CreateFolderModal } from '@/components/modals/CreateFolderModal';
 import { RenameModal } from '@/components/modals/RenameModal';
 import { DestinationModal } from '@/components/modals/DestinationModal';
 import { ShareModal } from '@/components/modals/ShareModal';
+import { ConvertModal } from '@/components/modals/ConvertModal';
+import {
+  CompressArchiveModal,
+  ExtractArchiveModal,
+} from '@/components/modals/ArchiveModals';
+import { PdfToolsModal } from '@/components/studios/pdf/PdfToolsModal';
 import { DetailsPanel } from './DetailsPanel';
 import { LightboxModal } from './LightboxModal';
 import type {
@@ -104,6 +120,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [previewNode, setPreviewNode] = useState<DriveNode | null>(null);
+  const [previewMode, setPreviewMode] = useState<'view' | 'edit'>('view');
+
+  const [pdfToolsNode, setPdfToolsNode] = useState<DriveNode | null>(null);
+  const [convertModal, setConvertModal] = useState<{
+    open: boolean;
+    nodes: DriveNode[];
+    mergeImages?: boolean;
+  }>({ open: false, nodes: [] });
+  const [compressNodes, setCompressNodes] = useState<DriveNode[]>([]);
+  const [extractNode, setExtractNode] = useState<DriveNode | null>(null);
 
   const [internalCreateFolderOpen, setInternalCreateFolderOpen] = useState(false);
   const createFolderOpen = externalCreateFolderOpen ?? internalCreateFolderOpen;
@@ -148,10 +174,24 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     staleTime: 60_000,
   });
 
+  const formatsQuery = useQuery({
+    queryKey: ['convert-formats'],
+    queryFn: () => api.getConvertFormats(),
+    staleTime: 60_000,
+  });
+
   const items = useMemo(() => nodesQuery.data?.items ?? [], [nodesQuery.data]);
   const breadcrumbs: BreadcrumbItem[] = nodesQuery.data?.breadcrumbs ?? [];
   const enabledProcessors: ProcessorDescriptor[] = useMemo(
-    () => (processorsQuery.data?.items ?? []).filter((p) => p.enabled),
+    () =>
+      (processorsQuery.data?.items ?? []).filter(
+        (p) =>
+          p.enabled &&
+          !p.type.startsWith('pdf.') &&
+          !p.type.startsWith('file.convert') &&
+          p.type !== 'images.to_pdf' &&
+          !p.type.startsWith('archive.')
+      ),
     [processorsQuery.data]
   );
 
@@ -214,6 +254,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           onNavigateFolder(node.id);
         }
       } else {
+        setPreviewMode('view');
         setPreviewNode(node);
       }
     },
@@ -646,7 +687,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     },
     closeModal: () => setPreviewNode(null),
     downloadFile: (node) => void handleDownloadNodes([node]),
+    openEditor: (node) => {
+      setPreviewMode('edit');
+      setPreviewNode(node);
+    },
   };
+
+  const canConvertSelection =
+    selectedNodes.length >= 1 &&
+    selectedNodes.every((n) => canConvertNode(n, formatsQuery.data)) &&
+    getCommonTargetFormats(selectedNodes, formatsQuery.data).length > 0;
+
+  const canMergeSelectionImages =
+    selectedNodes.length >= 1 &&
+    areAllImageNodes(selectedNodes, formatsQuery.data);
 
   const canWriteSelection = selectedNodes.every(
     (n) => n.effective_permission === 'manager' || n.effective_permission === 'editor'
@@ -841,6 +895,48 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     {selectedNodes.length > 1 || selectedNodes[0].is_folder
                       ? 'Descargar ZIP'
                       : 'Descargar'}
+                  </button>
+
+                  {canConvertSelection && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConvertModal({
+                          open: true,
+                          nodes: selectedNodes,
+                          mergeImages: false,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-primary" />
+                      {selectedNodes.length > 1 ? 'Convertir seleccionados' : 'Convertir a...'}
+                    </button>
+                  )}
+
+                  {canMergeSelectionImages && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConvertModal({
+                          open: true,
+                          nodes: selectedNodes,
+                          mergeImages: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-indigo-500" />
+                      Combinar imágenes en PDF
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setCompressNodes(selectedNodes)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                  >
+                    <Archive className="w-3.5 h-3.5" /> Comprimir en ZIP / TAR.GZ
                   </button>
 
                   {selectedNodes.length === 1 && canWriteSelection && (
@@ -1322,6 +1418,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           type="button"
                           onClick={() => {
                             setContextMenu(null);
+                            setPreviewMode('view');
                             setPreviewNode(target);
                           }}
                           className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
@@ -1332,7 +1429,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     </div>
                   )}
 
-                  {(pluginActions.length > 0 || matchingProcessors.length > 0) && (
+                  {(pluginActions.length > 0 ||
+                    matchingProcessors.length > 0 ||
+                    canConvertNode(target, formatsQuery.data) ||
+                    isSupportedArchive(target) ||
+                    (!target.is_folder &&
+                      (target.mime_type === 'application/pdf' ||
+                        target.name.toLowerCase().endsWith('.pdf')))) && (
                     <div className="border-t my-1 pt-1">
                       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
                         <Wrench className="w-3 h-3" /> Herramientas
@@ -1351,6 +1454,75 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           <span className="truncate">{pa.action.label}</span>
                         </button>
                       ))}
+                      {!target.is_folder &&
+                        (target.mime_type === 'application/pdf' ||
+                          target.name.toLowerCase().endsWith('.pdf')) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              setPdfToolsNode(target);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                          >
+                            <Wrench className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                            <span className="truncate">Herramientas PDF</span>
+                          </button>
+                        )}
+                      {canConvertNode(target, formatsQuery.data) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            setConvertModal({
+                              open: true,
+                              nodes: [target],
+                              mergeImages: false,
+                            });
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          <span className="truncate">Convertir a...</span>
+                        </button>
+                      )}
+                      {isSupportedArchive(target) && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setContextMenu(null);
+                              try {
+                                await api.extractArchive({
+                                  node_id: target.id,
+                                  mode: 'here',
+                                });
+                                toast.success('Extracción encolada');
+                                void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+                              } catch (err) {
+                                toast.error(
+                                  err instanceof Error ? err.message : 'Error al extraer'
+                                );
+                              }
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                          >
+                            <FolderArchive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <span className="truncate">Extraer aquí</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              setExtractNode(target);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                          >
+                            <FolderArchive className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span className="truncate">Extraer en carpeta...</span>
+                          </button>
+                        </>
+                      )}
                       {matchingProcessors.map((proc) => (
                         <button
                           key={proc.type}
@@ -1391,6 +1563,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
                   >
                     <Download className="w-3.5 h-3.5" /> Descargar
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      setCompressNodes([target]);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                  >
+                    <Archive className="w-3.5 h-3.5" /> Comprimir en ZIP / TAR.GZ
                   </button>
 
                   {canWrite && (
@@ -1622,8 +1805,53 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       <LightboxModal
         node={previewNode}
         files={items}
-        onSelectNode={(n) => setPreviewNode(n)}
-        onClose={() => setPreviewNode(null)}
+        initialMode={previewMode}
+        onSelectNode={(n) => {
+          setPreviewMode('view');
+          setPreviewNode(n);
+        }}
+        onClose={() => {
+          setPreviewNode(null);
+          setPreviewMode('view');
+        }}
+      />
+
+      <PdfToolsModal
+        node={pdfToolsNode}
+        open={Boolean(pdfToolsNode)}
+        onOpenChange={(o) => {
+          if (!o) setPdfToolsNode(null);
+        }}
+        canEdit={
+          pdfToolsNode?.effective_permission === 'manager' ||
+          pdfToolsNode?.effective_permission === 'editor'
+        }
+      />
+
+      <ConvertModal
+        open={convertModal.open}
+        onOpenChange={(o) => setConvertModal((prev) => ({ ...prev, open: o }))}
+        nodes={convertModal.nodes}
+        initialMergeImagesToPdf={convertModal.mergeImages}
+        currentSpaceId={spaceId}
+        currentParentId={parentId}
+      />
+
+      <CompressArchiveModal
+        open={compressNodes.length > 0}
+        onOpenChange={(o) => {
+          if (!o) setCompressNodes([]);
+        }}
+        nodes={compressNodes}
+        currentSpaceId={spaceId}
+        currentParentId={parentId}
+      />
+
+      <ExtractArchiveModal
+        node={extractNode}
+        onOpenChange={(o) => {
+          if (!o) setExtractNode(null);
+        }}
       />
     </div>
   );

@@ -1,6 +1,6 @@
 # NexDrive
 
-NexDrive is a fast, lightweight, self-hosted cloud drive and file-collaboration platform designed for low-footprint self-hosting with strong security boundaries, O(1)-RAM resumable chunked uploads, HTTP Range zero-copy streaming, real-time SSE synchronization, and clean Phase 2 extensibility.
+NexDrive is a fast, lightweight, self-hosted cloud drive and file-collaboration platform designed for low-footprint self-hosting with strong security boundaries, O(1)-RAM resumable chunked uploads, HTTP Range zero-copy streaming, real-time SSE synchronization, and integrated Phase 2 PDF, media conversion, image editing, and archive processing pipelines.
 
 ---
 
@@ -13,32 +13,53 @@ Internet / LAN
 [ External TLS Proxy (optional: Caddy / Traefik / NPM) ]
       │
       ▼  :${APP_PORT:-8080} -> :80
-┌──────────────────────────────────────────────────────────┐
-│  Docker Bridge Network: nexdrive_net (isolated)          │
-│                                                          │
-│  ┌────────────────┐     /api/*     ┌──────────────────┐  │
-│  │   app-proxy    │ ─────────────► │     backend      │  │
-│  │ (Nginx 1.27 +  │   (buffering   │ (Go 1.23 + Chi + │  │
-│  │  React SPA)    │      off)      │  Asynq worker)   │  │
-│  └────────────────┘                └────────┬─────────┘  │
-│                                             │            │
-│                         ┌───────────────────┴─────┐      │
-│                         ▼                         ▼      │
-│                ┌────────────────┐        ┌────────────┐  │
-│                │   postgres     │        │   redis    │  │
-│                │ (PostgreSQL 16)│        │ (Redis 7)  │  │
-│                │  no host port  │        │no host port│  │
-│                └────────────────┘        └────────────┘  │
-└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│  Docker Bridge Network: nexdrive_net (isolated)                      │
+│                                                                      │
+│  ┌────────────────┐     /api/*     ┌──────────────────────────────┐  │
+│  │   app-proxy    │ ─────────────► │           backend            │  │
+│  │ (Nginx 1.27 +  │   (buffering   │  (Go 1.23 + Chi, MODE=api)   │  │
+│  │  React SPA)    │      off)      └──────────────┬───────────────┘  │
+│  └────────────────┘                               │                  │
+│                             ┌─────────────────────┴──────┐           │
+│                             ▼                            ▼           │
+│                    ┌────────────────┐           ┌────────────────┐   │
+│                    │   postgres     │           │     redis      │   │
+│                    │ (PostgreSQL 16)│           │   (Redis 7)    │   │
+│                    │  no host port  │           │  no host port  │   │
+│                    └────────▲───────┘           └────────▲───────┘   │
+│                             │                            │           │
+│                             └──────────────┬─────────────┘           │
+│                                            │                         │
+│                                   ┌────────┴─────────┐               │
+│                                   │   media-worker   │               │
+│                                   │ (Bookworm + Go,  │               │
+│                                   │   MODE=worker)   │               │
+│                                   └────────┬─────────┘               │
+│                                            │ HTTP :3000              │
+│                                            ▼                         │
+│                                   ┌──────────────────┐               │
+│                                   │    gotenberg     │               │
+│                                   │  (gotenberg:8,   │               │
+│                                   │  no host port)   │               │
+│                                   └──────────────────┘               │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
-### Core Stack & Design
+### Core Stack & Phase 2 Capabilities
 - **Edge & Frontend (`app-proxy`)**: React 18, TypeScript, Vite, Tailwind CSS, TanStack Query served by Nginx 1.27 (`docker/nginx.conf`), with immutable caching for `/assets/`, no-cache for `index.html`, and unbuffered reverse proxying for `/api/` (SSE, chunked uploads, Range streams, and streaming ZIPs).
-- **Backend (`backend`)**: Static Go 1.23 binary (`CGO_ENABLED=0`) using Chi v5, `pgx/v5`, embedded `golang-migrate` migrations, Argon2id password hashing, dual Cookie + Bearer JWT auth, O(1)-RAM `WriteAt` chunk assembly, and Asynq background workers (`MODE=all|api|worker`).
-- **Thumbnails**: Pure Go image decoding + `cwebp` (`libwebp-tools`) and `pdftoppm` (`poppler-utils`) generating `300px` WebP previews asynchronously.
-- **Data Isolation**: PostgreSQL 16 and Redis 7 are attached only to `nexdrive_net` and never expose ports to the host.
+- **API Backend (`backend`, `MODE=api`)**: Static Go 1.23 binary (`CGO_ENABLED=0`) on Alpine 3.20 using Chi v5, `pgx/v5`, embedded `golang-migrate` migrations, Argon2id password hashing, dual Cookie + Bearer JWT auth, O(1)-RAM `WriteAt` chunk assembly, and Redis Pub/Sub SSE streaming.
+- **Media Worker (`media-worker`, `MODE=worker`)**: Dedicated `debian:bookworm-slim` worker running as non-root `nexdrive` (`1000:1000`) via `docker/worker-entrypoint.sh` (`gosu`), executing durable Asynq background jobs with isolated per-job UUID workspaces (`TEMP_JOBS_DIR`), hardened ImageMagick `policy.xml`, zero shell interpolation (`exec.CommandContext`), and internal `/healthz` probe on `WORKER_HEALTH_PORT` (`8081`).
+- **Gotenberg (`gotenberg`)**: Isolated `gotenberg/gotenberg:8` internal service (no host ports) handling Office/ODF/RTF/HTML/Markdown-to-PDF conversions.
+- **Phase 2 Studios & Processing Pipelines**:
+  - **PDF Studio**: Client-side visual editor (`pdfjs-dist` + `fabric` + `pdf-lib`) for annotations, redaction/whiteout, stamps, saved user signatures, AcroForm filling/flattening, and page management, paired with heavy backend tools (`pdf.compress` via Ghostscript, `pdf.protect`/`pdf.unlock`/`pdf.extract`/`pdf.merge` via `qpdf`, `pdf.watermark`/`pdf.page_numbers` via `pdfcpu`, and optional `pdf.ocr` via `ocrmypdf` + `tesseract-ocr`).
+  - **Universal Converter & Archives**: Images (`png`, `jpg`, `webp`, `heic`/`heif`, `avif`, `tiff`, `bmp`, `gif`, `svg`, `ico` via `libheif-examples`, `webp`, and hardened ImageMagick, plus `images.to_pdf`), Office/Markup/Tabular (`gotenberg`, `pandoc`, `csv`/`xlsx`), PDF exports (`pdftoppm`/`pdftotext`), Video & Audio transcoding (`ffmpeg`/`ffprobe` with live percentage progress and cancellation), and `.zip`/`.tar.gz`/`.tar`/`.7z` archive compression & extraction with Zip Slip and Zip Bomb guards.
+  - **Quick Image Studio**: Client-side HTML5 Canvas crop, rotate/straighten, flip, resize, color adjustments, and format/quality optimizer saving as a new version or copy.
+  - **Real-Time Job Center**: Live Topbar activity badge, progress bars, job cancellation, and completion action toasts over SSE (`job.updated`).
+- **Data Isolation**: `postgres`, `redis`, `backend`, `media-worker`, and `gotenberg` attach only to `nexdrive_net` and never expose ports to the host.
 - **Documentation**:
   - [System Architecture](docs/architecture.md)
+  - [Phase 2 Architecture & Specification](docs/phase2-spec.md)
   - [Database Schema](docs/db-schema.sql)
   - [OpenAPI 3.1 Contract](docs/openapi.yaml)
   - [Phase 2 Plugin & Processor Guide](docs/plugins.md)
@@ -88,39 +109,73 @@ Then start the stack:
 docker compose up --build -d
 ```
 
+### 3. Enabling Optional PDF OCR (`ocrmypdf` + `tesseract-ocr`)
+OCR packages are excluded by default to keep `media-worker` lean. To enable `pdf.ocr`:
+
+1. Set `INSTALL_OCR=true` and `ENABLE_OCR=true` in `.env`.
+2. Rebuild and restart `media-worker` and `backend`:
+   ```bash
+   make build-ocr
+   docker compose up -d
+   ```
+
 ### Useful `Makefile` Commands
 
 | Command | Action |
 |---|---|
 | `make up` | Build (if needed) and start all containers in detached mode |
-| `make build` | Build/rebuild backend and frontend Docker images |
+| `make build` | Build/rebuild `backend`, `media-worker`, and `app-proxy` Docker images |
+| `make build-ocr` | Rebuild `media-worker` with `INSTALL_OCR=true` (`ocrmypdf` + `tesseract-ocr`) |
 | `make down` | Stop and remove containers and the bridge network |
 | `make restart` | Restart all running containers |
 | `make logs` | Stream recent logs from all services |
+| `make logs-worker` | Stream recent logs from `media-worker` and `gotenberg` |
 | `make ps` | Display container status and healthchecks |
 | `make test` | Validate `docker compose config` and run backend/frontend checks |
 | `make clean` | Tear down containers/volumes (keeps `./data/` intact) |
 
 ---
 
+## Phase 2 Environment Variables & Resource Limits
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MODE` | `api` | `backend` process role (`api` when paired with `media-worker`, `all`, or `worker`) |
+| `GOTENBERG_URL` | `http://gotenberg:3000` | Internal Gotenberg 8 HTTP endpoint |
+| `WORKER_CONCURRENCY` | `2` | Concurrent Asynq job goroutines in `media-worker` |
+| `FFMPEG_THREADS` | `2` | `-threads` cap passed to `ffmpeg` subprocesses |
+| `JOB_TIMEOUT_SECONDS` | `300` | Per-job execution timeout in seconds |
+| `TEMP_JOBS_DIR` | `/tmp/nexdrive-jobs` | Scratch workspace root inside `media-worker` (`nexdrive_worker_tmp` volume) |
+| `ENABLE_OCR` | `false` | Enables `pdf.ocr` capability in API & worker |
+| `INSTALL_OCR` | `false` | Build-arg for `docker/worker.Dockerfile` to install `ocrmypdf` & `tesseract-ocr` |
+| `WORKER_HEALTH_PORT` | `8081` | Internal HTTP `/healthz` probe port on `media-worker` |
+
+### Container Resource Limits & Hardening
+`docker-compose.yml` applies Proxmox-friendly caps and `no-new-privileges:true` to heavy Phase 2 services:
+- **`gotenberg`**: `mem_limit: 1536m`, `cpus: 1.5`, `security_opt: ["no-new-privileges:true"]`
+- **`media-worker`**: `mem_limit: 2048m`, `cpus: 2.0`, `security_opt: ["no-new-privileges:true"]`, plus hardened `/etc/ImageMagick-6/policy.xml` (`docker/imagemagick-policy.xml`) disabling dangerous coders (`HTTP`, `HTTPS`, `FTP`, `MVG`, `MSL`, `EPHEMERAL`, `URL`, `SHOW`, `WIN`, `PLT`, `PS*`, `EPS`, `PDF`, `XPS`, `LABEL`, `CAPTION`, `TEXT`) and capping ImageMagick `memory: 512MiB`, `map: 1GiB`, `disk: 2GiB`, `width/height: 16KP`, `time: 120s`.
+
+---
+
 ## Proxmox VE Deployment Guide (VM or LXC)
 
 ### Recommended Host: Proxmox VM vs LXC
-- **Debian/Ubuntu VM (Recommended)**: Best compatibility with Docker `overlay2`, clean kernel isolation, and straightforward ZFS/PBS snapshots. Allocate 2+ vCPUs, 2–4 GB RAM, and attach your storage disk/dataset mounted at `/opt/nexdrive/data`.
+- **Debian/Ubuntu VM (Recommended)**: Best compatibility with Docker `overlay2`, clean kernel isolation, and straightforward ZFS/PBS snapshots. Allocate **2–4+ vCPUs** and **4–6 GB RAM** when running the full Phase 2 stack (`gotenberg` + `media-worker`), and attach your storage disk/dataset mounted at `/opt/nexdrive/data`.
 - **Proxmox LXC (Supported)**:
   - Use a Debian 12 or Ubuntu 24.04 CT template.
   - Enable **Nesting** (`features: nesting=1`, plus `keyctl=1` for unprivileged CTs) in CT Options -> Features so Docker runs reliably.
   - Avoid running Docker inside an LXC backed directly by ZFS without `fuse-overlayfs` or a dedicated ext4/xfs mount for `/var/lib/docker`.
 
 ### Host Storage Layout
-All persistent state is stored in four local bind mounts relative to `docker-compose.yml`:
+All persistent state is stored in four local bind mounts relative to `docker-compose.yml` (plus the ephemeral `nexdrive_worker_tmp` named volume for `/tmp/nexdrive-jobs`):
 
-| Host Path | Container Path | Contents |
-|---|---|---|
-| `./data/storage` | `/data/storage` | Immutable UUID-keyed file blobs (`{space_id}/{node_uuid}/{version_uuid}`) |
-| `./data/thumbnails` | `/data/thumbnails` | Generated 300px WebP thumbnails |
-| `./data/uploads` | `/data/uploads` | In-flight resumable chunk assembly files |
-| `./data/postgres` | `/var/lib/postgresql/data` | PostgreSQL 16 database files |
+| Host Path / Volume | Container Path | Consumers | Contents |
+|---|---|---|---|
+| `./data/storage` | `/data/storage` | `backend`, `media-worker` | Immutable UUID-keyed & POSIX-mapped file blobs, `.versions/`, `.trash/` |
+| `./data/thumbnails` | `/data/thumbnails` | `backend`, `media-worker` | Generated 300px WebP thumbnails |
+| `./data/uploads` | `/data/uploads` | `backend`, `media-worker` | In-flight resumable chunk assembly files |
+| `./data/postgres` | `/var/lib/postgresql/data` | `postgres` | PostgreSQL 16 database files |
+| `nexdrive_worker_tmp` | `/tmp/nexdrive-jobs` | `media-worker` | Ephemeral per-job conversion/archive scratch directories |
 
 On Proxmox, you can mount a larger ZFS dataset or host pass-through directory onto `/opt/nexdrive/data` before launching Docker Compose.
 
@@ -129,8 +184,8 @@ On Proxmox, you can mount a larger ZFS dataset or host pass-through directory on
 ## Bind-Mount Permissions & Backups
 
 ### Container UID/GID Mapping
-- **`backend`** runs as non-root user `nexdrive` with **UID `1000` / GID `1000`**.
-  - On startup, `/usr/local/bin/entrypoint.sh` creates `STORAGE_DIR`, `THUMBNAILS_DIR`, and `UPLOADS_DIR`, checks write access as `nexdrive`, and attempts a graceful `chown` if needed before dropping privileges via `su-exec`.
+- Both **`backend`** and **`media-worker`** run as non-root user `nexdrive` with **UID `1000` / GID `1000`**.
+  - On startup, `docker/entrypoint.sh` (`backend`) and `docker/worker-entrypoint.sh` (`media-worker`) ensure `STORAGE_DIR`, `THUMBNAILS_DIR`, `UPLOADS_DIR`, and `TEMP_JOBS_DIR` exist and are writable by `nexdrive`, attempting a graceful `chown` if needed before dropping privileges (`su-exec` / `gosu`).
   - If you pre-create directories on the Proxmox host (or use an unprivileged LXC bind mount), ensure UID/GID `1000:1000` owns them (or mapped subuid/subgid in unprivileged LXC):
     ```bash
     mkdir -p data/storage data/thumbnails data/uploads data/postgres
@@ -204,4 +259,4 @@ NexDrive ships clean extension seams so new viewers, editors, and heavy media/do
 
 - **Frontend `FilePlugin` Registry (`frontend/src/plugins/`)**: Register custom React `Viewer`, `Editor`, and context-menu `actions` matched by MIME type or file extension, saving modified blobs back as new `NodeVersion`s or triggering background jobs.
 - **Backend `FileProcessor` Registry (`backend/internal/jobs/`)**: Register durable Asynq processors reporting live progress (`0–100%`) over PostgreSQL + Redis Pub/Sub -> SSE (`job.updated`), discoverable dynamically via `GET /api/v1/jobs/processors`.
-- **Optional Sidecar Containers**: Heavy tools (such as LibreOffice/Gotenberg or FFmpeg) can be attached as an isolated container on `nexdrive_net` and wired to the backend via `CONVERTER_SIDECAR_URL=http://converter:3000`.
+- **Optional Sidecar Containers**: Additional heavy tools can be attached as isolated containers on `nexdrive_net` and wired to the backend via `CONVERTER_SIDECAR_URL=http://converter:3000`.

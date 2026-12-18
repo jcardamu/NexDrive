@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,9 +26,13 @@ const (
 	TaskProcessorJob      = "nexdrive:job"
 	TaskTrashPurge        = "trash:purge"
 	TaskUploadsCleanup    = "uploads:cleanup"
+	TaskTempJobsCleanup   = "jobs:temp_cleanup"
 
 	cancelRedisPrefix = "nexdrive:job:cancel:"
 )
+
+// ErrSkipRetry marks a processor error as deterministic so Asynq will not retry it.
+var ErrSkipRetry = errors.New("non-retryable job error")
 
 type ThumbnailPayload struct {
 	NodeID    uuid.UUID `json:"node_id"`
@@ -39,8 +45,9 @@ type ProcessorJobPayload struct {
 
 // Client enqueues durable background tasks and signals cancellations via Asynq + Redis.
 type Client struct {
-	asynq *asynq.Client
-	rdb   *redis.Client
+	asynq      *asynq.Client
+	rdb        *redis.Client
+	jobTimeout time.Duration
 }
 
 func NewClient(cfg *config.Config, rdb *redis.Client) *Client {
@@ -49,9 +56,14 @@ func NewClient(cfg *config.Config, rdb *redis.Client) *Client {
 		Password: cfg.RedisPassword,
 		DB:       cfg.RedisDB,
 	}
+	timeout := 300 * time.Second
+	if cfg != nil && cfg.JobTimeoutSeconds > 0 {
+		timeout = time.Duration(cfg.JobTimeoutSeconds) * time.Second
+	}
 	return &Client{
-		asynq: asynq.NewClient(opt),
-		rdb:   rdb,
+		asynq:      asynq.NewClient(opt),
+		rdb:        rdb,
+		jobTimeout: timeout,
 	}
 }
 
@@ -83,7 +95,11 @@ func (c *Client) EnqueueProcessorJob(ctx context.Context, jobID uuid.UUID) error
 	if err != nil {
 		return err
 	}
-	task := asynq.NewTask(TaskProcessorJob, raw, asynq.MaxRetry(2), asynq.Timeout(15*time.Minute))
+	asynqTimeout := c.jobTimeout + 30*time.Second
+	if asynqTimeout < 60*time.Second {
+		asynqTimeout = 60 * time.Second
+	}
+	task := asynq.NewTask(TaskProcessorJob, raw, asynq.MaxRetry(2), asynq.Timeout(asynqTimeout))
 	_, err = c.asynq.EnqueueContext(ctx, task)
 	return err
 }
@@ -97,15 +113,17 @@ func (c *Client) SignalCancel(ctx context.Context, jobID uuid.UUID) {
 
 // Worker runs the Asynq server and periodic scheduler.
 type Worker struct {
-	server    *asynq.Server
-	scheduler *asynq.Scheduler
-	mux       *asynq.ServeMux
-	pool      *pgxpool.Pool
-	rdb       *redis.Client
-	store     *storage.LocalStorage
-	events    *events.Publisher
-	registry  *ProcessorRegistry
-	thumbs    *ThumbnailGenerator
+	server      *asynq.Server
+	scheduler   *asynq.Scheduler
+	mux         *asynq.ServeMux
+	pool        *pgxpool.Pool
+	rdb         *redis.Client
+	store       *storage.LocalStorage
+	events      *events.Publisher
+	registry    *ProcessorRegistry
+	thumbs      *ThumbnailGenerator
+	jobTimeout  time.Duration
+	tempJobsDir string
 }
 
 func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store *storage.LocalStorage, pub *events.Publisher, registry *ProcessorRegistry, thumbs *ThumbnailGenerator) (*Worker, error) {
@@ -115,8 +133,21 @@ func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store 
 		DB:       cfg.RedisDB,
 	}
 
+	concurrency := cfg.WorkerConcurrency
+	if concurrency < 1 {
+		concurrency = 2
+	}
+	jobTimeout := time.Duration(cfg.JobTimeoutSeconds) * time.Second
+	if jobTimeout <= 0 {
+		jobTimeout = 300 * time.Second
+	}
+	tempDir := cfg.TempJobsDir
+	if tempDir == "" {
+		tempDir = "/tmp/nexdrive-jobs"
+	}
+
 	srv := asynq.NewServer(opt, asynq.Config{
-		Concurrency: 8,
+		Concurrency: concurrency,
 		Queues: map[string]int{
 			"default": 6,
 		},
@@ -133,21 +164,24 @@ func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store 
 	})
 
 	w := &Worker{
-		server:    srv,
-		scheduler: sched,
-		mux:       asynq.NewServeMux(),
-		pool:      pool,
-		rdb:       rdb,
-		store:     store,
-		events:    pub,
-		registry:  registry,
-		thumbs:    thumbs,
+		server:      srv,
+		scheduler:   sched,
+		mux:         asynq.NewServeMux(),
+		pool:        pool,
+		rdb:         rdb,
+		store:       store,
+		events:      pub,
+		registry:    registry,
+		thumbs:      thumbs,
+		jobTimeout:  jobTimeout,
+		tempJobsDir: tempDir,
 	}
 
 	w.mux.HandleFunc(TaskThumbnailGenerate, w.handleThumbnail)
 	w.mux.HandleFunc(TaskProcessorJob, w.handleProcessorJob)
 	w.mux.HandleFunc(TaskTrashPurge, w.handleTrashPurge)
 	w.mux.HandleFunc(TaskUploadsCleanup, w.handleUploadsCleanup)
+	w.mux.HandleFunc(TaskTempJobsCleanup, w.handleTempJobsCleanup)
 
 	if _, err := sched.Register("@hourly", asynq.NewTask(TaskTrashPurge, nil)); err != nil {
 		return nil, fmt.Errorf("register trash purge schedule: %w", err)
@@ -155,12 +189,24 @@ func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store 
 	if _, err := sched.Register("@hourly", asynq.NewTask(TaskUploadsCleanup, nil)); err != nil {
 		return nil, fmt.Errorf("register uploads cleanup schedule: %w", err)
 	}
+	if _, err := sched.Register("@hourly", asynq.NewTask(TaskTempJobsCleanup, nil)); err != nil {
+		return nil, fmt.Errorf("register temp jobs cleanup schedule: %w", err)
+	}
 
 	return w, nil
 }
 
-// Start launches the Asynq server and scheduler asynchronously.
+// Start sweeps orphaned temp job directories and launches the Asynq server and scheduler asynchronously.
 func (w *Worker) Start() error {
+	if err := os.MkdirAll(w.tempJobsDir, 0o755); err != nil {
+		return fmt.Errorf("ensure temp jobs dir %s: %w", w.tempJobsDir, err)
+	}
+	if removed, err := CleanupTempJobsDir(w.tempJobsDir, time.Hour); err != nil {
+		slog.Warn("startup temp jobs dir sweep failed", "dir", w.tempJobsDir, "err", err)
+	} else if removed > 0 {
+		slog.Info("swept orphaned temp job directories on startup", "count", removed)
+	}
+
 	if err := w.server.Start(w.mux); err != nil {
 		return fmt.Errorf("start asynq server: %w", err)
 	}
@@ -168,7 +214,7 @@ func (w *Worker) Start() error {
 		w.server.Shutdown()
 		return fmt.Errorf("start asynq scheduler: %w", err)
 	}
-	slog.Info("asynq worker and scheduler started")
+	slog.Info("asynq worker and scheduler started", "concurrency", w.jobTimeout.Seconds())
 	return nil
 }
 
@@ -196,6 +242,43 @@ func (w *Worker) handleTrashPurge(ctx context.Context, _ *asynq.Task) error {
 
 func (w *Worker) handleUploadsCleanup(ctx context.Context, _ *asynq.Task) error {
 	return CleanupExpiredUploads(ctx, w.pool, w.store)
+}
+
+func (w *Worker) handleTempJobsCleanup(_ context.Context, _ *asynq.Task) error {
+	removed, err := CleanupTempJobsDir(w.tempJobsDir, time.Hour)
+	if removed > 0 {
+		slog.Info("cleaned up orphaned temp job directories", "count", removed)
+	}
+	return err
+}
+
+// CleanupTempJobsDir removes directories inside root whose modification time is older than maxAge.
+func CleanupTempJobsDir(root string, maxAge time.Duration) (int, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		full := filepath.Join(root, entry.Name())
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			if rmErr := os.RemoveAll(full); rmErr == nil {
+				removed++
+			}
+		}
+	}
+	return removed, nil
 }
 
 func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error {
@@ -238,9 +321,9 @@ func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error
 	`, p.JobID); err != nil {
 		return err
 	}
-	w.publishJobUpdate(ctx, p.JobID, userID, jobType, "running", 0, inputNodeID, nil, nil)
+	w.publishJobUpdate(ctx, p.JobID, userID, jobType, "running", 0, inputNodeID, nil, nil, nil)
 
-	jobCtx, cancel := context.WithCancel(ctx)
+	jobCtx, cancel := context.WithTimeout(ctx, w.jobTimeout)
 	defer cancel()
 
 	// Watch for cancellation in background while job executes.
@@ -279,17 +362,17 @@ func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error
 			if progress > 100 {
 				progress = 100
 			}
-			if w.isCancelled(rCtx, p.JobID) {
+			if w.isCancelled(ctx, p.JobID) {
 				cancel()
 				return context.Canceled
 			}
-			if _, err := w.pool.Exec(rCtx, `
+			if _, err := w.pool.Exec(ctx, `
 				UPDATE background_jobs SET progress = $2, updated_at = NOW()
 				WHERE id = $1 AND status != 'cancelled'
 			`, p.JobID, progress); err != nil {
 				return err
 			}
-			w.publishJobUpdate(rCtx, p.JobID, userID, jobType, "running", progress, inputNodeID, nil, nil)
+			w.publishJobUpdate(ctx, p.JobID, userID, jobType, "running", progress, inputNodeID, nil, nil, nil)
 			return nil
 		},
 	})
@@ -297,36 +380,58 @@ func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error
 	<-doneWatch
 
 	if w.isCancelled(ctx, p.JobID) {
-		w.publishJobUpdate(ctx, p.JobID, userID, jobType, "cancelled", 0, inputNodeID, nil, nil)
+		w.publishJobUpdate(ctx, p.JobID, userID, jobType, "cancelled", 0, inputNodeID, nil, nil, nil)
 		return nil
 	}
 
 	if procErr != nil {
 		errMsg := procErr.Error()
+		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+			errMsg = fmt.Sprintf("job timed out after %s: %v", w.jobTimeout, procErr)
+		}
 		w.markJobFailed(ctx, p.JobID, userID, jobType, inputNodeID, errMsg)
+		if errors.Is(procErr, ErrSkipRetry) || errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", procErr, asynq.SkipRetry)
+		}
 		return procErr
+	}
+
+	resultMap := res.ResultJSON
+	if resultMap == nil {
+		resultMap = map[string]any{}
+	}
+	if res.OutputNodeID != nil {
+		if _, hasOut := resultMap["output_node_id"]; !hasOut {
+			resultMap["output_node_id"] = res.OutputNodeID.String()
+		}
+	}
+	resultRaw, err := json.Marshal(resultMap)
+	if err != nil {
+		resultRaw = []byte("{}")
 	}
 
 	_, err = w.pool.Exec(ctx, `
 		UPDATE background_jobs
-		SET status = 'completed', progress = 100, output_node_id = $2, updated_at = NOW()
+		SET status = 'completed', progress = 100, output_node_id = $2, result_json = $3, updated_at = NOW()
 		WHERE id = $1 AND status != 'cancelled'
-	`, p.JobID, res.OutputNodeID)
+	`, p.JobID, res.OutputNodeID, resultRaw)
 	if err != nil {
 		return err
 	}
-	w.publishJobUpdate(ctx, p.JobID, userID, jobType, "completed", 100, inputNodeID, res.OutputNodeID, nil)
+	w.publishJobUpdate(ctx, p.JobID, userID, jobType, "completed", 100, inputNodeID, res.OutputNodeID, resultMap, nil)
 	return nil
 }
 
 func (w *Worker) isCancelled(ctx context.Context, jobID uuid.UUID) bool {
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	if w.rdb != nil {
-		if val, err := w.rdb.Exists(ctx, cancelRedisPrefix+jobID.String()).Result(); err == nil && val > 0 {
+		if val, err := w.rdb.Exists(checkCtx, cancelRedisPrefix+jobID.String()).Result(); err == nil && val > 0 {
 			return true
 		}
 	}
 	var st string
-	if err := w.pool.QueryRow(ctx, `SELECT status FROM background_jobs WHERE id = $1`, jobID).Scan(&st); err == nil && st == "cancelled" {
+	if err := w.pool.QueryRow(checkCtx, `SELECT status FROM background_jobs WHERE id = $1`, jobID).Scan(&st); err == nil && st == "cancelled" {
 		return true
 	}
 	return false
@@ -340,10 +445,10 @@ func (w *Worker) markJobFailed(ctx context.Context, jobID uuid.UUID, userID *uui
 		UPDATE background_jobs SET status = 'failed', error = $2, updated_at = NOW()
 		WHERE id = $1 AND status != 'cancelled'
 	`, jobID, errMsg)
-	w.publishJobUpdate(ctx, jobID, userID, jobType, "failed", 0, inputNodeID, nil, &errMsg)
+	w.publishJobUpdate(ctx, jobID, userID, jobType, "failed", 0, inputNodeID, nil, nil, &errMsg)
 }
 
-func (w *Worker) publishJobUpdate(ctx context.Context, jobID uuid.UUID, userID *uuid.UUID, jobType, status string, progress int, inputNodeID, outputNodeID *uuid.UUID, errMsg *string) {
+func (w *Worker) publishJobUpdate(ctx context.Context, jobID uuid.UUID, userID *uuid.UUID, jobType, status string, progress int, inputNodeID, outputNodeID *uuid.UUID, resultJSON map[string]any, errMsg *string) {
 	if w.events == nil || userID == nil {
 		return
 	}
@@ -358,13 +463,14 @@ func (w *Worker) publishJobUpdate(ctx context.Context, jobID uuid.UUID, userID *
 	}
 	p := progress
 	w.events.PublishToUser(ctx, *userID, events.Envelope{
-		Event:    "job.updated",
-		JobID:    jobID.String(),
-		JobType:  jobType,
-		Status:   status,
-		Progress: &p,
-		InputID:  inStr,
-		OutputID: outStr,
-		Error:    errMsg,
+		Event:      "job.updated",
+		JobID:      jobID.String(),
+		JobType:    jobType,
+		Status:     status,
+		Progress:   &p,
+		InputID:    inStr,
+		OutputID:   outStr,
+		ResultJSON: resultJSON,
+		Error:      errMsg,
 	})
 }

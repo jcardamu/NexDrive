@@ -385,6 +385,7 @@ type BackgroundJob struct {
 	InputNodeID  *uuid.UUID     `json:"input_node_id"`
 	OutputNodeID *uuid.UUID     `json:"output_node_id"`
 	PayloadJSON  map[string]any `json:"payload_json"`
+	ResultJSON   map[string]any `json:"result_json"`
 	Error        *string        `json:"error"`
 	CreatedAt    time.Time      `json:"created_at"`
 	UpdatedAt    time.Time      `json:"updated_at"`
@@ -394,4 +395,162 @@ type CreateJobRequest struct {
 	Type        string         `json:"type"`
 	InputNodeID *uuid.UUID     `json:"input_node_id"`
 	PayloadJSON map[string]any `json:"payload_json"`
+}
+
+type UserSignature struct {
+	ID        uuid.UUID `json:"id"`
+	UserID    uuid.UUID `json:"user_id"`
+	Name      string    `json:"name"`
+	DataURL   string    `json:"data_url"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type CreateSignatureRequest struct {
+	Name    string `json:"name"`
+	DataURL string `json:"data_url"`
+}
+
+type ConvertFormatRule struct {
+	SourceFormat     string   `json:"source_format"`
+	Category         string   `json:"category"`
+	TargetFormats    []string `json:"target_formats"`
+	Engine           string   `json:"engine"`
+	SupportedOptions []string `json:"supported_options,omitempty"`
+}
+
+type ConvertFormatsResponse struct {
+	OCREnabled       bool                `json:"ocr_enabled"`
+	GotenbergEnabled bool                `json:"gotenberg_enabled"`
+	ImageFormats     []string            `json:"image_formats,omitempty"`
+	DocumentFormats  []string            `json:"document_formats,omitempty"`
+	PDFExportFormats []string            `json:"pdf_export_formats,omitempty"`
+	VideoFormats     []string            `json:"video_formats,omitempty"`
+	AudioFormats     []string            `json:"audio_formats,omitempty"`
+	Rules            []ConvertFormatRule `json:"rules"`
+}
+
+type ConvertOptions struct {
+	Quality     *int    `json:"quality,omitempty"`
+	Width       *int    `json:"width,omitempty"`
+	Height      *int    `json:"height,omitempty"`
+	StripExif   *bool   `json:"strip_exif,omitempty"`
+	DPI         *int    `json:"dpi,omitempty"`
+	PageRange   *string `json:"page_range,omitempty"`
+	Resolution  *string `json:"resolution,omitempty"`
+	CRF         *int    `json:"crf,omitempty"`
+	RemoveAudio *bool   `json:"remove_audio,omitempty"`
+	StartTime   *string `json:"start_time,omitempty"`
+	EndTime     *string `json:"end_time,omitempty"`
+	Bitrate     *string `json:"bitrate,omitempty"`
+}
+
+type ConvertRequest struct {
+	NodeID           *uuid.UUID      `json:"node_id"`
+	NodeIDs          []uuid.UUID     `json:"node_ids"`
+	TargetFormat     string          `json:"target_format"`
+	MergeImagesToPDF bool            `json:"merge_images_to_pdf"`
+	BatchOutputMode  string          `json:"batch_output_mode"`
+	TargetSpaceID    *uuid.UUID      `json:"target_space_id"`
+	TargetParentID   *uuid.UUID      `json:"target_parent_id"`
+	OutputName       *string         `json:"output_name"`
+	Options          *ConvertOptions `json:"options"`
+}
+
+type ConvertResponse struct {
+	Job  *BackgroundJob  `json:"job,omitempty"`
+	Jobs []BackgroundJob `json:"jobs"`
+}
+
+type PdfCompressRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	Level          string     `json:"level"`
+	SaveMode       string     `json:"save_mode"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type PdfProtectRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	UserPassword   string     `json:"user_password"`
+	OwnerPassword  *string    `json:"owner_password"`
+	SaveMode       string     `json:"save_mode"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type PdfUnlockRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	Password       string     `json:"password"`
+	SaveMode       string     `json:"save_mode"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type PdfWatermarkRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	Text           string     `json:"text"`
+	Angle          *float64   `json:"angle"`
+	Opacity        *float64   `json:"opacity"`
+	FontSize       *int       `json:"font_size"`
+	Color          *string    `json:"color"`
+	PageRange      *string    `json:"page_range"`
+	SaveMode       string     `json:"save_mode"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type PdfPageNumbersRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	Position       string     `json:"position"`
+	Format         *string    `json:"format"`
+	StartNumber    *int       `json:"start_number"`
+	FontSize       *int       `json:"font_size"`
+	SaveMode       string     `json:"save_mode"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type PdfExtractRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	PageRange      string     `json:"page_range"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type PdfMergeRequest struct {
+	NodeIDs        []uuid.UUID `json:"node_ids"`
+	TargetSpaceID  *uuid.UUID  `json:"target_space_id"`
+	TargetParentID *uuid.UUID  `json:"target_parent_id"`
+	OutputName     string      `json:"output_name"`
+}
+
+type PdfOcrRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	Languages      *string    `json:"languages"`
+	SaveMode       string     `json:"save_mode"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
+	OutputName     *string    `json:"output_name"`
+}
+
+type ArchiveCompressRequest struct {
+	NodeIDs        []uuid.UUID `json:"node_ids"`
+	Format         string      `json:"format"`
+	OutputName     string      `json:"output_name"`
+	TargetSpaceID  *uuid.UUID  `json:"target_space_id"`
+	TargetParentID *uuid.UUID  `json:"target_parent_id"`
+}
+
+type ArchiveExtractRequest struct {
+	NodeID         uuid.UUID  `json:"node_id"`
+	Mode           string     `json:"mode"`
+	FolderName     *string    `json:"folder_name"`
+	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
+	TargetParentID *uuid.UUID `json:"target_parent_id"`
 }

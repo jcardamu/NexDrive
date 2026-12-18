@@ -46,6 +46,22 @@ services:
       retries: 10
       start_period: 5s
 
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    restart: unless-stopped
+    networks:
+      - nexdrive_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    mem_limit: 1536m
+    cpus: 1.5
+    security_opt:
+      - no-new-privileges:true
+
   backend:
     build:
       context: .
@@ -58,7 +74,7 @@ services:
         condition: service_healthy
     environment:
       TZ: ${TZ:-UTC}
-      MODE: ${MODE:-all}
+      MODE: ${MODE:-api}
       APP_PORT: "8080"
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
@@ -81,6 +97,9 @@ services:
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       CONVERTER_SIDECAR_URL: ${CONVERTER_SIDECAR_URL:-}
+      GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
+      ENABLE_OCR: ${ENABLE_OCR:-false}
+      TEMP_JOBS_DIR: ${TEMP_JOBS_DIR:-/tmp/nexdrive-jobs}
     volumes:
       - ./data/storage:/data/storage
       - ./data/thumbnails:/data/thumbnails
@@ -93,6 +112,66 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+
+  media-worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      args:
+        INSTALL_OCR: ${INSTALL_OCR:-false}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      gotenberg:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-UTC}
+      MODE: worker
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      MAX_UPLOAD_CHUNK_MB: ${MAX_UPLOAD_CHUNK_MB:-10}
+      JWT_SECRET: ${JWT_SECRET:-nexdrive_dev_only_jwt_secret_change_me_32chars}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:-nexdrive}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexdrive_dev_postgres_password}
+      POSTGRES_DB: ${POSTGRES_DB:-nexdrive}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      STORAGE_DIR: ${STORAGE_DIR:-/data/storage}
+      THUMBNAILS_DIR: ${THUMBNAILS_DIR:-/data/thumbnails}
+      UPLOADS_DIR: ${UPLOADS_DIR:-/data/uploads}
+      CONVERTER_SIDECAR_URL: ${CONVERTER_SIDECAR_URL:-}
+      GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      FFMPEG_THREADS: ${FFMPEG_THREADS:-2}
+      JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-300}
+      TEMP_JOBS_DIR: ${TEMP_JOBS_DIR:-/tmp/nexdrive-jobs}
+      ENABLE_OCR: ${ENABLE_OCR:-false}
+      WORKER_HEALTH_PORT: ${WORKER_HEALTH_PORT:-8081}
+    volumes:
+      - ./data/storage:/data/storage
+      - ./data/thumbnails:/data/thumbnails
+      - ./data/uploads:/data/uploads
+      - nexdrive_worker_tmp:/tmp/nexdrive-jobs
+    networks:
+      - nexdrive_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${WORKER_HEALTH_PORT:-8081}/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 2048m
+    cpus: 2.0
+    security_opt:
+      - no-new-privileges:true
 
   app-proxy:
     build:
@@ -118,3 +197,6 @@ services:
 networks:
   nexdrive_net:
     driver: bridge
+
+volumes:
+  nexdrive_worker_tmp:

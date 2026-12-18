@@ -39,6 +39,13 @@ type Config struct {
 	InitialAdminPassword  string
 	Mode                  string
 	ConverterSidecarURL   string
+	GotenbergURL          string
+	WorkerConcurrency     int
+	FFmpegThreads         int
+	JobTimeoutSeconds     int
+	TempJobsDir           string
+	EnableOCR             bool
+	WorkerHealthPort      string
 	Version               string
 	IsProduction          bool
 }
@@ -108,6 +115,42 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("MODE must be one of all, api, worker; got %q", mode)
 	}
 
+	workerConcurrency := 2
+	if raw := strings.TrimSpace(os.Getenv("WORKER_CONCURRENCY")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 64 {
+			return nil, fmt.Errorf("WORKER_CONCURRENCY must be an integer between 1 and 64, got %q", raw)
+		}
+		workerConcurrency = v
+	}
+
+	ffmpegThreads := 2
+	if raw := strings.TrimSpace(os.Getenv("FFMPEG_THREADS")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 64 {
+			return nil, fmt.Errorf("FFMPEG_THREADS must be an integer between 1 and 64, got %q", raw)
+		}
+		ffmpegThreads = v
+	}
+
+	jobTimeoutSeconds := 300
+	if raw := strings.TrimSpace(os.Getenv("JOB_TIMEOUT_SECONDS")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 10 || v > 86400 {
+			return nil, fmt.Errorf("JOB_TIMEOUT_SECONDS must be an integer between 10 and 86400, got %q", raw)
+		}
+		jobTimeoutSeconds = v
+	}
+
+	enableOCR := false
+	if raw, ok := os.LookupEnv("ENABLE_OCR"); ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid ENABLE_OCR value %q: %w", raw, err)
+		}
+		enableOCR = parsed
+	}
+
 	cfg := &Config{
 		TZ:                   getEnv("TZ", "UTC"),
 		AppPort:              getEnv("APP_PORT", "8080"),
@@ -134,6 +177,13 @@ func Load() (*Config, error) {
 		InitialAdminPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"),
 		Mode:                 mode,
 		ConverterSidecarURL:  strings.TrimSpace(os.Getenv("CONVERTER_SIDECAR_URL")),
+		GotenbergURL:         strings.TrimRight(getEnv("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
+		WorkerConcurrency:    workerConcurrency,
+		FFmpegThreads:        ffmpegThreads,
+		JobTimeoutSeconds:    jobTimeoutSeconds,
+		TempJobsDir:          getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
+		EnableOCR:            enableOCR,
+		WorkerHealthPort:     getEnv("WORKER_HEALTH_PORT", "8081"),
 		Version:              getEnv("NEXDRIVE_VERSION", "1.0.0"),
 		IsProduction:         isProd,
 	}

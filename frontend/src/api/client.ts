@@ -4,16 +4,22 @@ import type {
   AdminCreateUserRequest,
   AdminStats,
   AdminUpdateUserRequest,
+  ArchiveCompressRequest,
+  ArchiveExtractRequest,
   AuthResponse,
   BackgroundJob,
   BatchNodesRequest,
   BatchNodesResponse,
+  ConvertFormatsResponse,
+  ConvertRequest,
+  ConvertResponse,
   CopyNodeRequest,
   CreateFolderRequest,
   CreateJobRequest,
   CreatePublicLinkRequest,
   CreateNodeShareRequest,
   CreatePublicUploadRequest,
+  CreateSignatureRequest,
   CreateSpaceRequest,
   CreateUploadRequest,
   DriveNode,
@@ -25,6 +31,14 @@ import type {
   NodeShare,
   NodeVersion,
   PaginationMeta,
+  PdfCompressRequest,
+  PdfExtractRequest,
+  PdfMergeRequest,
+  PdfOcrRequest,
+  PdfPageNumbersRequest,
+  PdfProtectRequest,
+  PdfUnlockRequest,
+  PdfWatermarkRequest,
   ProcessorDescriptor,
   PublicLink,
   PublicLinkInfo,
@@ -47,6 +61,7 @@ import type {
   UpdateSystemSettingsRequest,
   UploadSession,
   User,
+  UserSignature,
   UserSummary,
 } from '@/types/api';
 
@@ -505,4 +520,76 @@ export const api = {
   getJob: (id: string) => apiRequest<BackgroundJob>(`/jobs/${encodeURIComponent(id)}`),
   cancelJob: (id: string) =>
     apiRequest<void>(`/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Signatures (Phase 2)
+  listSignatures: () => apiRequest<{ items: UserSignature[] }>('/signatures'),
+  createSignature: (body: CreateSignatureRequest) =>
+    apiRequest<UserSignature>('/signatures', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteSignature: (id: string) =>
+    apiRequest<void>(`/signatures/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Universal Converter (Phase 2)
+  getConvertFormats: () => apiRequest<ConvertFormatsResponse>('/convert/formats'),
+  convertFiles: (body: ConvertRequest) =>
+    apiRequest<ConvertResponse>('/convert', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Heavy PDF Tools (Phase 2)
+  pdfCompress: (body: PdfCompressRequest) =>
+    apiRequest<BackgroundJob>('/pdf/compress', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfProtect: (body: PdfProtectRequest) =>
+    apiRequest<BackgroundJob>('/pdf/protect', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfUnlock: (body: PdfUnlockRequest) =>
+    apiRequest<BackgroundJob>('/pdf/unlock', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfWatermark: (body: PdfWatermarkRequest) =>
+    apiRequest<BackgroundJob>('/pdf/watermark', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfPageNumbers: (body: PdfPageNumbersRequest) =>
+    apiRequest<BackgroundJob>('/pdf/page-numbers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfExtract: (body: PdfExtractRequest) =>
+    apiRequest<BackgroundJob>('/pdf/extract', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfMerge: (body: PdfMergeRequest) =>
+    apiRequest<BackgroundJob>('/pdf/merge', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  pdfOcr: (body: PdfOcrRequest) =>
+    apiRequest<BackgroundJob>('/pdf/ocr', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Archives (Phase 2)
+  compressArchive: (body: ArchiveCompressRequest) =>
+    apiRequest<BackgroundJob>('/archives/compress', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  extractArchive: (body: ArchiveExtractRequest) =>
+    apiRequest<BackgroundJob>('/archives/extract', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

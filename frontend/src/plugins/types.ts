@@ -16,6 +16,7 @@ export interface PluginContext {
   toast: (message: string, variant?: 'info' | 'success' | 'error') => void;
   closeModal: () => void;
   downloadFile: (node: DriveNode) => void;
+  openEditor?: (node: DriveNode) => void;
 }
 
 export interface PluginViewerProps {
@@ -23,6 +24,8 @@ export interface PluginViewerProps {
   downloadUrl: string;
   inlineUrl: string;
   ctx: PluginContext;
+  canEdit?: boolean;
+  onOpenEditor?: () => void;
 }
 
 export interface PluginEditorProps extends PluginViewerProps {

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FilePenLine,
   Loader2,
   Search,
   ZoomIn,
@@ -18,6 +19,8 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   node,
   inlineUrl,
   ctx,
+  canEdit,
+  onOpenEditor,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -252,6 +255,17 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
             )}
           </form>
 
+          {canEdit && onOpenEditor && (
+            <button
+              type="button"
+              onClick={onOpenEditor}
+              className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium flex items-center gap-1.5 hover:opacity-95"
+              title="Abrir PDF Studio"
+            >
+              <FilePenLine className="w-3.5 h-3.5" />
+              Editar
+            </button>
+          )}
           <button
             type="button"
             onClick={() => ctx.downloadFile(node)}

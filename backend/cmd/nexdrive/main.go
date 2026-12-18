@@ -96,12 +96,20 @@ func main() {
 	defer jobClient.Close()
 
 	procDeps := jobs.ProcessorDeps{
-		Pool:    pool,
-		Storage: store,
-		Perm:    permEval,
-		Events:  evtPub,
+		Pool:        pool,
+		Storage:     store,
+		Perm:        permEval,
+		Events:      evtPub,
+		Jobs:        jobClient,
+		TempJobsDir: cfg.TempJobsDir,
 	}
 	thumbGen := jobs.NewThumbnailGenerator(procDeps)
+
+	convCfg := jobs.ConverterConfig{
+		GotenbergURL:  cfg.GotenbergURL,
+		FFmpegThreads: cfg.FFmpegThreads,
+		HTTPClient:    &http.Client{Timeout: time.Duration(cfg.JobTimeoutSeconds) * time.Second},
+	}
 
 	registry := jobs.NewProcessorRegistry()
 	registry.Register(&jobs.ThumbnailProcessor{Gen: thumbGen})
@@ -110,6 +118,19 @@ func main() {
 		HTTPClient: &http.Client{Timeout: 5 * time.Minute},
 		Deps:       procDeps,
 	})
+	registry.Register(&jobs.PdfCompressProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfProtectProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfUnlockProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfWatermarkProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfPageNumbersProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfExtractProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfMergeProcessor{Deps: procDeps})
+	registry.Register(&jobs.PdfOcrProcessor{Deps: procDeps, Enabled: cfg.EnableOCR})
+	registry.Register(&jobs.FileConvertProcessor{Deps: procDeps, Cfg: convCfg})
+	registry.Register(&jobs.FileConvertBatchProcessor{Deps: procDeps, Cfg: convCfg})
+	registry.Register(&jobs.ImagesToPdfProcessor{Deps: procDeps, Cfg: convCfg})
+	registry.Register(&jobs.ArchiveCompressProcessor{Deps: procDeps})
+	registry.Register(&jobs.ArchiveExtractProcessor{Deps: procDeps})
 
 	var worker *jobs.Worker
 	if cfg.Mode == "all" || cfg.Mode == "worker" {
@@ -160,7 +181,43 @@ func main() {
 			}
 		}()
 	} else {
-		slog.Info("nexdrive running in worker-only mode")
+		slog.Info("nexdrive running in worker-only mode", "health_port", cfg.WorkerHealthPort)
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			hCtx, hCancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer hCancel()
+
+			dbStat := "ok"
+			if err := pool.Ping(hCtx); err != nil {
+				dbStat = "error"
+			}
+			redisStat := "ok"
+			if err := rdb.Ping(hCtx).Err(); err != nil {
+				redisStat = "error"
+			}
+			statusCode := http.StatusOK
+			overall := "ok"
+			if dbStat != "ok" || redisStat != "ok" {
+				statusCode = http.StatusServiceUnavailable
+				overall = "degraded"
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(statusCode)
+			_, _ = w.Write([]byte(`{"status":"` + overall + `","database":"` + dbStat + `","redis":"` + redisStat + `"}`))
+		})
+		httpServer = &http.Server{
+			Addr:              ":" + cfg.WorkerHealthPort,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			WriteTimeout:      5 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		go func() {
+			slog.Info("nexdrive worker health server listening", "addr", httpServer.Addr)
+			if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				httpErrCh <- err
+			}
+		}()
 	}
 
 	select {

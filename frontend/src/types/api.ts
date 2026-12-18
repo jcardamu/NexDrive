@@ -47,6 +47,40 @@ export type PublicVerifyResponse = components['schemas']['PublicVerifyResponse']
 export type BackgroundJob = components['schemas']['BackgroundJob'];
 export type CreateJobRequest = components['schemas']['CreateJobRequest'];
 export type ProcessorDescriptor = components['schemas']['ProcessorDescriptor'];
+export type UserSignature = components['schemas']['UserSignature'];
+export type CreateSignatureRequest = components['schemas']['CreateSignatureRequest'];
+export type ConvertFormatRule = components['schemas']['ConvertFormatRule'];
+export type ConvertFormatsResponse = components['schemas']['ConvertFormatsResponse'];
+export type ConvertOptions = components['schemas']['ConvertOptions'];
+export type ConvertRequest = components['schemas']['ConvertRequest'];
+export type ConvertResponse = components['schemas']['ConvertResponse'];
+export type PdfSaveMode = components['schemas']['PdfSaveMode'];
+export type PdfCompressRequest = components['schemas']['PdfCompressRequest'];
+export type PdfProtectRequest = components['schemas']['PdfProtectRequest'];
+export type PdfUnlockRequest = components['schemas']['PdfUnlockRequest'];
+export type PdfWatermarkRequest = components['schemas']['PdfWatermarkRequest'];
+export type PdfPageNumbersRequest = components['schemas']['PdfPageNumbersRequest'];
+export type PdfExtractRequest = components['schemas']['PdfExtractRequest'];
+export type PdfMergeRequest = components['schemas']['PdfMergeRequest'];
+export type PdfOcrRequest = components['schemas']['PdfOcrRequest'];
+export type ArchiveCompressRequest = components['schemas']['ArchiveCompressRequest'];
+export type ArchiveExtractRequest = components['schemas']['ArchiveExtractRequest'];
+
+export interface JobResultJson {
+  output_node_id?: string;
+  output_node_ids?: string[];
+  space_id?: string;
+  parent_id?: string | null;
+  folder_id?: string | null;
+  output_name?: string;
+  original_size?: number;
+  output_size?: number;
+  savings_percent?: number;
+  entry_count?: number;
+  extracted_count?: number;
+  merged_count?: number;
+  [key: string]: unknown;
+}
 
 export type DriveView = 'files' | 'recent' | 'starred' | 'shared_with_me' | 'trash';
 export type SortField = 'name' | 'size' | 'updated_at' | 'created_at' | 'type';
@@ -81,6 +115,7 @@ export interface SseJobEvent {
   progress: number;
   input_node_id?: string | null;
   output_node_id?: string | null;
+  result_json?: JobResultJson;
   error?: string | null;
   timestamp: string;
 }

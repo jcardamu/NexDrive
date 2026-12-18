@@ -144,4 +144,21 @@ describe('PluginRegistry', () => {
     expect(pluginRegistry.getDefaultViewer('application/json', 'a.json')?.id).toBe('code-text-viewer');
     expect(pluginRegistry.getDefaultViewer('application/octet-stream', 'a.bin')?.id).toBe('fallback-viewer');
   });
+
+  it('registers Phase 2 PDF Studio and Image Studio editors with write-gated actions', () => {
+    registerBuiltinPlugins();
+    const pdfNode = makeNode({ name: 'contract.pdf', mime_type: 'application/pdf' });
+    const imgNode = makeNode({ name: 'photo.png', mime_type: 'image/png' });
+
+    expect(pluginRegistry.getEditor(pdfNode)?.id).toBe('pdf-studio');
+    expect(pluginRegistry.getEditor(imgNode)?.id).toBe('image-studio');
+
+    // Viewer-only user does not get write-required edit actions
+    expect(pluginRegistry.getActions(pdfNode, false).map((a) => a.action.id)).not.toContain('edit-pdf');
+    expect(pluginRegistry.getActions(imgNode, false).map((a) => a.action.id)).not.toContain('edit-image');
+
+    // Editor/manager gets edit actions
+    expect(pluginRegistry.getActions(pdfNode, true).map((a) => a.action.id)).toContain('edit-pdf');
+    expect(pluginRegistry.getActions(imgNode, true).map((a) => a.action.id)).toContain('edit-image');
+  });
 });

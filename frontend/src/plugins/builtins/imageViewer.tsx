@@ -3,6 +3,7 @@ import {
   Download,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   ZoomIn,
   ZoomOut,
   Maximize2,
@@ -13,6 +14,8 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
   node,
   inlineUrl,
   ctx,
+  canEdit,
+  onOpenEditor,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
@@ -72,6 +75,17 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
           Restablecer
         </button>
         <div className="w-px h-5 bg-border mx-1" />
+        {canEdit && onOpenEditor && (
+          <button
+            type="button"
+            onClick={onOpenEditor}
+            className="px-2.5 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium flex items-center gap-1.5 hover:opacity-95"
+            title="Abrir estudio de imagen"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Editar
+          </button>
+        )}
         <button
           type="button"
           onClick={() => ctx.downloadFile(node)}

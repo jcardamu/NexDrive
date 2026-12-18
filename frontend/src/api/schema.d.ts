@@ -856,6 +856,245 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signatures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List saved signatures for the current user */
+        get: operations["listSignatures"];
+        put?: never;
+        /** Save a reusable user signature (PNG/SVG data URL) */
+        post: operations["createSignature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/signatures/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a saved user signature */
+        delete: operations["deleteSignature"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/convert/formats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get supported conversion format matrix and runtime feature flags */
+        get: operations["getConvertFormats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/convert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enqueue single or batch file format conversion jobs */
+        post: operations["convertFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/compress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Compress a PDF using Ghostscript presets */
+        post: operations["pdfCompress"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/protect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Encrypt a PDF with AES-256 password protection */
+        post: operations["pdfProtect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remove password protection from an encrypted PDF */
+        post: operations["pdfUnlock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/watermark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a text watermark across PDF pages */
+        post: operations["pdfWatermark"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/page-numbers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stamp sequential page numbers onto a PDF */
+        post: operations["pdfPageNumbers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/extract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Extract a page range into a new PDF file */
+        post: operations["pdfExtract"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Merge two or more PDFs into a single document */
+        post: operations["pdfMerge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pdf/ocr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run OCR on a scanned PDF (requires ENABLE_OCR=true) */
+        post: operations["pdfOcr"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/archives/compress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Compress files and folders into a .zip or .tar.gz archive */
+        post: operations["compressArchive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/archives/extract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Extract a .zip, .tar.gz, .tar, or .7z archive into NexDrive */
+        post: operations["extractArchive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1306,6 +1545,10 @@ export interface components {
             payload_json: {
                 [key: string]: unknown;
             };
+            /** @description Structured result metadata populated upon completion (e.g., output_node_id, output_node_ids, space_id, parent_id, folder_id, output_name, original_size, output_size, savings_percent). */
+            result_json?: {
+                [key: string]: unknown;
+            };
             error?: string | null;
             /** Format: date-time */
             created_at: string;
@@ -1329,6 +1572,210 @@ export interface components {
             params_schema?: {
                 [key: string]: unknown;
             };
+        };
+        UserSignature: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            user_id: string;
+            name: string;
+            data_url: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        CreateSignatureRequest: {
+            name: string;
+            data_url: string;
+        };
+        ConvertFormatRule: {
+            source_format: string;
+            /** @enum {string} */
+            category: "image" | "document" | "markup" | "tabular" | "pdf" | "video" | "audio";
+            target_formats: string[];
+            engine: string;
+            supported_options?: string[];
+        };
+        ConvertFormatsResponse: {
+            ocr_enabled: boolean;
+            gotenberg_enabled: boolean;
+            image_formats?: string[];
+            document_formats?: string[];
+            pdf_export_formats?: string[];
+            video_formats?: string[];
+            audio_formats?: string[];
+            rules: components["schemas"]["ConvertFormatRule"][];
+        };
+        ConvertOptions: {
+            quality?: number;
+            width?: number;
+            height?: number;
+            strip_exif?: boolean;
+            dpi?: number;
+            page_range?: string;
+            /** @enum {string} */
+            resolution?: "original" | "1080p" | "720p" | "480p" | "360p";
+            crf?: number;
+            remove_audio?: boolean;
+            start_time?: string;
+            end_time?: string;
+            bitrate?: string;
+        };
+        ConvertRequest: {
+            /** Format: uuid */
+            node_id?: string | null;
+            node_ids?: string[];
+            target_format: string;
+            /** @default false */
+            merge_images_to_pdf: boolean;
+            /**
+             * @default same_folder
+             * @enum {string}
+             */
+            batch_output_mode: "same_folder" | "new_folder" | "zip";
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+            options?: components["schemas"]["ConvertOptions"];
+        };
+        ConvertResponse: {
+            job?: components["schemas"]["BackgroundJob"];
+            jobs: components["schemas"]["BackgroundJob"][];
+        };
+        /**
+         * @default copy
+         * @enum {string}
+         */
+        PdfSaveMode: "new_version" | "copy";
+        PdfCompressRequest: {
+            /** Format: uuid */
+            node_id: string;
+            /**
+             * @default medium
+             * @enum {string}
+             */
+            level: "low" | "medium" | "high";
+            save_mode?: components["schemas"]["PdfSaveMode"];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        PdfProtectRequest: {
+            /** Format: uuid */
+            node_id: string;
+            user_password: string;
+            owner_password?: string | null;
+            save_mode?: components["schemas"]["PdfSaveMode"];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        PdfUnlockRequest: {
+            /** Format: uuid */
+            node_id: string;
+            password: string;
+            save_mode?: components["schemas"]["PdfSaveMode"];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        PdfWatermarkRequest: {
+            /** Format: uuid */
+            node_id: string;
+            text: string;
+            angle?: number | null;
+            opacity?: number | null;
+            font_size?: number | null;
+            color?: string | null;
+            page_range?: string | null;
+            save_mode?: components["schemas"]["PdfSaveMode"];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        PdfPageNumbersRequest: {
+            /** Format: uuid */
+            node_id: string;
+            /**
+             * @default bottom_center
+             * @enum {string}
+             */
+            position: "top_left" | "top_center" | "top_right" | "bottom_left" | "bottom_center" | "bottom_right";
+            format?: string | null;
+            start_number?: number | null;
+            font_size?: number | null;
+            save_mode?: components["schemas"]["PdfSaveMode"];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        PdfExtractRequest: {
+            /** Format: uuid */
+            node_id: string;
+            page_range: string;
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        PdfMergeRequest: {
+            node_ids: string[];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name: string;
+        };
+        PdfOcrRequest: {
+            /** Format: uuid */
+            node_id: string;
+            /** @example eng+spa */
+            languages?: string | null;
+            save_mode?: components["schemas"]["PdfSaveMode"];
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+            output_name?: string | null;
+        };
+        ArchiveCompressRequest: {
+            node_ids: string[];
+            /**
+             * @default zip
+             * @enum {string}
+             */
+            format: "zip" | "tar.gz";
+            output_name: string;
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
+        };
+        ArchiveExtractRequest: {
+            /** Format: uuid */
+            node_id: string;
+            /**
+             * @default new_folder
+             * @enum {string}
+             */
+            mode: "here" | "new_folder" | "target_folder";
+            folder_name?: string | null;
+            /** Format: uuid */
+            target_space_id?: string | null;
+            /** Format: uuid */
+            target_parent_id?: string | null;
         };
     };
     responses: {
@@ -3140,6 +3587,397 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    listSignatures: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description User signatures list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["UserSignature"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    createSignature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSignatureRequest"];
+            };
+        };
+        responses: {
+            /** @description Signature saved */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSignature"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    deleteSignature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signature deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getConvertFormats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Supported conversion matrix */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConvertFormatsResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    convertFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConvertRequest"];
+            };
+        };
+        responses: {
+            /** @description Conversion job(s) queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConvertResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfCompress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfCompressRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF compression job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfProtect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfProtectRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF protect job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfUnlock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfUnlockRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF unlock job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfWatermark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfWatermarkRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF watermark job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfPageNumbers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfPageNumbersRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF page numbers job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfExtract: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfExtractRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF extract job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfMerge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfMergeRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF merge job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    pdfOcr: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PdfOcrRequest"];
+            };
+        };
+        responses: {
+            /** @description PDF OCR job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    compressArchive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveCompressRequest"];
+            };
+        };
+        responses: {
+            /** @description Archive compression job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    extractArchive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveExtractRequest"];
+            };
+        };
+        responses: {
+            /** @description Archive extraction job queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
 }

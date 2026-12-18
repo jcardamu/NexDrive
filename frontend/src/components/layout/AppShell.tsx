@@ -2,9 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import * as Popover from '@radix-ui/react-popover';
 import {
-  Bell,
   Clock,
   Cloud,
   FolderPlus,
@@ -41,6 +39,8 @@ import { useEventStream } from '@/hooks/useEventStream';
 import { SearchModal } from '@/components/modals/SearchModal';
 import { ProfileModal } from '@/components/modals/ProfileModal';
 import { UploadManager } from '@/components/upload/UploadManager';
+import { JobCenter } from '@/components/layout/JobCenter';
+import { LightboxModal } from '@/components/explorer/LightboxModal';
 import type { DriveNode } from '@/types/api';
 
 interface AppShellProps {
@@ -72,7 +72,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const { mode: themeMode, cycleMode } = useThemeStore();
   const enqueue = useUploadStore((s) => s.enqueue);
-  const { jobs, unreadCount, setJobs, markRead } = useJobStore();
+  const { setJobs, previewNode: jobPreviewNode, setPreviewNode: setJobPreviewNode } = useJobStore();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -431,77 +431,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
             </button>
 
-            {/* Jobs & Notifications Popover */}
-            <Popover.Root
-              onOpenChange={(o) => {
-                if (o) markRead();
-              }}
-            >
-              <Popover.Trigger asChild>
-                <button
-                  type="button"
-                  title="Trabajos y notificaciones"
-                  className="relative p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  <Bell className="w-4 h-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-primary" />
-                  )}
-                </button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content
-                  sideOffset={8}
-                  align="end"
-                  className="z-50 w-80 rounded-2xl border bg-popover text-popover-foreground shadow-2xl p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between px-1">
-                    <span className="text-xs font-semibold">Trabajos en segundo plano</span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {jobs.length} recientes
-                    </span>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto divide-y">
-                    {jobs.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-muted-foreground">
-                        Sin trabajos activos o recientes
-                      </p>
-                    ) : (
-                      jobs.map((job) => (
-                        <div key={job.id} className="py-2.5 px-1 space-y-1 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium truncate">{job.type}</span>
-                            <span className="capitalize text-[11px] px-1.5 py-0.5 rounded bg-muted">
-                              {job.status}
-                            </span>
-                          </div>
-                          {(job.status === 'queued' || job.status === 'running') && (
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden">
-                                <div
-                                  className="h-full bg-primary transition-all"
-                                  style={{ width: `${job.progress}%` }}
-                                />
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => void api.cancelJob(job.id)}
-                                className="text-[11px] text-destructive hover:underline"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          )}
-                          {job.error && (
-                            <p className="text-[11px] text-destructive truncate">{job.error}</p>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
+            {/* Real-Time Job Center */}
+            <JobCenter />
 
             {/* User Profile Menu */}
             <DropdownMenu.Root>
@@ -580,6 +511,12 @@ export const AppShell: React.FC<AppShellProps> = ({
       />
       <ProfileModal open={profileOpen} onOpenChange={setProfileOpen} />
       <UploadManager />
+      <LightboxModal
+        node={jobPreviewNode}
+        files={jobPreviewNode ? [jobPreviewNode] : []}
+        onSelectNode={(n) => setJobPreviewNode(n)}
+        onClose={() => setJobPreviewNode(null)}
+      />
     </div>
   );
 };
