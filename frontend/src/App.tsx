@@ -8,7 +8,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { Loader2 } from 'lucide-react';
-import { api } from '@/api/client';
+import { api, refreshAccessToken } from '@/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import { applyThemeToDom, useThemeStore } from '@/stores/themeStore';
 import '@/plugins'; // Register built-in FilePlugins
@@ -33,7 +33,7 @@ const queryClient = new QueryClient({
 });
 
 const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { initialized, setSystemStatus, setAuth, clearAuth } = useAuthStore();
+  const { initialized, setSystemStatus, clearAuth } = useAuthStore();
   const themeMode = useThemeStore((s) => s.mode);
 
   useEffect(() => {
@@ -56,19 +56,9 @@ const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           clearAuth();
           return;
         }
-        try {
-          const auth = await api.postRefresh();
-          if (!cancelled) setAuth(auth);
-        } catch {
-          try {
-            const me = await api.getMe();
-            if (!cancelled) {
-              useAuthStore.getState().setUser(me);
-              useAuthStore.getState().setInitialized(true);
-            }
-          } catch {
-            if (!cancelled) clearAuth();
-          }
+        const token = await refreshAccessToken({ silentOnNoSession: true });
+        if (!token && !cancelled) {
+          clearAuth();
         }
       } catch {
         if (!cancelled) clearAuth();
@@ -77,7 +67,7 @@ const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     return () => {
       cancelled = true;
     };
-  }, [setSystemStatus, setAuth, clearAuth]);
+  }, [setSystemStatus, clearAuth]);
 
   if (!initialized) {
     return (

@@ -101,7 +101,7 @@ services:
     environment:
       TZ: ${TZ:-UTC}
       APP_ENV: ${APP_ENV:-development}
-      MODE: ${MODE:-api}
+      MODE: api
       APP_PORT: "8080"
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}

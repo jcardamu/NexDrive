@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/jobs"
@@ -334,54 +336,86 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		folderSegs = folderSegs[:len(folderSegs)-1]
 	}
 
-	tx, err := h.Pool.Begin(r.Context())
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
-		return
+	var tx pgx.Tx
+	var quotaUserID uuid.UUID
+	for attempt := 0; attempt < 3; attempt++ {
+		tx, err = h.Pool.Begin(r.Context())
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
+			return
+		}
+
+		var currentStatus string
+		if err := tx.QueryRow(r.Context(), `SELECT status FROM upload_sessions WHERE id = $1 FOR UPDATE`, sess.ID).Scan(&currentStatus); err != nil {
+			_ = tx.Rollback(r.Context())
+			if isRetryableLockError(err) && attempt < 2 {
+				time.Sleep(time.Duration(attempt+1) * 25 * time.Millisecond)
+				continue
+			}
+			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Upload session not found")
+			return
+		}
+		if currentStatus != "active" {
+			_ = tx.Rollback(r.Context())
+			models.WriteError(w, http.StatusConflict, "UPLOAD_ALREADY_FINALIZED", "Upload session is not active")
+			return
+		}
+
+		// Determine quota-paying user before locking rows so lock order is strictly users -> spaces
+		// (matching nodes.go and jobs/processor.go to avoid AB/BA deadlocks).
+		if sess.UserID != nil {
+			quotaUserID = *sess.UserID
+		} else {
+			if err := tx.QueryRow(r.Context(), `SELECT owner_id FROM spaces WHERE id = $1`, sess.SpaceID).Scan(&quotaUserID); err != nil {
+				_ = tx.Rollback(r.Context())
+				slog.Warn("complete upload failed to resolve space owner", "upload_id", sess.ID, "space_id", sess.SpaceID, "err", err)
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to resolve target space owner")
+				return
+			}
+		}
+
+		var userQuota *int64
+		var userUsed int64
+		if err := tx.QueryRow(r.Context(), `
+			SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE
+		`, quotaUserID).Scan(&userQuota, &userUsed); err != nil {
+			_ = tx.Rollback(r.Context())
+			if isRetryableLockError(err) && attempt < 2 {
+				time.Sleep(time.Duration(attempt+1) * 25 * time.Millisecond)
+				continue
+			}
+			slog.Warn("complete upload failed to lock user quota", "upload_id", sess.ID, "user_id", quotaUserID, "err", err)
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to lock user quota")
+			return
+		}
+		if userQuota != nil && *userQuota > 0 && userUsed+sess.TotalSize > *userQuota {
+			_ = tx.Rollback(r.Context())
+			models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded")
+			return
+		}
+
+		var spaceQuota *int64
+		var spaceUsed int64
+		if err := tx.QueryRow(r.Context(), `
+			SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE
+		`, sess.SpaceID).Scan(&spaceQuota, &spaceUsed); err != nil {
+			_ = tx.Rollback(r.Context())
+			if isRetryableLockError(err) && attempt < 2 {
+				time.Sleep(time.Duration(attempt+1) * 25 * time.Millisecond)
+				continue
+			}
+			slog.Warn("complete upload failed to lock target space", "upload_id", sess.ID, "space_id", sess.SpaceID, "err", err)
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to lock target space")
+			return
+		}
+		if spaceQuota != nil && *spaceQuota > 0 && spaceUsed+sess.TotalSize > *spaceQuota {
+			_ = tx.Rollback(r.Context())
+			models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded")
+			return
+		}
+		break
 	}
 	defer tx.Rollback(r.Context())
-
-	var currentStatus string
-	if err := tx.QueryRow(r.Context(), `SELECT status FROM upload_sessions WHERE id = $1 FOR UPDATE`, sess.ID).Scan(&currentStatus); err != nil {
-		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Upload session not found")
-		return
-	}
-	if currentStatus != "active" {
-		models.WriteError(w, http.StatusConflict, "UPLOAD_ALREADY_FINALIZED", "Upload session is not active")
-		return
-	}
-
-	// Lock space & quota-paying user.
-	var spaceOwnerID uuid.UUID
-	var spaceQuota *int64
-	var spaceUsed int64
-	if err := tx.QueryRow(r.Context(), `
-		SELECT owner_id, storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE
-	`, sess.SpaceID).Scan(&spaceOwnerID, &spaceQuota, &spaceUsed); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to lock target space")
-		return
-	}
-	if spaceQuota != nil && *spaceQuota > 0 && spaceUsed+sess.TotalSize > *spaceQuota {
-		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded")
-		return
-	}
-
-	quotaUserID := spaceOwnerID
-	if sess.UserID != nil {
-		quotaUserID = *sess.UserID
-	}
-	var userQuota *int64
-	var userUsed int64
-	if err := tx.QueryRow(r.Context(), `
-		SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE
-	`, quotaUserID).Scan(&userQuota, &userUsed); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to lock user quota")
-		return
-	}
-	if userQuota != nil && *userQuota > 0 && userUsed+sess.TotalSize > *userQuota {
-		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded")
-		return
-	}
 
 	// Resolve intermediate folders idempotently.
 	targetParentID := sess.ParentID
@@ -743,6 +777,14 @@ func (h *Handler) authorizeUploadSession(w http.ResponseWriter, r *http.Request)
 
 	models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Upload session has no valid owner")
 	return out, false
+}
+
+func isRetryableLockError(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == "40P01" || pgErr.Code == "40001"
 }
 
 func decodeChunksJSON(raw []byte) []int {

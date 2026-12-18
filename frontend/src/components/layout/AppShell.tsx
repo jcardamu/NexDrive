@@ -69,6 +69,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const queryClient = useQueryClient();
 
   const user = useAuthStore((s) => s.user);
+  const setUser = useAuthStore((s) => s.setUser);
   const systemStatus = useAuthStore((s) => s.systemStatus);
   const requires2FASetup = useAuthStore((s) => s.requires2FASetup);
   const clearAuth = useAuthStore((s) => s.clearAuth);
@@ -94,6 +95,19 @@ export const AppShell: React.FC<AppShellProps> = ({
     queryFn: () => api.listSpaces(),
     enabled: Boolean(user),
   });
+
+  const meQuery = useQuery({
+    queryKey: ['auth', 'me'],
+    queryFn: () => api.getMe(),
+    enabled: Boolean(user),
+    staleTime: 10_000,
+  });
+
+  useEffect(() => {
+    if (meQuery.data) {
+      setUser(meQuery.data);
+    }
+  }, [meQuery.data, setUser]);
 
   const jobsQuery = useQuery({
     queryKey: ['jobs'],
@@ -160,8 +174,9 @@ export const AppShell: React.FC<AppShellProps> = ({
     }
   };
 
-  const quotaUsed = user?.storage_used_bytes ?? 0;
-  const quotaMax = user?.storage_quota_bytes;
+  const activeUser = meQuery.data ?? user;
+  const quotaUsed = activeUser?.storage_used_bytes ?? 0;
+  const quotaMax = activeUser?.storage_quota_bytes;
   const quotaPct =
     quotaMax && quotaMax > 0
       ? Math.min(100, Math.round((quotaUsed / quotaMax) * 100))

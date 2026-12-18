@@ -14,13 +14,13 @@ const SILENT_JOB_TYPES = new Set(['thumbnail.generate', 'trash.purge']);
 export function useEventStream(enabled: boolean) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const user = useAuthStore((s) => s.user);
+  const userId = useAuthStore((s) => s.user?.id ?? null);
   const upsertFromEvent = useJobStore((s) => s.upsertFromEvent);
   const setPreviewNode = useJobStore((s) => s.setPreviewNode);
   const toastedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!enabled || !user) return;
+    if (!enabled || !userId) return;
 
     let es: EventSource | null = null;
     let closed = false;
@@ -155,5 +155,5 @@ export function useEventStream(enabled: boolean) {
         es.close();
       }
     };
-  }, [enabled, user, queryClient, upsertFromEvent, setPreviewNode, navigate]);
+  }, [enabled, userId, queryClient, upsertFromEvent, setPreviewNode, navigate]);
 }

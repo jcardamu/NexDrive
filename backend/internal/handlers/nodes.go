@@ -2493,11 +2493,20 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	items := make([]models.Node, 0)
+	bcCache := make(map[uuid.UUID][]models.BreadcrumbItem)
 	for rows.Next() {
 		n, err := scanNodeRowWithRole(rows)
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan search result")
 			return
+		}
+		if n.ParentID != nil {
+			if cached, ok := bcCache[*n.ParentID]; ok {
+				n.Breadcrumbs = cached
+			} else if bc, bcErr := h.loadNodeBreadcrumbs(r.Context(), *n.ParentID, nil); bcErr == nil {
+				bcCache[*n.ParentID] = bc
+				n.Breadcrumbs = bc
+			}
 		}
 		items = append(items, n)
 	}

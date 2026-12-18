@@ -38,9 +38,17 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
   const [restoringVersionId, setRestoringVersionId] = useState<string | null>(null);
   const [copiedSha, setCopiedSha] = useState(false);
 
+  const nodeQuery = useQuery({
+    queryKey: ['node', node?.id],
+    queryFn: () => api.getNode(node!.id),
+    enabled: Boolean(node),
+  });
+
+  const detailNode = nodeQuery.data ?? node;
+
   const canWrite =
-    node?.effective_permission === 'manager' ||
-    node?.effective_permission === 'editor';
+    detailNode?.effective_permission === 'manager' ||
+    detailNode?.effective_permission === 'editor';
   const canShare = canWrite;
 
   const versionsQuery = useQuery({
@@ -56,7 +64,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
     retry: false,
   });
 
-  if (!node) {
+  if (!node || !detailNode) {
     return (
       <aside className="w-80 border-l bg-card/60 backdrop-blur-sm hidden lg:flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b">
@@ -188,9 +196,14 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted-foreground">Ubicación</dt>
                   <dd className="font-medium text-right truncate max-w-[170px]">
-                    {node.breadcrumbs && node.breadcrumbs.length > 0
-                      ? node.breadcrumbs.map((b) => b.name).join(' / ')
-                      : 'Raíz'}
+                    {(() => {
+                      const parentCrumbs = (detailNode.breadcrumbs ?? []).filter(
+                        (b) => b.id !== detailNode.id
+                      );
+                      return parentCrumbs.length > 0
+                        ? parentCrumbs.map((b) => b.name).join(' / ')
+                        : 'Raíz';
+                    })()}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3">
