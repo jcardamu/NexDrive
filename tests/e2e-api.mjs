@@ -1234,11 +1234,13 @@ await test('14. Frontend Serving & Built Assets Check', async () => {
     }
   }
 
-  // Verify pdf.worker.min-*.mjs referenced in the built JS bundle also serves 200
+  // Verify pdf.worker.min-*.mjs referenced in the built JS bundle also serves 200 with JS MIME type
   const workerMatch = jsBundleText.match(/\/assets\/pdf\.worker\.min[^"'`\s)]+\.mjs/);
   assert.ok(workerMatch, 'Could not find pdf.worker.min-*.mjs asset reference in built JS bundle');
   const workerRes = await fetch(`${BASE_URL}${workerMatch[0]}`);
   assert.equal(workerRes.status, 200, `PDF worker ${workerMatch[0]} returned ${workerRes.status}`);
+  const workerCt = workerRes.headers.get('content-type') || '';
+  assert.ok(workerCt.includes('javascript'), `Expected JS MIME type for ${workerMatch[0]}, got ${workerCt}`);
 });
 
 if (state.sse) {
