@@ -1,0 +1,2848 @@
+openapi: 3.1.0
+info:
+  title: NexDrive API
+  version: 1.0.0
+  description: |
+    Canonical REST + SSE contract for NexDrive (self-hosted cloud drive).
+    All endpoints are served under the `/api/v1` base path.
+    Authenticated endpoints accept either `Authorization: Bearer <access_token>` or the `HttpOnly` `nexdrive_access` cookie.
+servers:
+  - url: /api/v1
+    description: NexDrive API v1
+
+tags:
+  - name: System
+  - name: Auth
+  - name: Admin
+  - name: Spaces
+  - name: Nodes
+  - name: Trash
+  - name: Search
+  - name: Uploads
+  - name: Sharing
+  - name: Public
+  - name: Jobs
+  - name: Events
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    cookieAccess:
+      type: apiKey
+      in: cookie
+      name: nexdrive_access
+    publicTokenHeader:
+      type: apiKey
+      in: header
+      name: X-Public-Token
+    publicTokenCookie:
+      type: apiKey
+      in: cookie
+      name: nexdrive_pub
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    OffsetQuery:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+
+  responses:
+    BadRequest:
+      description: Invalid request payload or query parameter
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Missing or invalid authentication credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: Insufficient permissions for the requested resource
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Resource conflict (e.g. duplicate filename or already initialized)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    PayloadTooLarge:
+      description: Quota exceeded or chunk exceeds max size
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Name cannot be empty
+            details:
+              type: ["object", "array", "string", "null"]
+
+    PaginationMeta:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    HealthResponse:
+      type: object
+      required: [status, database, redis, version]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        database:
+          type: string
+          enum: [ok, error]
+        redis:
+          type: string
+          enum: [ok, error]
+        version:
+          type: string
+
+    SystemStatus:
+      type: object
+      required: [needs_setup, registration_open, max_upload_chunk_mb, public_url]
+      properties:
+        needs_setup:
+          type: boolean
+        registration_open:
+          type: boolean
+        max_upload_chunk_mb:
+          type: integer
+        public_url:
+          type: string
+
+    SetupRequest:
+      type: object
+      required: [email, name, password]
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
+
+    User:
+      type: object
+      required:
+        - id
+        - email
+        - name
+        - role
+        - is_active
+        - storage_quota_bytes
+        - storage_used_bytes
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin, user]
+        is_active:
+          type: boolean
+        storage_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+          description: Null or 0 indicates unlimited storage quota.
+        storage_used_bytes:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    UserSummary:
+      type: object
+      required: [id, email, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+
+    AuthResponse:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          example: 900
+        user:
+          $ref: "#/components/schemas/User"
+
+    RegisterRequest:
+      type: object
+      required: [email, name, password]
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    UpdateMeRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        current_password:
+          type: string
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 256
+
+    AdminCreateUserRequest:
+      type: object
+      required: [email, name, password]
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
+        role:
+          type: string
+          enum: [admin, user]
+          default: user
+        storage_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+
+    AdminUpdateUserRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin, user]
+        is_active:
+          type: boolean
+        storage_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
+
+    SystemSettings:
+      type: object
+      required:
+        - registration_open
+        - default_quota_bytes
+        - max_upload_chunk_mb
+        - trash_retention_days
+        - updated_at
+      properties:
+        registration_open:
+          type: boolean
+        default_quota_bytes:
+          type: integer
+          format: int64
+        max_upload_chunk_mb:
+          type: integer
+          minimum: 1
+          maximum: 100
+        trash_retention_days:
+          type: integer
+          minimum: 1
+        updated_at:
+          type: string
+          format: date-time
+
+    UpdateSystemSettingsRequest:
+      type: object
+      properties:
+        registration_open:
+          type: boolean
+        default_quota_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        max_upload_chunk_mb:
+          type: integer
+          minimum: 1
+          maximum: 100
+        trash_retention_days:
+          type: integer
+          minimum: 1
+
+    AdminStats:
+      type: object
+      required:
+        - total_users
+        - active_users
+        - total_spaces
+        - total_files
+        - total_folders
+        - total_storage_used_bytes
+        - active_jobs
+      properties:
+        total_users:
+          type: integer
+        active_users:
+          type: integer
+        total_spaces:
+          type: integer
+        total_files:
+          type: integer
+        total_folders:
+          type: integer
+        total_storage_used_bytes:
+          type: integer
+          format: int64
+        active_jobs:
+          type: integer
+
+    Space:
+      type: object
+      required:
+        - id
+        - name
+        - slug
+        - type
+        - owner_id
+        - storage_quota_bytes
+        - storage_used_bytes
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        type:
+          type: string
+          enum: [personal, shared]
+        owner_id:
+          type: string
+          format: uuid
+        my_role:
+          type: ["string", "null"]
+          enum: [manager, editor, viewer, null]
+        storage_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+        storage_used_bytes:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateSpaceRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        slug:
+          type: string
+          pattern: "^[a-z0-9-]+$"
+        storage_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+
+    UpdateSpaceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        storage_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+
+    SpaceMember:
+      type: object
+      required: [space_id, user_id, role, user, created_at]
+      properties:
+        space_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [manager, editor, viewer]
+        user:
+          $ref: "#/components/schemas/UserSummary"
+        created_at:
+          type: string
+          format: date-time
+
+    AddSpaceMemberRequest:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [manager, editor, viewer]
+
+    UpdateSpaceMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [manager, editor, viewer]
+
+    BreadcrumbItem:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+
+    Node:
+      type: object
+      required:
+        - id
+        - space_id
+        - parent_id
+        - name
+        - is_folder
+        - mime_type
+        - size_bytes
+        - thumbnail_status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        space_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        name:
+          type: string
+        is_folder:
+          type: boolean
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: ["string", "null"]
+        current_version_id:
+          type: ["string", "null"]
+          format: uuid
+        thumbnail_status:
+          type: string
+          enum: [none, pending, ready, failed]
+        created_by:
+          type: ["string", "null"]
+          format: uuid
+        is_starred:
+          type: boolean
+        effective_permission:
+          type: string
+          enum: [manager, editor, viewer]
+        trashed_at:
+          type: ["string", "null"]
+          format: date-time
+        trashed_by:
+          type: ["string", "null"]
+          format: uuid
+        original_parent_id:
+          type: ["string", "null"]
+          format: uuid
+        original_path:
+          type: ["string", "null"]
+        breadcrumbs:
+          type: array
+          items:
+            $ref: "#/components/schemas/BreadcrumbItem"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    NodeListResponse:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+        breadcrumbs:
+          type: array
+          items:
+            $ref: "#/components/schemas/BreadcrumbItem"
+        pagination:
+          $ref: "#/components/schemas/PaginationMeta"
+
+    CreateFolderRequest:
+      type: object
+      required: [space_id, name]
+      properties:
+        space_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+
+    UpdateNodeRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        space_id:
+          type: string
+          format: uuid
+
+    CopyNodeRequest:
+      type: object
+      properties:
+        target_space_id:
+          type: string
+          format: uuid
+        target_parent_id:
+          type: ["string", "null"]
+          format: uuid
+        name:
+          type: string
+
+    BatchNodesRequest:
+      type: object
+      required: [action, node_ids]
+      properties:
+        action:
+          type: string
+          enum: [move, copy, trash, restore, delete, star, unstar]
+        node_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            format: uuid
+        target_space_id:
+          type: string
+          format: uuid
+        target_parent_id:
+          type: ["string", "null"]
+          format: uuid
+
+    BatchNodesResponse:
+      type: object
+      required: [succeeded_ids, failed]
+      properties:
+        succeeded_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        failed:
+          type: array
+          items:
+            type: object
+            required: [node_id, code, message]
+            properties:
+              node_id:
+                type: string
+                format: uuid
+              code:
+                type: string
+              message:
+                type: string
+
+    NodeVersion:
+      type: object
+      required: [id, node_id, version_number, size_bytes, sha256, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        version_number:
+          type: integer
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        created_by:
+          type: ["string", "null"]
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+
+    DownloadZipRequest:
+      type: object
+      required: [node_ids]
+      properties:
+        node_ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+        archive_name:
+          type: string
+          default: nexdrive-archive.zip
+
+    CreateUploadRequest:
+      type: object
+      required: [space_id, filename, total_size]
+      properties:
+        space_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        relative_path:
+          type: string
+          default: ""
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+        mime_type:
+          type: string
+          default: application/octet-stream
+        total_size:
+          type: integer
+          format: int64
+          minimum: 0
+        chunk_size:
+          type: integer
+          minimum: 1
+        conflict_strategy:
+          type: string
+          enum: [rename, replace, fail]
+          default: rename
+
+    CreatePublicUploadRequest:
+      type: object
+      required: [filename, total_size]
+      properties:
+        relative_path:
+          type: string
+          default: ""
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+        mime_type:
+          type: string
+          default: application/octet-stream
+        total_size:
+          type: integer
+          format: int64
+          minimum: 0
+        chunk_size:
+          type: integer
+          minimum: 1
+        conflict_strategy:
+          type: string
+          enum: [rename, fail]
+          default: rename
+
+    UploadSession:
+      type: object
+      required:
+        - id
+        - space_id
+        - parent_id
+        - relative_path
+        - filename
+        - mime_type
+        - total_size
+        - chunk_size
+        - total_chunks
+        - uploaded_chunks
+        - conflict_strategy
+        - status
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: ["string", "null"]
+          format: uuid
+        public_link_id:
+          type: ["string", "null"]
+          format: uuid
+        space_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        relative_path:
+          type: string
+        filename:
+          type: string
+        mime_type:
+          type: string
+        total_size:
+          type: integer
+          format: int64
+        chunk_size:
+          type: integer
+        total_chunks:
+          type: integer
+        uploaded_chunks:
+          type: array
+          items:
+            type: integer
+        conflict_strategy:
+          type: string
+          enum: [rename, replace, fail]
+        status:
+          type: string
+          enum: [active, completed, aborted, expired]
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    NodeShare:
+      type: object
+      required: [id, node_id, shared_by, shared_with_user_id, permission, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        shared_by:
+          type: string
+          format: uuid
+        shared_with_user_id:
+          type: string
+          format: uuid
+        shared_with_user:
+          $ref: "#/components/schemas/UserSummary"
+        permission:
+          type: string
+          enum: [viewer, editor]
+        created_at:
+          type: string
+          format: date-time
+
+    CreateNodeShareRequest:
+      type: object
+      required: [shared_with_user_id, permission]
+      properties:
+        shared_with_user_id:
+          type: string
+          format: uuid
+        permission:
+          type: string
+          enum: [viewer, editor]
+
+    UpdateNodeShareRequest:
+      type: object
+      required: [permission]
+      properties:
+        permission:
+          type: string
+          enum: [viewer, editor]
+
+    PublicLink:
+      type: object
+      required:
+        - id
+        - node_id
+        - token
+        - created_by
+        - permission
+        - has_password
+        - expires_at
+        - download_count
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        token:
+          type: string
+        url:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+        permission:
+          type: string
+          enum: [viewer, upload]
+        has_password:
+          type: boolean
+        expires_at:
+          type: ["string", "null"]
+          format: date-time
+        download_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+
+    CreatePublicLinkRequest:
+      type: object
+      required: [permission]
+      properties:
+        permission:
+          type: string
+          enum: [viewer, upload]
+        password:
+          type: ["string", "null"]
+          minLength: 4
+          maxLength: 128
+        expires_at:
+          type: ["string", "null"]
+          format: date-time
+
+    UpdatePublicLinkRequest:
+      type: object
+      properties:
+        permission:
+          type: string
+          enum: [viewer, upload]
+        password:
+          type: ["string", "null"]
+        clear_password:
+          type: boolean
+        expires_at:
+          type: ["string", "null"]
+          format: date-time
+
+    PublicLinkInfo:
+      type: object
+      required: [token, permission, requires_password, is_unlocked, expires_at]
+      properties:
+        token:
+          type: string
+        permission:
+          type: string
+          enum: [viewer, upload]
+        requires_password:
+          type: boolean
+        is_unlocked:
+          type: boolean
+        expires_at:
+          type: ["string", "null"]
+          format: date-time
+        node:
+          oneOf:
+            - $ref: "#/components/schemas/Node"
+            - type: "null"
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+        breadcrumbs:
+          type: array
+          items:
+            $ref: "#/components/schemas/BreadcrumbItem"
+
+    PublicVerifyRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+
+    PublicVerifyResponse:
+      type: object
+      required: [public_token, expires_in]
+      properties:
+        public_token:
+          type: string
+        expires_in:
+          type: integer
+
+    BackgroundJob:
+      type: object
+      required:
+        - id
+        - type
+        - status
+        - progress
+        - payload_json
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: ["string", "null"]
+          format: uuid
+        type:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed, cancelled]
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        input_node_id:
+          type: ["string", "null"]
+          format: uuid
+        output_node_id:
+          type: ["string", "null"]
+          format: uuid
+        payload_json:
+          type: object
+          additionalProperties: true
+        error:
+          type: ["string", "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateJobRequest:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+        input_node_id:
+          type: ["string", "null"]
+          format: uuid
+        payload_json:
+          type: object
+          additionalProperties: true
+
+    ProcessorDescriptor:
+      type: object
+      required: [type, name, description, supported_mime_types, enabled]
+      properties:
+        type:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        supported_mime_types:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+        params_schema:
+          type: object
+          additionalProperties: true
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Health check
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /system/status:
+    get:
+      tags: [System]
+      summary: System setup and configuration status
+      operationId: getSystemStatus
+      responses:
+        "200":
+          description: Public system bootstrap flags
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemStatus"
+
+  /setup:
+    post:
+      tags: [System]
+      summary: Complete initial admin setup when no users exist
+      operationId: postSetup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupRequest"
+      responses:
+        "201":
+          description: Admin user created and authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user when open registration is enabled
+      operationId: postAuthRegister
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Registered and authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate with email and password
+      operationId: postAuthLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh cookie and issue a fresh access token
+      operationId: postAuthRefresh
+      responses:
+        "200":
+          description: Access token refreshed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token and clear auth cookies
+      operationId: postAuthLogout
+      responses:
+        "204":
+          description: Logged out
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user profile
+      operationId: getAuthMe
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [Auth]
+      summary: Update current user profile or password
+      operationId: patchAuthMe
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMeRequest"
+      responses:
+        "200":
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /admin/users:
+    get:
+      tags: [Admin]
+      summary: List all users (admin only)
+      operationId: listAdminUsers
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Paginated list of users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/User"
+                  pagination:
+                    $ref: "#/components/schemas/PaginationMeta"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Admin]
+      summary: Create a new user (admin only)
+      operationId: createAdminUser
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminCreateUserRequest"
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /admin/users/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update a user (admin only)
+      operationId: updateAdminUser
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUpdateUserRequest"
+      responses:
+        "200":
+          description: User updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Admin]
+      summary: Delete a user and personal data (admin only)
+      operationId: deleteAdminUser
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: User deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/settings:
+    get:
+      tags: [Admin]
+      summary: Get global system settings (admin only)
+      operationId: getAdminSettings
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: System settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSettings"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      tags: [Admin]
+      summary: Update global system settings (admin only)
+      operationId: updateAdminSettings
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSystemSettingsRequest"
+      responses:
+        "200":
+          description: Updated system settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSettings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/stats:
+    get:
+      tags: [Admin]
+      summary: Get global instance metrics (admin only)
+      operationId: getAdminStats
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Instance statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminStats"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /spaces:
+    get:
+      tags: [Spaces]
+      summary: List spaces accessible to the current user
+      operationId: listSpaces
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Accessible spaces
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Space"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Spaces]
+      summary: Create a shared space
+      operationId: createSpace
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSpaceRequest"
+      responses:
+        "201":
+          description: Shared space created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Space"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /spaces/{id}:
+    get:
+      tags: [Spaces]
+      summary: Get a space by ID
+      operationId: getSpace
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Space details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Space"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Spaces]
+      summary: Update shared space settings
+      operationId: updateSpace
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSpaceRequest"
+      responses:
+        "200":
+          description: Updated space
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Space"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Spaces]
+      summary: Delete a shared space and all its files
+      operationId: deleteSpace
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Shared space deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /spaces/{id}/members:
+    get:
+      tags: [Spaces]
+      summary: List members of a shared space
+      operationId: listSpaceMembers
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Space members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SpaceMember"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Spaces]
+      summary: Add a member to a shared space
+      operationId: addSpaceMember
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddSpaceMemberRequest"
+      responses:
+        "201":
+          description: Member added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceMember"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /spaces/{id}/members/{user_id}:
+    patch:
+      tags: [Spaces]
+      summary: Update a member's role in a shared space
+      operationId: updateSpaceMember
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSpaceMemberRequest"
+      responses:
+        "200":
+          description: Member role updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceMember"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Spaces]
+      summary: Remove a member from a shared space
+      operationId: removeSpaceMember
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Member removed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes:
+    get:
+      tags: [Nodes]
+      summary: List files and folders across spaces or smart views
+      operationId: listNodes
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: space_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: parent_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: view
+          in: query
+          schema:
+            type: string
+            enum: [files, recent, starred, shared_with_me, trash]
+            default: files
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [name, size, updated_at, created_at, type]
+            default: name
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Node listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /nodes/folder:
+    post:
+      tags: [Nodes]
+      summary: Create a new folder
+      operationId: createFolder
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFolderRequest"
+      responses:
+        "201":
+          description: Folder created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /nodes/{id}:
+    get:
+      tags: [Nodes]
+      summary: Get metadata for a file or folder
+      operationId: getNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Node metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Nodes]
+      summary: Rename or move a node
+      operationId: updateNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNodeRequest"
+      responses:
+        "200":
+          description: Node updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      tags: [Nodes]
+      summary: Move a node to trash or permanently delete it
+      operationId: deleteNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: permanent
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "204":
+          description: Node trashed or permanently deleted
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/copy:
+    post:
+      tags: [Nodes]
+      summary: Copy a file or folder subtree
+      operationId: copyNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CopyNodeRequest"
+      responses:
+        "201":
+          description: Node copied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /nodes/{id}/star:
+    post:
+      tags: [Nodes]
+      summary: Star a node for the current user
+      operationId: starNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Node starred
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Nodes]
+      summary: Unstar a node for the current user
+      operationId: unstarNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Node unstarred
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/batch:
+    post:
+      tags: [Nodes]
+      summary: Perform a batch action on multiple nodes
+      operationId: batchNodes
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchNodesRequest"
+      responses:
+        "200":
+          description: Batch operation result summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchNodesResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /trash/{id}/restore:
+    post:
+      tags: [Trash]
+      summary: Restore a trashed node
+      operationId: restoreTrashedNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Node restored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /trash:
+    delete:
+      tags: [Trash]
+      summary: Empty trash (all or within a specified space)
+      operationId: emptyTrash
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Trash emptied
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /nodes/{id}/versions:
+    get:
+      tags: [Nodes]
+      summary: List versions of a file node
+      operationId: listNodeVersions
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: File version history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodeVersion"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/versions/{version_id}/restore:
+    post:
+      tags: [Nodes]
+      summary: Restore an older file version as a new latest version
+      operationId: restoreNodeVersion
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: version_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Updated node reflecting restored version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/versions/{version_id}/download:
+    get:
+      tags: [Nodes]
+      summary: Download a specific historical file version
+      operationId: downloadNodeVersion
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: version_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: inline
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Binary file stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial content range stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/download:
+    get:
+      tags: [Nodes]
+      summary: Download or stream a file (supports HTTP Range and ?inline=true)
+      operationId: downloadNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: inline
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Complete file stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial content stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/thumbnail:
+    get:
+      tags: [Nodes]
+      summary: Fetch 300px WebP thumbnail for a file
+      operationId: getNodeThumbnail
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: WebP thumbnail image
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/download-zip:
+    post:
+      tags: [Nodes]
+      summary: Stream a ZIP archive of selected files and folders
+      operationId: downloadNodesZip
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DownloadZipRequest"
+      responses:
+        "200":
+          description: Streaming ZIP archive
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /search:
+    get:
+      tags: [Search]
+      summary: Fuzzy and filtered search across accessible nodes
+      operationId: searchNodes
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [all, folder, image, video, audio, document, archive, code]
+            default: all
+        - name: space_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: owner_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /uploads:
+    post:
+      tags: [Uploads]
+      summary: Initiate a resumable chunked upload session
+      operationId: createUploadSession
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUploadRequest"
+      responses:
+        "201":
+          description: Upload session created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /uploads/{id}:
+    get:
+      tags: [Uploads]
+      summary: Get resumable upload session status and uploaded chunks
+      operationId: getUploadSession
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Upload session state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSession"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Uploads]
+      summary: Abort an upload session and delete temporary chunks
+      operationId: abortUploadSession
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Upload session aborted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /uploads/{id}/chunks/{chunk_index}:
+    put:
+      tags: [Uploads]
+      summary: Upload a single binary chunk via WriteAt
+      operationId: uploadChunk
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: chunk_index
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Chunk accepted and recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /uploads/{id}/complete:
+    post:
+      tags: [Uploads]
+      summary: Finalize upload session and commit node/version
+      operationId: completeUploadSession
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "201":
+          description: File finalized and committed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /users/search:
+    get:
+      tags: [Sharing]
+      summary: Search active users by name or email for sharing autocomplete
+      operationId: searchUsers
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        "200":
+          description: Matching users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UserSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /nodes/{id}/shares:
+    get:
+      tags: [Sharing]
+      summary: List internal user shares for a node
+      operationId: listNodeShares
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Node shares
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodeShare"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Sharing]
+      summary: Share a node with another user
+      operationId: createNodeShare
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNodeShareRequest"
+      responses:
+        "201":
+          description: Share created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeShare"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /shares/{share_id}:
+    patch:
+      tags: [Sharing]
+      summary: Update permission on an internal share
+      operationId: updateNodeShare
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: share_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNodeShareRequest"
+      responses:
+        "200":
+          description: Share updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeShare"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Sharing]
+      summary: Revoke an internal share
+      operationId: deleteNodeShare
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: share_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Share deleted
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/public-links:
+    get:
+      tags: [Sharing]
+      summary: List public links for a node
+      operationId: listNodePublicLinks
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Public links
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PublicLink"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Sharing]
+      summary: Create a public link for a file or folder
+      operationId: createNodePublicLink
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePublicLinkRequest"
+      responses:
+        "201":
+          description: Public link created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicLink"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /public-links/{link_id}:
+    patch:
+      tags: [Sharing]
+      summary: Update a public link (permission, password, expiration)
+      operationId: updatePublicLink
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: link_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePublicLinkRequest"
+      responses:
+        "200":
+          description: Public link updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicLink"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Sharing]
+      summary: Revoke a public link
+      operationId: deletePublicLink
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: link_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Public link deleted
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/{token}:
+    get:
+      tags: [Public]
+      summary: Inspect a public share link and list folder children if unlocked
+      operationId: getPublicLinkInfo
+      security:
+        - {}
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Public share metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicLinkInfo"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          description: Public link expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /public/{token}/verify:
+    post:
+      tags: [Public]
+      summary: Unlock a password-protected public link
+      operationId: verifyPublicLinkPassword
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicVerifyRequest"
+      responses:
+        "200":
+          description: Password verified and public session issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicVerifyResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/{token}/download:
+    get:
+      tags: [Public]
+      summary: Download or stream a publicly shared file or folder child
+      operationId: downloadPublicLink
+      security:
+        - {}
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: inline
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Binary file or ZIP stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial content range stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/{token}/thumbnail:
+    get:
+      tags: [Public]
+      summary: Fetch thumbnail for a publicly shared file or descendant
+      operationId: getPublicLinkThumbnail
+      security:
+        - {}
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: WebP thumbnail image
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/{token}/uploads:
+    post:
+      tags: [Public]
+      summary: Initiate a chunked upload session for a public file-drop link
+      operationId: createPublicUploadSession
+      security:
+        - {}
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePublicUploadRequest"
+      responses:
+        "201":
+          description: Public file-drop upload session created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /jobs:
+    get:
+      tags: [Jobs]
+      summary: List background jobs for the current user
+      operationId: listJobs
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Background jobs list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BackgroundJob"
+                  pagination:
+                    $ref: "#/components/schemas/PaginationMeta"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Jobs]
+      summary: Enqueue a registered FileProcessor background job
+      operationId: createJob
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateJobRequest"
+      responses:
+        "201":
+          description: Job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackgroundJob"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /jobs/processors:
+    get:
+      tags: [Jobs]
+      summary: List registered backend FileProcessor capabilities
+      operationId: listJobProcessors
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Registered processors
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ProcessorDescriptor"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /jobs/{id}:
+    get:
+      tags: [Jobs]
+      summary: Get background job details and progress
+      operationId: getJob
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackgroundJob"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Jobs]
+      summary: Cancel a queued or running job
+      operationId: cancelJob
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Job cancelled
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /events:
+    get:
+      tags: [Events]
+      summary: Subscribe to real-time Server-Sent Events (SSE)
+      operationId: subscribeEvents
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: SSE event stream (`job.updated`, `node.created`, `node.updated`, `node.deleted`, `thumbnail.ready`, `heartbeat`)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"

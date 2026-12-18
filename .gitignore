@@ -1,0 +1,20 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Persistent data volumes
+data/
+**/data/
+
+# Dependencies & build outputs
+**/node_modules/
+frontend/dist/
+backend/bin/
+backend/nexdrive
+*.exe
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
