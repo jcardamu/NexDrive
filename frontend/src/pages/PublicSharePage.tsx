@@ -148,7 +148,7 @@ export const PublicSharePage: React.FC = () => {
             type="button"
             onClick={cycleMode}
             className="p-2 rounded-xl hover:bg-accent text-muted-foreground"
-            title={`Tema: ${themeMode}`}
+            title={`Tema: ${themeMode === 'light' ? 'Claro' : themeMode === 'dark' ? 'Oscuro' : 'Sistema'}`}
           >
             {themeMode === 'light' ? (
               <Sun className="w-4 h-4" />

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
@@ -118,6 +118,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   }>({ open: false, mode: 'move', nodeIds: [] });
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
 
@@ -159,6 +161,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     setLastSelectedIdx(null);
     setContextMenu(null);
   }, [view, spaceId, parentId]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPos(null);
+      return;
+    }
+    const el = contextMenuRef.current;
+    const rect = el?.getBoundingClientRect();
+    const width = rect?.width || 224;
+    const height = rect?.height || 380;
+    const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - width - 12));
+    const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - height - 12));
+    setContextMenuPos({ left, top });
+  }, [contextMenu]);
 
   useEffect(() => {
     window.localStorage.setItem('nexdrive_layout', layout);
@@ -1220,12 +1236,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       {/* Right-click Context Menu */}
       {contextMenu && (
         <div
+          ref={contextMenuRef}
           style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 240),
-            top: Math.min(contextMenu.y, window.innerHeight - 360),
+            left:
+              contextMenuPos?.left ??
+              Math.max(8, Math.min(contextMenu.x, window.innerWidth - 240)),
+            top:
+              contextMenuPos?.top ??
+              Math.max(8, Math.min(contextMenu.y, window.innerHeight - 400)),
           }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
+          className="fixed z-50 w-56 max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
         >
           {contextMenu.node ? (
             (() => {

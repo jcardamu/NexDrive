@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/nexdrive/backend/internal/auth"
@@ -43,13 +44,19 @@ func main() {
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := database.RunMigrations(cfg.MigrateDSN()); err != nil {
+	if err := retryStartup(rootCtx, "database migrations", 15, time.Second, func() error {
+		return database.RunMigrations(cfg.MigrateDSN())
+	}); err != nil {
 		slog.Error("database migration failed", "err", err)
 		os.Exit(1)
 	}
 
-	pool, err := database.Connect(rootCtx, cfg.PostgresDSN())
-	if err != nil {
+	var pool *pgxpool.Pool
+	if err := retryStartup(rootCtx, "postgres connection", 15, time.Second, func() error {
+		var cErr error
+		pool, cErr = database.Connect(rootCtx, cfg.PostgresDSN())
+		return cErr
+	}); err != nil {
 		slog.Error("postgres connection failed", "err", err)
 		os.Exit(1)
 	}
@@ -171,4 +178,23 @@ func main() {
 		worker.Shutdown()
 	}
 	slog.Info("nexdrive exited cleanly")
+}
+
+func retryStartup(ctx context.Context, name string, maxAttempts int, delay time.Duration, fn func() error) error {
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err = fn(); err == nil {
+			return nil
+		}
+		if attempt == maxAttempts || ctx.Err() != nil {
+			return err
+		}
+		slog.Warn("startup step failed, retrying", "step", name, "attempt", attempt, "max_attempts", maxAttempts, "err", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return err
 }
