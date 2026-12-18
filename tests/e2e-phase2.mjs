@@ -510,7 +510,7 @@ console.log(`Running NexDrive Phase 2 E2E Suite against ${BASE_URL}\n`);
 
 const state = {
   adminEmail: 'admin@nexdrive.local',
-  adminPassword: 'AdminPassword123!',
+  adminPassword: 'Vault#MasterKey2026!',
   token: '',
   spaceId: '',
   workFolderId: '',

@@ -14,7 +14,8 @@ FROM debian:bookworm-slim
 
 ARG INSTALL_OCR=false
 
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    XDG_CONFIG_HOME=/tmp/.config
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

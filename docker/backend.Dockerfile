@@ -27,6 +27,8 @@ COPY --from=builder /out/nexdrive /usr/local/bin/nexdrive
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/entrypoint.sh
 
+ENV XDG_CONFIG_HOME=/tmp/.config
+
 EXPOSE 8080
 
 USER 1000:1000

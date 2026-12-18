@@ -81,6 +81,11 @@ async function apiFetch(path, opts = {}) {
   if (jar) {
     const c = jar.header();
     if (c) headers.set('Cookie', c);
+    const upperMethod = method.toUpperCase();
+    if (!token && (upperMethod === 'POST' || upperMethod === 'PUT' || upperMethod === 'PATCH' || upperMethod === 'DELETE') && !headers.has('X-CSRF-Token')) {
+      const csrfTok = jar.get('__Host-nexdrive_csrf') || jar.get('nexdrive_csrf');
+      if (csrfTok) headers.set('X-CSRF-Token', csrfTok);
+    }
   }
 
   let payload = body;
@@ -245,6 +250,7 @@ async function uploadBuffer({
   token,
   publicLinkToken,
   publicAuthToken,
+  jar,
   spaceId,
   parentId = null,
   relativePath = '',
@@ -279,6 +285,7 @@ async function uploadBuffer({
     method: 'POST',
     token,
     publicToken: publicAuthToken,
+    jar,
     body,
   });
   assert.equal(init.status, 201, `Upload init failed (${init.status}): ${init.text}`);
@@ -292,6 +299,7 @@ async function uploadBuffer({
       method: 'PUT',
       token,
       publicToken: publicAuthToken,
+      jar,
       headers: { 'Content-Type': 'application/octet-stream' },
       body: slice,
       rawBody: true,
@@ -303,6 +311,7 @@ async function uploadBuffer({
     method: 'POST',
     token,
     publicToken: publicAuthToken,
+    jar,
   });
   assert.equal(done.status, 201, `Upload complete failed (${done.status}): ${done.text}`);
   return done.json;
@@ -399,14 +408,14 @@ console.log(`Running NexDrive E2E API & Security Suite against ${BASE_URL}\n`);
 
 const state = {
   adminEmail: 'admin@nexdrive.local',
-  adminPassword: 'AdminPassword123!',
+  adminPassword: 'Vault#MasterKey2026!',
   adminToken: '',
   adminUser: null,
   adminJar: new CookieJar(),
   personalSpaceId: '',
   sse: null,
   user2Email: 'user2@nexdrive.local',
-  user2Password: 'User2Password123!',
+  user2Password: 'Vault#MemberKey2026!',
   user2Token: '',
   user2User: null,
 };
@@ -439,7 +448,7 @@ await test('2. Initial Setup, Conflict on Second Setup, Login, Refresh Rotation 
 
   const secondSetup = await apiJson('/setup', {
     method: 'POST',
-    body: { email: 'other@nexdrive.local', name: 'Other', password: 'Password123!' },
+    body: { email: 'other@nexdrive.local', name: 'Other', password: 'Vault#SecondKey2026!' },
   });
   assert.equal(secondSetup.status, 409);
   assert.equal(secondSetup.json.error.code, 'SETUP_ALREADY_COMPLETED');
@@ -471,6 +480,8 @@ await test('2. Initial Setup, Conflict on Second Setup, Login, Refresh Rotation 
   // Reuse old refresh cookie -> 401 TOKEN_REUSE_DETECTED and revokes rotated session too
   const staleJar = new CookieJar();
   staleJar.set('nexdrive_refresh', oldRefreshCookie);
+  const csrfCookie = loginJar.get('__Host-nexdrive_csrf') || loginJar.get('nexdrive_csrf');
+  if (csrfCookie) staleJar.set('nexdrive_csrf', csrfCookie);
   const reuse = await apiJson('/auth/refresh', { method: 'POST', jar: staleJar });
   assert.equal(reuse.status, 401);
   assert.equal(reuse.json.error.code, 'TOKEN_REUSE_DETECTED');
@@ -1140,19 +1151,21 @@ await test('12. Public Links (Password-Protected Viewer + Unauthenticated File D
   const dropTok = dropLink.json.token;
 
   // Unauthenticated caller inspects drop link -> cannot see existing children
-  const dropInfo = await apiJson(`/public/${dropTok}`);
+  const dropJar = new CookieJar();
+  const dropInfo = await apiJson(`/public/${dropTok}`, { jar: dropJar });
   assert.equal(dropInfo.status, 200);
   assert.equal(dropInfo.json.permission, 'upload');
   assert.deepEqual(dropInfo.json.children || [], []);
 
   // Unauthenticated caller cannot download via drop link
-  const dropDl = await apiFetch(`/public/${dropTok}/download`);
+  const dropDl = await apiFetch(`/public/${dropTok}/download`, { jar: dropJar });
   assert.equal(dropDl.status, 403);
 
   // Unauthenticated caller initiates & completes upload via /public/{token}/uploads
   const droppedContent = Buffer.from('Dropped anonymously via File Drop!', 'utf8');
   const droppedNode = await uploadBuffer({
     publicLinkToken: dropTok,
+    jar: dropJar,
     filename: 'anon-drop.txt',
     mimeType: 'text/plain',
     buffer: droppedContent,
