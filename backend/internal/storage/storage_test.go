@@ -35,6 +35,7 @@ func TestPathContainmentAndKeys(t *testing.T) {
 	st := newTestStorage(t)
 	sid, nid, vid := uuid.New(), uuid.New(), uuid.New()
 
+	// Legacy UUID key compatibility
 	key := BlobStorageKey(sid, nid, vid)
 	resolved, err := st.ResolveStorageKey(key)
 	if err != nil {
@@ -44,11 +45,97 @@ func TestPathContainmentAndKeys(t *testing.T) {
 		t.Fatalf("resolved path %s outside storage dir %s", resolved, st.StorageDir())
 	}
 
-	if _, err := st.ResolveStorageKey("../etc/passwd"); err == nil {
-		t.Fatal("expected invalid storage key error")
+	// Human-readable POSIX keys
+	spaceRoot := SpaceRootKey("personal", "Admin@NexDrive.Local", "")
+	if spaceRoot != "users/admin@nexdrive.local" {
+		t.Fatalf("unexpected SpaceRootKey: %s", spaceRoot)
+	}
+	activeKey, err := ActiveNodeStorageKey(spaceRoot, []string{"CASA", "Escritura Simple.pdf"})
+	if err != nil {
+		t.Fatalf("ActiveNodeStorageKey failed: %v", err)
+	}
+	if activeKey != "users/admin@nexdrive.local/CASA/Escritura Simple.pdf" {
+		t.Fatalf("unexpected ActiveNodeStorageKey: %s", activeKey)
+	}
+	resolvedPosix, err := st.ResolveStorageKey(activeKey)
+	if err != nil || !strings.HasPrefix(resolvedPosix, st.StorageDir()) {
+		t.Fatalf("ResolveStorageKey POSIX failed: path=%s err=%v", resolvedPosix, err)
+	}
+
+	// .versions and .trash keys
+	archKey := ArchivedVersionStorageKey(sid, nid, vid, 2, "Escritura.pdf")
+	if _, err := st.ResolveStorageKey(archKey); err != nil {
+		t.Fatalf("ResolveStorageKey archived failed: %v", err)
+	}
+	trashKey := TrashedBlobStorageKey(sid, nid, vid, "Escritura.pdf")
+	if _, err := st.ResolveStorageKey(trashKey); err != nil {
+		t.Fatalf("ResolveStorageKey trash failed: %v", err)
+	}
+
+	// Traversal & invalid namespace rejection
+	for _, bad := range []string{
+		"../etc/passwd",
+		"users/admin@nexdrive.local/../../etc/passwd",
+		"spaces/team/../secret",
+		"users/admin@nexdrive.local/foo\\bar",
+		"other/admin@nexdrive.local/file.txt",
+		"users/onlytwo",
+	} {
+		if _, err := st.ResolveStorageKey(bad); err == nil {
+			t.Fatalf("expected invalid storage key error for %q", bad)
+		}
+	}
+	if _, err := ActiveNodeStorageKey(spaceRoot, []string{"..", "evil.txt"}); err == nil {
+		t.Fatal("expected ActiveNodeStorageKey traversal rejection")
 	}
 	if _, err := EnsureContained(st.StorageDir(), filepath.Join(st.StorageDir(), "..", "escape")); err == nil {
 		t.Fatal("expected path escape error")
+	}
+}
+
+func TestPosixEnsureMoveDeletePreserveUserDirs(t *testing.T) {
+	st := newTestStorage(t)
+	sid, nid, vid := uuid.New(), uuid.New(), uuid.New()
+
+	dirKey := "users/alice@example.com/Docs/2026"
+	if err := st.EnsureDir(dirKey); err != nil {
+		t.Fatalf("EnsureDir: %v", err)
+	}
+	activeKey := dirKey + "/contract.pdf"
+	if _, _, err := st.SaveStreamToKey(activeKey, bytes.NewReader([]byte("pdf-bytes"))); err != nil {
+		t.Fatalf("SaveStreamToKey: %v", err)
+	}
+
+	// Move to .versions/ and ensure active directory Docs/2026 is preserved, not deleted.
+	archKey := ArchivedVersionStorageKey(sid, nid, vid, 1, "contract.pdf")
+	if err := st.MoveBlob(activeKey, archKey); err != nil {
+		t.Fatalf("MoveBlob to archive: %v", err)
+	}
+	dirDisk, _ := st.ResolveDirKey(dirKey)
+	if info, err := os.Stat(dirDisk); err != nil || !info.IsDir() {
+		t.Fatalf("expected active dir %s to remain after moving file out", dirDisk)
+	}
+
+	// DeleteBlob on archived key should remove the blob and prune empty .versions/<space>/<node> dirs.
+	if err := st.DeleteBlob(archKey); err != nil {
+		t.Fatalf("DeleteBlob archive: %v", err)
+	}
+	archDisk, _ := st.ResolveStorageKey(archKey)
+	if _, err := os.Stat(filepath.Dir(archDisk)); !os.IsNotExist(err) {
+		t.Fatalf("expected empty .versions node dir to be pruned")
+	}
+
+	// RemoveEmptyDir removes empty subfolder but never removes space root.
+	if err := st.RemoveEmptyDir(dirKey); err != nil {
+		t.Fatalf("RemoveEmptyDir: %v", err)
+	}
+	if _, err := os.Stat(dirDisk); !os.IsNotExist(err) {
+		t.Fatalf("expected empty dir %s to be removed", dirDisk)
+	}
+	rootDisk, _ := st.ResolveDirKey("users/alice@example.com")
+	_ = st.RemoveEmptyDir("users/alice@example.com")
+	if info, err := os.Stat(rootDisk); err != nil || !info.IsDir() {
+		t.Fatalf("expected space root %s to be protected", rootDisk)
 	}
 }
 

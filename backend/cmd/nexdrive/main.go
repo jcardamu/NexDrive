@@ -73,6 +73,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := storage.MigrateLegacyBlobs(rootCtx, pool, store); err != nil {
+		slog.Warn("legacy storage migration encountered an error", "err", err)
+	}
+
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     cfg.RedisAddr(),
 		Password: cfg.RedisPassword,

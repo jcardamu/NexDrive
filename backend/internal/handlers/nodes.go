@@ -482,6 +482,10 @@ func (h *Handler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if folderKey, kErr := storage.ResolveNodeActiveKey(r.Context(), h.Pool, req.SpaceID, req.ParentID, name); kErr == nil {
+		_ = h.Storage.EnsureDir(folderKey)
+	}
+
 	h.logActivity(r.Context(), h.Pool, &req.SpaceID, &folderID, &u.ID, "folder.created", map[string]any{"name": name})
 	isFolder := true
 	h.publishNodeEvent(r.Context(), "node.created", req.SpaceID, folderID, req.ParentID, &isFolder, name, nil)
@@ -609,6 +613,12 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	changedLocationOrName := newName != node.Name || movingLocation
+	var oldFolderKeys []string
+	if changedLocationOrName && node.IsFolder {
+		oldFolderKeys, _ = storage.CollectActiveFolderKeys(r.Context(), h.Pool, node.ID)
+	}
+
 	tx, err := h.Pool.Begin(r.Context())
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
@@ -687,10 +697,21 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if changedLocationOrName {
+		if err := storage.SyncActiveSubtree(r.Context(), tx, h.Storage, updated.ID); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to synchronize storage paths on disk")
+			return
+		}
+	}
+
 	h.logActivity(r.Context(), tx, &updated.SpaceID, &updated.ID, &u.ID, "node.updated", map[string]any{"name": updated.Name})
 	if err := tx.Commit(r.Context()); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit node update")
 		return
+	}
+
+	for _, fk := range oldFolderKeys {
+		_ = h.Storage.RemoveEmptyDir(fk)
 	}
 
 	h.publishNodeEvent(r.Context(), "node.updated", updated.SpaceID, updated.ID, updated.ParentID, &updated.IsFolder, updated.Name, updated.TrashedAt)
@@ -722,44 +743,10 @@ func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		origPath := buildNodePathString(r.Context(), h.Pool, node.ID)
-		now := time.Now().UTC()
-
-		tx, err := h.Pool.Begin(r.Context())
-		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
-			return
-		}
-		defer tx.Rollback(r.Context())
-
-		if _, err := tx.Exec(r.Context(), `
-			WITH RECURSIVE sub AS (
-				SELECT id FROM nodes WHERE id = $1
-				UNION ALL
-				SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
-			)
-			UPDATE nodes
-			SET trashed_at = $2, trashed_by = $3, updated_at = $2
-			WHERE id IN (SELECT id FROM sub)
-		`, node.ID, now, u.ID); err != nil {
+		if err := h.trashNodeInternal(r.Context(), u.ID, node); err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to trash node")
 			return
 		}
-
-		if _, err := tx.Exec(r.Context(), `
-			UPDATE nodes SET original_parent_id = $2, original_path = $3 WHERE id = $1
-		`, node.ID, node.ParentID, origPath); err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to record original path")
-			return
-		}
-
-		h.logActivity(r.Context(), tx, &node.SpaceID, &node.ID, &u.ID, "node.trashed", map[string]any{"name": node.Name})
-		if err := tx.Commit(r.Context()); err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit trash")
-			return
-		}
-
-		h.publishNodeEvent(r.Context(), "node.updated", node.SpaceID, node.ID, node.ParentID, &node.IsFolder, node.Name, &now)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -944,15 +931,30 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to resolve destination name")
 		return
 	}
+	dstSpaceRoot, err := storage.ResolveSpaceRoot(r.Context(), tx, dstSpaceID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to resolve destination space path")
+		return
+	}
+	dstParentSegs, err := storage.ResolveParentSegments(r.Context(), tx, dstParentID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to resolve destination folder path")
+		return
+	}
 
 	idMap := make(map[uuid.UUID]uuid.UUID, len(srcItems))
+	segMap := make(map[uuid.UUID][]string, len(srcItems))
 	var copiedKeys []string
+	var createdFolderKeys []string
 	var thumbJobs []struct{ nodeID, versionID uuid.UUID }
 	var rootCreated permissions.NodeRecord
 
 	cleanupBlobs := func() {
 		for _, k := range copiedKeys {
 			_ = h.Storage.DeleteBlob(k)
+		}
+		for i := len(createdFolderKeys) - 1; i >= 0; i-- {
+			_ = h.Storage.RemoveEmptyDir(createdFolderKeys[i])
 		}
 	}
 
@@ -961,14 +963,36 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 		idMap[it.ID] = newID
 
 		var newParent *uuid.UUID
+		var segs []string
 		nodeName := it.Name
 		if idx == 0 {
 			newParent = dstParentID
 			nodeName = rootName
+			segs = append(append([]string(nil), dstParentSegs...), nodeName)
 		} else if it.ParentID != nil {
 			if mapped, ok := idMap[*it.ParentID]; ok {
 				newParent = &mapped
 			}
+			segs = append(append([]string(nil), segMap[*it.ParentID]...), nodeName)
+		} else {
+			segs = []string{nodeName}
+		}
+		segMap[it.ID] = segs
+
+		itemKey, kErr := storage.ActiveNodeStorageKey(dstSpaceRoot, segs)
+		if kErr != nil {
+			cleanupBlobs()
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid destination path")
+			return
+		}
+
+		if it.IsFolder {
+			if mkErr := h.Storage.EnsureDir(itemKey); mkErr != nil {
+				cleanupBlobs()
+				models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to create copied folder")
+				return
+			}
+			createdFolderKeys = append(createdFolderKeys, itemKey)
 		}
 
 		thumbStatus := "none"
@@ -976,13 +1000,12 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 		if !it.IsFolder && it.StorageKey != nil {
 			vid := uuid.New()
 			newVerID = &vid
-			if err := h.Storage.CopyBlob(*it.StorageKey, dstSpaceID, newID, vid); err != nil {
+			if err := h.Storage.CopyBlobToKey(*it.StorageKey, itemKey); err != nil {
 				cleanupBlobs()
 				models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to copy file blob")
 				return
 			}
-			newKey := storage.BlobStorageKey(dstSpaceID, newID, vid)
-			copiedKeys = append(copiedKeys, newKey)
+			copiedKeys = append(copiedKeys, itemKey)
 			if jobs.IsPreviewableMime(it.MimeType) {
 				thumbStatus = "pending"
 				thumbJobs = append(thumbJobs, struct{ nodeID, versionID uuid.UUID }{newID, vid})
@@ -1014,11 +1037,10 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 			if it.Sha256 != nil {
 				shaVal = *it.Sha256
 			}
-			newKey := storage.BlobStorageKey(dstSpaceID, newID, *newVerID)
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
 				VALUES ($1, $2, 1, $3, $4, $5, $6)
-			`, *newVerID, newID, it.SizeBytes, shaVal, newKey, u.ID); err != nil {
+			`, *newVerID, newID, it.SizeBytes, shaVal, itemKey, u.ID); err != nil {
 				cleanupBlobs()
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create copied node version")
 				return
@@ -1143,20 +1165,7 @@ func (h *Handler) BatchNodes(w http.ResponseWriter, r *http.Request) {
 			} else if !capab.CanDelete {
 				opErr = permissions.ErrForbidden
 			} else if n.TrashedAt == nil {
-				now := time.Now().UTC()
-				origPath := buildNodePathString(r.Context(), h.Pool, n.ID)
-				_, opErr = h.Pool.Exec(r.Context(), `
-					WITH RECURSIVE sub AS (
-						SELECT id FROM nodes WHERE id = $1
-						UNION ALL
-						SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
-					)
-					UPDATE nodes SET trashed_at = $2, trashed_by = $3, updated_at = $2 WHERE id IN (SELECT id FROM sub)
-				`, n.ID, now, u.ID)
-				if opErr == nil {
-					_, _ = h.Pool.Exec(r.Context(), `UPDATE nodes SET original_parent_id = $2, original_path = $3 WHERE id = $1`, n.ID, n.ParentID, origPath)
-					h.publishNodeEvent(r.Context(), "node.updated", n.SpaceID, n.ID, n.ParentID, &n.IsFolder, n.Name, &now)
-				}
+				opErr = h.trashNodeInternal(r.Context(), u.ID, n)
 			}
 		case "delete":
 			capab, n, err := h.Perm.CheckNode(r.Context(), u.ID, id)
@@ -1248,15 +1257,25 @@ func (h *Handler) batchMoveOne(ctx context.Context, userID, nodeID uuid.UUID, ta
 		}
 	}
 
+	if dstSpace == node.SpaceID && equalUUIDPtr(dstParent, node.ParentID) {
+		return nil
+	}
+
+	var oldFolderKeys []string
+	if node.IsFolder {
+		oldFolderKeys, _ = storage.CollectActiveFolderKeys(ctx, h.Pool, node.ID)
+	}
+
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
 	if dstSpace != node.SpaceID {
 		if !capab.CanDelete {
 			return permissions.ErrForbidden
 		}
-		tx, err := h.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
 		var subtreeBytes int64
 		_ = tx.QueryRow(ctx, `
 			WITH RECURSIVE sub AS (SELECT id FROM nodes WHERE id = $1 UNION ALL SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id)
@@ -1276,18 +1295,75 @@ func (h *Handler) batchMoveOne(ctx context.Context, userID, nodeID uuid.UUID, ta
 		`, node.ID, dstSpace); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE nodes SET parent_id = $2, updated_at = NOW() WHERE id = $1`, node.ID, dstParent); err != nil {
-			return err
-		}
 		if subtreeBytes > 0 {
 			_, _ = tx.Exec(ctx, `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`, node.SpaceID, subtreeBytes)
 			_, _ = tx.Exec(ctx, `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2 WHERE id = $1`, dstSpace, subtreeBytes)
 		}
-		return tx.Commit(ctx)
 	}
 
-	_, err = h.Pool.Exec(ctx, `UPDATE nodes SET parent_id = $2, updated_at = NOW() WHERE id = $1`, node.ID, dstParent)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE nodes SET parent_id = $2, updated_at = NOW() WHERE id = $1`, node.ID, dstParent); err != nil {
+		return err
+	}
+	if err := storage.SyncActiveSubtree(ctx, tx, h.Storage, node.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	for _, fk := range oldFolderKeys {
+		_ = h.Storage.RemoveEmptyDir(fk)
+	}
+	return nil
+}
+
+func (h *Handler) trashNodeInternal(ctx context.Context, actorID uuid.UUID, node permissions.NodeRecord) error {
+	origPath := buildNodePathString(ctx, h.Pool, node.ID)
+	now := time.Now().UTC()
+
+	var oldFolderKeys []string
+	if node.IsFolder {
+		oldFolderKeys, _ = storage.CollectActiveFolderKeys(ctx, h.Pool, node.ID)
+	}
+
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `
+		WITH RECURSIVE sub AS (
+			SELECT id FROM nodes WHERE id = $1
+			UNION ALL
+			SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
+		)
+		UPDATE nodes
+		SET trashed_at = $2, trashed_by = $3, updated_at = $2
+		WHERE id IN (SELECT id FROM sub)
+	`, node.ID, now, actorID); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE nodes SET original_parent_id = $2, original_path = $3 WHERE id = $1
+	`, node.ID, node.ParentID, origPath); err != nil {
+		return err
+	}
+
+	if err := storage.MoveSubtreeToTrash(ctx, tx, h.Storage, node.ID); err != nil {
+		return err
+	}
+
+	h.logActivity(ctx, tx, &node.SpaceID, &node.ID, &actorID, "node.trashed", map[string]any{"name": node.Name})
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	for _, fk := range oldFolderKeys {
+		_ = h.Storage.RemoveEmptyDir(fk)
+	}
+	h.publishNodeEvent(ctx, "node.updated", node.SpaceID, node.ID, node.ParentID, &node.IsFolder, node.Name, &now)
+	return nil
 }
 
 func (h *Handler) batchCopyOne(ctx context.Context, userID, nodeID uuid.UUID, targetSpace *uuid.UUID, targetParent models.Optional[uuid.UUID]) error {
@@ -1406,13 +1482,26 @@ func (h *Handler) copySubtreeInternal(ctx context.Context, userID uuid.UUID, src
 	if err != nil {
 		return err
 	}
+	dstSpaceRoot, err := storage.ResolveSpaceRoot(ctx, tx, dstSpaceID)
+	if err != nil {
+		return err
+	}
+	dstParentSegs, err := storage.ResolveParentSegments(ctx, tx, dstParentID)
+	if err != nil {
+		return err
+	}
 
 	idMap := make(map[uuid.UUID]uuid.UUID, len(srcItems))
+	segMap := make(map[uuid.UUID][]string, len(srcItems))
 	var copiedKeys []string
+	var createdFolderKeys []string
 	var thumbJobs []struct{ nodeID, versionID uuid.UUID }
 	cleanup := func() {
 		for _, k := range copiedKeys {
 			_ = h.Storage.DeleteBlob(k)
+		}
+		for i := len(createdFolderKeys) - 1; i >= 0; i-- {
+			_ = h.Storage.RemoveEmptyDir(createdFolderKeys[i])
 		}
 	}
 
@@ -1420,25 +1509,45 @@ func (h *Handler) copySubtreeInternal(ctx context.Context, userID uuid.UUID, src
 		newID := uuid.New()
 		idMap[it.ID] = newID
 		var newParent *uuid.UUID
+		var segs []string
 		nodeName := it.Name
 		if idx == 0 {
 			newParent = dstParentID
 			nodeName = rootName
+			segs = append(append([]string(nil), dstParentSegs...), nodeName)
 		} else if it.ParentID != nil {
 			if m, ok := idMap[*it.ParentID]; ok {
 				newParent = &m
 			}
+			segs = append(append([]string(nil), segMap[*it.ParentID]...), nodeName)
+		} else {
+			segs = []string{nodeName}
 		}
+		segMap[it.ID] = segs
+
+		itemKey, kErr := storage.ActiveNodeStorageKey(dstSpaceRoot, segs)
+		if kErr != nil {
+			cleanup()
+			return kErr
+		}
+		if it.IsFolder {
+			if mkErr := h.Storage.EnsureDir(itemKey); mkErr != nil {
+				cleanup()
+				return mkErr
+			}
+			createdFolderKeys = append(createdFolderKeys, itemKey)
+		}
+
 		thumbStatus := "none"
 		var newVerID *uuid.UUID
 		if !it.IsFolder && it.StorageKey != nil {
 			vid := uuid.New()
 			newVerID = &vid
-			if err := h.Storage.CopyBlob(*it.StorageKey, dstSpaceID, newID, vid); err != nil {
+			if err := h.Storage.CopyBlobToKey(*it.StorageKey, itemKey); err != nil {
 				cleanup()
 				return err
 			}
-			copiedKeys = append(copiedKeys, storage.BlobStorageKey(dstSpaceID, newID, vid))
+			copiedKeys = append(copiedKeys, itemKey)
 			if jobs.IsPreviewableMime(it.MimeType) {
 				thumbStatus = "pending"
 				thumbJobs = append(thumbJobs, struct{ nodeID, versionID uuid.UUID }{newID, vid})
@@ -1456,11 +1565,10 @@ func (h *Handler) copySubtreeInternal(ctx context.Context, userID uuid.UUID, src
 			if it.Sha256 != nil {
 				shaVal = *it.Sha256
 			}
-			key := storage.BlobStorageKey(dstSpaceID, newID, *newVerID)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
 				VALUES ($1, $2, 1, $3, $4, $5, $6)
-			`, *newVerID, newID, it.SizeBytes, shaVal, key, userID); err != nil {
+			`, *newVerID, newID, it.SizeBytes, shaVal, itemKey, userID); err != nil {
 				cleanup()
 				return err
 			}
@@ -1562,6 +1670,10 @@ func (h *Handler) restoreNodeInternal(ctx context.Context, userID, nodeID uuid.U
 		&restored.CreatedAt, &restored.UpdatedAt,
 	)
 	if err != nil {
+		return models.Node{}, err
+	}
+
+	if err := storage.SyncActiveSubtree(ctx, tx, h.Storage, restored.ID); err != nil {
 		return models.Node{}, err
 	}
 
@@ -1730,6 +1842,8 @@ func (h *Handler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) purgeSubtree(ctx context.Context, spaceID, rootID uuid.UUID, actorID *uuid.UUID) error {
+	oldFolderKeys, _ := storage.CollectActiveFolderKeys(ctx, h.Pool, rootID)
+
 	tx, err := h.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1823,6 +1937,9 @@ func (h *Handler) purgeSubtree(ctx context.Context, spaceID, rootID uuid.UUID, a
 		_ = h.Storage.DeleteBlob(b.storageKey)
 		_ = h.Storage.DeleteThumbnail(b.nodeID, b.versionID)
 	}
+	for _, fk := range oldFolderKeys {
+		_ = h.Storage.RemoveEmptyDir(fk)
+	}
 	for _, ev := range eventsList {
 		h.publishNodeEvent(ctx, "node.deleted", spaceID, ev.id, ev.parentID, nil, "", nil)
 	}
@@ -1909,16 +2026,8 @@ func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newVerID := uuid.New()
-	if err := h.Storage.CopyBlob(srcKey, node.SpaceID, node.ID, newVerID); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to duplicate version blob")
-		return
-	}
-	newKey := storage.BlobStorageKey(node.SpaceID, node.ID, newVerID)
-
 	tx, err := h.Pool.Begin(r.Context())
 	if err != nil {
-		_ = h.Storage.DeleteBlob(newKey)
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
 		return
 	}
@@ -1927,23 +2036,60 @@ func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
 	var uQ, sQ *int64
 	var uU, sU int64
 	if err := tx.QueryRow(r.Context(), `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE`, u.ID).Scan(&uQ, &uU); err != nil {
-		_ = h.Storage.DeleteBlob(newKey)
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Quota check failed")
 		return
 	}
 	if uQ != nil && *uQ > 0 && uU+srcSize > *uQ {
-		_ = h.Storage.DeleteBlob(newKey)
 		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded")
 		return
 	}
 	if err := tx.QueryRow(ctxOrBg(r), `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, node.SpaceID).Scan(&sQ, &sU); err != nil {
-		_ = h.Storage.DeleteBlob(newKey)
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Space quota check failed")
 		return
 	}
 	if sQ != nil && *sQ > 0 && sU+srcSize > *sQ {
-		_ = h.Storage.DeleteBlob(newKey)
 		models.WriteError(w, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded")
+		return
+	}
+
+	newKey, err := storage.ResolveNodeActiveKey(r.Context(), tx, node.SpaceID, node.ParentID, node.Name)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to resolve active node path")
+		return
+	}
+
+	// Archive current version out of the active path into .versions/ before writing the restored version.
+	var archivedFrom, archivedTo string
+	if node.CurrentVersionID != nil {
+		var curVerNum int
+		var curKey string
+		if cErr := tx.QueryRow(r.Context(), `SELECT version_number, storage_key FROM node_versions WHERE id = $1`, *node.CurrentVersionID).Scan(&curVerNum, &curKey); cErr == nil && curKey != "" {
+			archKey := storage.ArchivedVersionStorageKey(node.SpaceID, node.ID, *node.CurrentVersionID, curVerNum, node.Name)
+			if mvErr := h.Storage.MoveBlob(curKey, archKey); mvErr == nil {
+				archivedFrom = curKey
+				archivedTo = archKey
+				if _, uErr := tx.Exec(r.Context(), `UPDATE node_versions SET storage_key = $2 WHERE id = $1`, *node.CurrentVersionID, archKey); uErr != nil {
+					_ = h.Storage.MoveBlob(archKey, curKey)
+					models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to archive current version key")
+					return
+				}
+				if verID == *node.CurrentVersionID {
+					srcKey = archKey
+				}
+			}
+		}
+	}
+
+	revertArchived := func() {
+		if archivedFrom != "" && archivedTo != "" {
+			_ = h.Storage.MoveBlob(archivedTo, archivedFrom)
+		}
+	}
+
+	newVerID := uuid.New()
+	if err := h.Storage.CopyBlobToKey(srcKey, newKey); err != nil {
+		revertArchived()
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to duplicate version blob")
 		return
 	}
 
@@ -1955,6 +2101,7 @@ func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, newVerID, node.ID, maxVer+1, srcSize, srcSha, newKey, u.ID); err != nil {
 		_ = h.Storage.DeleteBlob(newKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create restored version")
 		return
 	}
@@ -1981,6 +2128,7 @@ func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		_ = h.Storage.DeleteBlob(newKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update node version")
 		return
 	}
@@ -1993,6 +2141,7 @@ func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
 
 	if err := tx.Commit(r.Context()); err != nil {
 		_ = h.Storage.DeleteBlob(newKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit version restore")
 		return
 	}

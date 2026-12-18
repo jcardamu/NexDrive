@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -26,7 +27,7 @@ var (
 	ErrNotRegularFile = errors.New("target is not a regular file")
 )
 
-// LocalStorage manages UUID-keyed blobs, temporary upload assemblies, and WebP thumbnails on disk.
+// LocalStorage manages POSIX-organized files, archived versions, trashed blobs, upload assemblies, and thumbnails on disk.
 type LocalStorage struct {
 	storageDir    string
 	thumbnailsDir string
@@ -65,7 +66,7 @@ func (s *LocalStorage) StorageDir() string    { return s.storageDir }
 func (s *LocalStorage) ThumbnailsDir() string { return s.thumbnailsDir }
 func (s *LocalStorage) UploadsDir() string    { return s.uploadsDir }
 
-// EnsureContained verifies target resolves inside root.
+// EnsureContained verifies target resolves strictly inside root.
 func EnsureContained(root, target string) (string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -85,37 +86,242 @@ func EnsureContained(root, target string) (string, error) {
 	return absTarget, nil
 }
 
-// BlobStorageKey returns the canonical UUID-derived storage key "{space_id}/{node_uuid}/{version_uuid}".
+// SanitizeSpaceSegment normalizes a space root directory name (email or slug) safely.
+func SanitizeSpaceSegment(raw string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, r := range trimmed {
+		switch {
+		case r == '/' || r == '\\' || r == '\x00' || unicode.IsControl(r):
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), ". ")
+	if out == "" || out == "." || out == ".." {
+		return "space"
+	}
+	return out
+}
+
+// SanitizeArchiveFilename normalizes a filename suffix used inside .versions/ or .trash/.
+func SanitizeArchiveFilename(name string) string {
+	trimmed := strings.TrimSpace(name)
+	var b strings.Builder
+	for _, r := range trimmed {
+		switch {
+		case r == '/' || r == '\\' || r == '\x00' || unicode.IsControl(r):
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" || out == "." || out == ".." {
+		out = "file"
+	}
+	// Keep plenty of headroom under Linux 255-byte filename limit after v<num>_<uuid>_ prefix.
+	if len(out) > 120 {
+		ext := filepath.Ext(out)
+		if len(ext) > 20 {
+			ext = ""
+		}
+		stem := strings.TrimSuffix(out, ext)
+		maxStem := 120 - len(ext)
+		if maxStem < 1 {
+			maxStem = 120
+			ext = ""
+		}
+		// Truncate safely on rune boundary.
+		runes := []rune(stem)
+		for len(string(runes)) > maxStem && len(runes) > 1 {
+			runes = runes[:len(runes)-1]
+		}
+		out = string(runes) + ext
+	}
+	return out
+}
+
+// SpaceRootKey returns "users/<safe_email>" for personal spaces or "spaces/<safe_slug>" for shared spaces.
+func SpaceRootKey(spaceType, ownerEmail, spaceSlug string) string {
+	if spaceType == "personal" {
+		return "users/" + SanitizeSpaceSegment(ownerEmail)
+	}
+	return "spaces/" + SanitizeSpaceSegment(spaceSlug)
+}
+
+// ActiveNodeStorageKey builds and validates a human-readable relative key under spaceRoot.
+func ActiveNodeStorageKey(spaceRoot string, pathSegments []string) (string, error) {
+	rootSegs, err := splitValidateKeySegments(spaceRoot)
+	if err != nil || len(rootSegs) != 2 || (rootSegs[0] != "users" && rootSegs[0] != "spaces") {
+		return "", fmt.Errorf("%w: invalid space root %q", ErrInvalidKey, spaceRoot)
+	}
+	if len(pathSegments) == 0 {
+		return "", fmt.Errorf("%w: empty path segments", ErrInvalidKey)
+	}
+	all := make([]string, 0, len(rootSegs)+len(pathSegments))
+	all = append(all, rootSegs...)
+	for _, seg := range pathSegments {
+		if !isSafePathSegment(seg) {
+			return "", fmt.Errorf("%w: unsafe segment %q", ErrInvalidKey, seg)
+		}
+		all = append(all, seg)
+	}
+	return strings.Join(all, "/"), nil
+}
+
+// ArchivedVersionStorageKey returns ".versions/{space_id}/{node_id}/v{num}_{version_id}_{filename}".
+func ArchivedVersionStorageKey(spaceID, nodeID, versionID uuid.UUID, versionNumber int, filename string) string {
+	return fmt.Sprintf(".versions/%s/%s/v%d_%s_%s",
+		spaceID.String(), nodeID.String(), versionNumber, versionID.String(), SanitizeArchiveFilename(filename))
+}
+
+// TrashedBlobStorageKey returns ".trash/{space_id}/{node_id}/{version_id}_{filename}".
+func TrashedBlobStorageKey(spaceID, nodeID, versionID uuid.UUID, filename string) string {
+	return fmt.Sprintf(".trash/%s/%s/%s_%s",
+		spaceID.String(), nodeID.String(), versionID.String(), SanitizeArchiveFilename(filename))
+}
+
+// BlobStorageKey returns the legacy UUID-derived storage key "{space_id}/{node_uuid}/{version_uuid}".
 func BlobStorageKey(spaceID, nodeID, versionID uuid.UUID) string {
 	return fmt.Sprintf("%s/%s/%s", spaceID.String(), nodeID.String(), versionID.String())
 }
 
-// BlobPath returns the safe absolute filesystem path for a version blob.
+// IsLegacyUUIDKey reports whether storageKey has the legacy "{space_uuid}/{node_uuid}/{version_uuid}" format.
+func IsLegacyUUIDKey(storageKey string) bool {
+	parts := strings.Split(strings.TrimSpace(storageKey), "/")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if _, err := uuid.Parse(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// IsManagedInternalKey reports whether storageKey resides in .versions/, .trash/, or legacy UUID trees
+// where empty parent directories should be pruned automatically when blobs are moved/deleted.
+func IsManagedInternalKey(storageKey string) bool {
+	k := strings.TrimSpace(storageKey)
+	return strings.HasPrefix(k, ".versions/") || strings.HasPrefix(k, ".trash/") || IsLegacyUUIDKey(k)
+}
+
+func isSafePathSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	if strings.ContainsAny(seg, "/\\\x00") {
+		return false
+	}
+	for _, r := range seg {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitValidateKeySegments(relKey string) ([]string, error) {
+	trimmed := strings.TrimSpace(relKey)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") {
+		return nil, ErrInvalidKey
+	}
+	if strings.ContainsAny(trimmed, "\\\x00") {
+		return nil, ErrInvalidKey
+	}
+	parts := strings.Split(trimmed, "/")
+	for _, p := range parts {
+		if !isSafePathSegment(p) {
+			return nil, ErrInvalidKey
+		}
+	}
+	return parts, nil
+}
+
+// BlobPath returns the safe absolute filesystem path for a legacy UUID version blob.
 func (s *LocalStorage) BlobPath(spaceID, nodeID, versionID uuid.UUID) (string, error) {
-	// Parse/reformat via uuid.UUID guarantees only hex + hyphens.
 	p := filepath.Join(s.storageDir, spaceID.String(), nodeID.String(), versionID.String())
 	return EnsureContained(s.storageDir, p)
 }
 
-// ResolveStorageKey validates a stored key and resolves its safe disk path.
+// ResolveStorageKey validates a stored key (POSIX active path, .versions, .trash, or legacy UUID)
+// and resolves its safe absolute disk path inside storageDir.
 func (s *LocalStorage) ResolveStorageKey(storageKey string) (string, error) {
-	parts := strings.Split(strings.TrimSpace(storageKey), "/")
-	if len(parts) != 3 {
+	parts, err := splitValidateKeySegments(storageKey)
+	if err != nil || len(parts) < 3 {
 		return "", ErrInvalidKey
 	}
-	spaceID, err := uuid.Parse(parts[0])
+
+	switch parts[0] {
+	case "users", "spaces", ".versions", ".trash":
+		// Valid managed root namespace.
+	default:
+		if !IsLegacyUUIDKey(storageKey) {
+			return "", ErrInvalidKey
+		}
+	}
+
+	fullParts := append([]string{s.storageDir}, parts...)
+	p := filepath.Join(fullParts...)
+	return EnsureContained(s.storageDir, p)
+}
+
+// ResolveDirKey validates a directory key (e.g. "users/<email>" or "users/<email>/Folder") inside storageDir.
+func (s *LocalStorage) ResolveDirKey(relKey string) (string, error) {
+	parts, err := splitValidateKeySegments(relKey)
+	if err != nil || len(parts) < 2 {
+		return "", ErrInvalidKey
+	}
+	switch parts[0] {
+	case "users", "spaces", ".versions", ".trash":
+	default:
+		return "", ErrInvalidKey
+	}
+	fullParts := append([]string{s.storageDir}, parts...)
+	p := filepath.Join(fullParts...)
+	return EnsureContained(s.storageDir, p)
+}
+
+// EnsureDir creates a directory on disk corresponding to a relative folder key (e.g. "users/a@b/Docs").
+func (s *LocalStorage) EnsureDir(relKey string) error {
+	p, err := s.ResolveDirKey(relKey)
 	if err != nil {
-		return "", ErrInvalidKey
+		return err
 	}
-	nodeID, err := uuid.Parse(parts[1])
+	return os.MkdirAll(p, 0o755)
+}
+
+// RemoveEmptyDir removes an empty directory at relKey (never removing a top-level space root like "users/<email>").
+func (s *LocalStorage) RemoveEmptyDir(relKey string) error {
+	parts, err := splitValidateKeySegments(relKey)
+	if err != nil || len(parts) < 3 {
+		return nil
+	}
+	p, err := s.ResolveDirKey(relKey)
 	if err != nil {
-		return "", ErrInvalidKey
+		return err
 	}
-	versionID, err := uuid.Parse(parts[2])
-	if err != nil {
-		return "", ErrInvalidKey
+	err = os.Remove(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil // non-empty directories are intentionally left untouched
 	}
-	return s.BlobPath(spaceID, nodeID, versionID)
+	return nil
+}
+
+// DeleteSpaceDir removes empty/owned directories for a deleted shared space or user.
+func (s *LocalStorage) DeleteSpaceDir(spaceRoot string, spaceID uuid.UUID) {
+	if p, err := s.ResolveDirKey(spaceRoot); err == nil {
+		_ = os.RemoveAll(p)
+	}
+	if p, err := s.ResolveDirKey(".versions/" + spaceID.String()); err == nil {
+		_ = os.RemoveAll(p)
+	}
+	if p, err := s.ResolveDirKey(".trash/" + spaceID.String()); err == nil {
+		_ = os.RemoveAll(p)
+	}
 }
 
 // UploadPath returns the safe temporary upload assembly path "{UPLOADS_DIR}/{upload_id}".
@@ -174,13 +380,18 @@ func (s *LocalStorage) WriteChunk(uploadID uuid.UUID, offset int64, r io.Reader,
 	return f.Sync()
 }
 
-// FinalizeUpload verifies total size, computes SHA-256 in O(1) RAM, and moves the file to permanent storage.
+// FinalizeUpload verifies total size, computes SHA-256 in O(1) RAM, and moves the file to legacy UUID storage.
 func (s *LocalStorage) FinalizeUpload(uploadID, spaceID, nodeID, versionID uuid.UUID, expectedTotalSize int64) (string, error) {
+	return s.FinalizeUploadToKey(uploadID, BlobStorageKey(spaceID, nodeID, versionID), expectedTotalSize)
+}
+
+// FinalizeUploadToKey verifies total size, computes SHA-256 in O(1) RAM, and moves the file to dstKey.
+func (s *LocalStorage) FinalizeUploadToKey(uploadID uuid.UUID, dstKey string, expectedTotalSize int64) (string, error) {
 	srcPath, err := s.UploadPath(uploadID)
 	if err != nil {
 		return "", err
 	}
-	dstPath, err := s.BlobPath(spaceID, nodeID, versionID)
+	dstPath, err := s.ResolveStorageKey(dstKey)
 	if err != nil {
 		return "", err
 	}
@@ -224,13 +435,43 @@ func HashFileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// CopyBlob copies an existing version blob to a new destination version blob in O(1) RAM.
-func (s *LocalStorage) CopyBlob(srcKey string, dstSpaceID, dstNodeID, dstVersionID uuid.UUID) error {
+// MoveBlob moves a stored blob from srcKey to dstKey cleanly.
+func (s *LocalStorage) MoveBlob(srcKey, dstKey string) error {
+	if srcKey == dstKey {
+		return nil
+	}
 	srcPath, err := s.ResolveStorageKey(srcKey)
 	if err != nil {
 		return err
 	}
-	dstPath, err := s.BlobPath(dstSpaceID, dstNodeID, dstVersionID)
+	dstPath, err := s.ResolveStorageKey(dstKey)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	if err := moveFile(srcPath, dstPath); err != nil {
+		return err
+	}
+	if IsManagedInternalKey(srcKey) {
+		s.pruneManagedParents(srcPath)
+	}
+	return nil
+}
+
+// CopyBlob copies an existing version blob to a new legacy UUID destination version blob in O(1) RAM.
+func (s *LocalStorage) CopyBlob(srcKey string, dstSpaceID, dstNodeID, dstVersionID uuid.UUID) error {
+	return s.CopyBlobToKey(srcKey, BlobStorageKey(dstSpaceID, dstNodeID, dstVersionID))
+}
+
+// CopyBlobToKey copies an existing version blob at srcKey to dstKey in O(1) RAM.
+func (s *LocalStorage) CopyBlobToKey(srcKey, dstKey string) error {
+	srcPath, err := s.ResolveStorageKey(srcKey)
+	if err != nil {
+		return err
+	}
+	dstPath, err := s.ResolveStorageKey(dstKey)
 	if err != nil {
 		return err
 	}
@@ -240,9 +481,14 @@ func (s *LocalStorage) CopyBlob(srcKey string, dstSpaceID, dstNodeID, dstVersion
 	return copyFileStreaming(srcPath, dstPath)
 }
 
-// SaveStream writes an arbitrary reader directly to a new version blob while computing size and SHA-256.
+// SaveStream writes an arbitrary reader directly to a new legacy UUID version blob while computing size and SHA-256.
 func (s *LocalStorage) SaveStream(spaceID, nodeID, versionID uuid.UUID, r io.Reader) (int64, string, error) {
-	dstPath, err := s.BlobPath(spaceID, nodeID, versionID)
+	return s.SaveStreamToKey(BlobStorageKey(spaceID, nodeID, versionID), r)
+}
+
+// SaveStreamToKey writes an arbitrary reader directly to dstKey while computing size and SHA-256.
+func (s *LocalStorage) SaveStreamToKey(dstKey string, r io.Reader) (int64, string, error) {
+	dstPath, err := s.ResolveStorageKey(dstKey)
 	if err != nil {
 		return 0, "", err
 	}
@@ -270,7 +516,7 @@ func (s *LocalStorage) SaveStream(spaceID, nodeID, versionID uuid.UUID, r io.Rea
 	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// DeleteBlob deletes a blob by storage key (ignoring not-exist errors) and prunes empty parent dirs.
+// DeleteBlob deletes a blob by storage key (ignoring not-exist errors) and prunes empty managed parent dirs.
 func (s *LocalStorage) DeleteBlob(storageKey string) error {
 	p, err := s.ResolveStorageKey(storageKey)
 	if err != nil {
@@ -279,8 +525,24 @@ func (s *LocalStorage) DeleteBlob(storageKey string) error {
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	_ = os.Remove(filepath.Dir(p)) // best-effort remove empty node dir
+	if IsManagedInternalKey(storageKey) {
+		s.pruneManagedParents(p)
+	}
 	return nil
+}
+
+func (s *LocalStorage) pruneManagedParents(filePath string) {
+	dir := filepath.Dir(filePath)
+	// Prune at most 2 levels (.versions/<space>/<node> or .trash/<space>/<node> or legacy <space>/<node>)
+	for i := 0; i < 2; i++ {
+		if dir == s.storageDir || !strings.HasPrefix(dir, s.storageDir+string(filepath.Separator)) {
+			break
+		}
+		if err := os.Remove(dir); err != nil {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // DeleteThumbnail removes a thumbnail WebP file if present.

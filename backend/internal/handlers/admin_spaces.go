@@ -12,6 +12,7 @@ import (
 	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/storage"
 )
 
 var slugRegex = regexp.MustCompile(`^[a-z0-9-]+$`)
@@ -302,7 +303,30 @@ func (h *Handler) DeleteAdminUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Collect physical blobs & thumbnails for all spaces still owned by targetID.
+	// Collect physical blobs, thumbnails, and owned space directories for all spaces still owned by targetID.
+	type spaceDirRef struct {
+		id   uuid.UUID
+		root string
+	}
+	var ownedSpaceDirs []spaceDirRef
+	if sRows, sErr := tx.Query(r.Context(), `
+		SELECT s.id, s.type, s.slug, u.email
+		FROM spaces s JOIN users u ON u.id = s.owner_id
+		WHERE s.owner_id = $1
+	`, targetID); sErr == nil {
+		for sRows.Next() {
+			var sid uuid.UUID
+			var stype, sslug, semail string
+			if err := sRows.Scan(&sid, &stype, &sslug, &semail); err == nil {
+				ownedSpaceDirs = append(ownedSpaceDirs, spaceDirRef{
+					id:   sid,
+					root: storage.SpaceRootKey(stype, semail, sslug),
+				})
+			}
+		}
+		sRows.Close()
+	}
+
 	type blobRef struct {
 		nodeID     uuid.UUID
 		versionID  uuid.UUID
@@ -352,6 +376,9 @@ func (h *Handler) DeleteAdminUser(w http.ResponseWriter, r *http.Request) {
 	for _, br := range blobs {
 		_ = h.Storage.DeleteBlob(br.storageKey)
 		_ = h.Storage.DeleteThumbnail(br.nodeID, br.versionID)
+	}
+	for _, sd := range ownedSpaceDirs {
+		h.Storage.DeleteSpaceDir(sd.root, sd.id)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -661,6 +688,8 @@ func (h *Handler) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
+	spaceRoot, _ := storage.ResolveSpaceRoot(r.Context(), tx, spaceID)
+
 	type blobRef struct {
 		nodeID     uuid.UUID
 		versionID  uuid.UUID
@@ -718,6 +747,9 @@ func (h *Handler) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 	for _, b := range blobs {
 		_ = h.Storage.DeleteBlob(b.storageKey)
 		_ = h.Storage.DeleteThumbnail(b.nodeID, b.versionID)
+	}
+	if spaceRoot != "" {
+		h.Storage.DeleteSpaceDir(spaceRoot, spaceID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -101,12 +101,6 @@ func (d ProcessorDeps) SaveProcessedOutputNode(ctx context.Context, userID, spac
 
 	nodeID := uuid.New()
 	versionID := uuid.New()
-	sizeBytes, shaHex, err := d.Storage.SaveStream(spaceID, nodeID, versionID, content)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("save output stream: %w", err)
-	}
-
-	storageKey := storage.BlobStorageKey(spaceID, nodeID, versionID)
 	mimeType := mime.TypeByExtension(filepath.Ext(filename))
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
@@ -114,10 +108,23 @@ func (d ProcessorDeps) SaveProcessedOutputNode(ctx context.Context, userID, spac
 
 	tx, err := d.Pool.Begin(ctx)
 	if err != nil {
-		_ = d.Storage.DeleteBlob(storageKey)
 		return uuid.Nil, err
 	}
 	defer tx.Rollback(ctx)
+
+	// Ensure unique filename in target folder.
+	finalName, err := ResolveUniqueNameTx(ctx, tx, spaceID, parentID, filename)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	storageKey, err := storage.ResolveNodeActiveKey(ctx, tx, spaceID, parentID, finalName)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	sizeBytes, shaHex, err := d.Storage.SaveStreamToKey(storageKey, content)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("save output stream: %w", err)
+	}
 
 	// Lock user and space rows for quota check.
 	var userQuota *int64
@@ -140,13 +147,6 @@ func (d ProcessorDeps) SaveProcessedOutputNode(ctx context.Context, userID, spac
 	if spaceQuota != nil && *spaceQuota > 0 && spaceUsed+sizeBytes > *spaceQuota {
 		_ = d.Storage.DeleteBlob(storageKey)
 		return uuid.Nil, fmt.Errorf("space storage quota exceeded")
-	}
-
-	// Ensure unique filename in target folder.
-	finalName, err := ResolveUniqueNameTx(ctx, tx, spaceID, parentID, filename)
-	if err != nil {
-		_ = d.Storage.DeleteBlob(storageKey)
-		return uuid.Nil, err
 	}
 
 	if _, err := tx.Exec(ctx, `

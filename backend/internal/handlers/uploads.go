@@ -416,6 +416,9 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 			models.WriteError(w, http.StatusConflict, "NAME_CONFLICT_FILE", fmt.Sprintf("Path segment %q conflicts with an existing file", seg))
 			return
 		}
+		if dirKey, kErr := storage.ResolveNodeActiveKey(r.Context(), tx, sess.SpaceID, targetParentID, seg); kErr == nil {
+			_ = h.Storage.EnsureDir(dirKey)
+		}
 		targetParentID = &resolvedID
 	}
 
@@ -466,13 +469,52 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Finalize physical blob (verifies exact byte size, computes SHA-256, moves atomically).
-	shaHex, err := h.Storage.FinalizeUpload(sess.ID, sess.SpaceID, nodeID, versionID, sess.TotalSize)
+	storageKey, err := storage.ResolveNodeActiveKey(r.Context(), tx, sess.SpaceID, targetParentID, finalName)
 	if err != nil {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Failed to resolve target storage path")
+		return
+	}
+
+	// If replacing an existing file, archive its current version into .versions/ first so active path is clean.
+	var archivedPrevFrom, archivedPrevTo string
+	if replacing {
+		var prevVerID *uuid.UUID
+		var prevVerNum int
+		var prevKey string
+		var existingActualName string
+		err := tx.QueryRow(r.Context(), `
+			SELECT n.name, n.current_version_id, COALESCE(nv.version_number, 0), COALESCE(nv.storage_key, '')
+			FROM nodes n
+			LEFT JOIN node_versions nv ON nv.id = n.current_version_id
+			WHERE n.id = $1
+		`, nodeID).Scan(&existingActualName, &prevVerID, &prevVerNum, &prevKey)
+		if err == nil && prevVerID != nil && prevKey != "" {
+			archKey := storage.ArchivedVersionStorageKey(sess.SpaceID, nodeID, *prevVerID, prevVerNum, existingActualName)
+			if mvErr := h.Storage.MoveBlob(prevKey, archKey); mvErr == nil {
+				archivedPrevFrom = prevKey
+				archivedPrevTo = archKey
+				if _, uErr := tx.Exec(r.Context(), `UPDATE node_versions SET storage_key = $2 WHERE id = $1`, *prevVerID, archKey); uErr != nil {
+					_ = h.Storage.MoveBlob(archKey, prevKey)
+					models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to archive previous version key")
+					return
+				}
+			}
+		}
+	}
+
+	revertArchived := func() {
+		if archivedPrevFrom != "" && archivedPrevTo != "" {
+			_ = h.Storage.MoveBlob(archivedPrevTo, archivedPrevFrom)
+		}
+	}
+
+	// Finalize physical blob (verifies exact byte size, computes SHA-256, moves atomically).
+	shaHex, err := h.Storage.FinalizeUploadToKey(sess.ID, storageKey, sess.TotalSize)
+	if err != nil {
+		revertArchived()
 		models.WriteError(w, http.StatusBadRequest, "FINALIZE_FAILED", err.Error())
 		return
 	}
-	storageKey := storage.BlobStorageKey(sess.SpaceID, nodeID, versionID)
 
 	thumbStatus := "none"
 	if jobs.IsPreviewableMime(sess.MimeType) {
@@ -512,6 +554,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	}
 	if err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save node record")
 		return
 	}
@@ -521,12 +564,14 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, versionID, nodeID, versionNumber, sess.TotalSize, shaHex, storageKey, sess.UserID); err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to insert file version")
 		return
 	}
 
 	if _, err := tx.Exec(r.Context(), `UPDATE nodes SET current_version_id = $2 WHERE id = $1`, nodeID, versionID); err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to link current version")
 		return
 	}
@@ -534,6 +579,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 
 	if _, err := tx.Exec(r.Context(), `UPDATE upload_sessions SET status = 'completed', updated_at = NOW() WHERE id = $1`, sess.ID); err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to mark upload completed")
 		return
 	}
@@ -553,6 +599,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 
 	if err := tx.Commit(r.Context()); err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
+		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit upload")
 		return
 	}
