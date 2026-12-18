@@ -1,8 +1,10 @@
-import { useAuthStore } from '@/stores/authStore';
+import { toast } from 'sonner';
+import { SESSION_EXPIRED_MESSAGE, useAuthStore } from '@/stores/authStore';
 import type {
   AddSpaceMemberRequest,
   AdminCreateUserRequest,
   AdminStats,
+  AdminUnlockRequest,
   AdminUpdateUserRequest,
   ArchiveCompressRequest,
   ArchiveExtractRequest,
@@ -10,23 +12,27 @@ import type {
   BackgroundJob,
   BatchNodesRequest,
   BatchNodesResponse,
+  ChangePasswordRequest,
   ConvertFormatsResponse,
   ConvertRequest,
   ConvertResponse,
   CopyNodeRequest,
   CreateFolderRequest,
   CreateJobRequest,
-  CreatePublicLinkRequest,
   CreateNodeShareRequest,
+  CreatePublicLinkRequest,
   CreatePublicUploadRequest,
   CreateSignatureRequest,
   CreateSpaceRequest,
   CreateUploadRequest,
+  CSRFTokenResponse,
   DriveNode,
   DriveView,
   ErrorEnvelope,
   HealthResponse,
+  LockoutRecord,
   LoginRequest,
+  LoginResult,
   NodeListResponse,
   NodeShare,
   NodeVersion,
@@ -43,15 +49,25 @@ import type {
   PublicLink,
   PublicLinkInfo,
   PublicVerifyResponse,
+  RecoveryCodesRegenerateResponse,
   RegisterRequest,
   SearchFileType,
+  SecurityAuditLog,
+  SecuritySummary,
   SetupRequest,
   SortField,
   SortOrder,
   Space,
   SpaceMember,
+  SudoRequest,
+  SudoResponse,
   SystemSettings,
   SystemStatus,
+  TwoFactorConfirmRequest,
+  TwoFactorConfirmResponse,
+  TwoFactorDisableRequest,
+  TwoFactorSetupResponse,
+  TwoFactorVerifyRequest,
   UpdateMeRequest,
   UpdateNodeRequest,
   UpdateNodeShareRequest,
@@ -61,45 +77,169 @@ import type {
   UpdateSystemSettingsRequest,
   UploadSession,
   User,
+  UserSessionInfo,
   UserSignature,
   UserSummary,
 } from '@/types/api';
 
 export const API_BASE = '/api/v1';
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const SESSION_EXPIRY_CODES = new Set(['TOKEN_REUSE_DETECTED', 'SESSION_EXPIRED']);
+
 export class ApiError extends Error {
   status: number;
   code: string;
   details?: unknown;
+  retryAfterSeconds?: number;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+export function isSudoRequiredError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 403 && err.code === 'SUDO_REQUIRED';
+}
+
+export function getCookie(name: string, cookieStr?: string): string | null {
+  const raw = cookieStr ?? (typeof document !== 'undefined' ? document.cookie : '');
+  if (!raw) return null;
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    if (k === name) {
+      const v = part.slice(eq + 1).trim();
+      try {
+        return decodeURIComponent(v);
+      } catch {
+        return v;
+      }
+    }
+  }
+  return null;
+}
+
+export function getCsrfTokenFromCookie(cookieStr?: string): string | null {
+  return (
+    getCookie('__Host-nexdrive_csrf', cookieStr) ??
+    getCookie('nexdrive_csrf', cookieStr)
+  );
+}
+
+let csrfPromise: Promise<string | null> | null = null;
+
+export async function ensureCsrfToken(): Promise<string | null> {
+  const existing = getCsrfTokenFromCookie();
+  if (existing) return existing;
+
+  if (csrfPromise) return csrfPromise;
+  csrfPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/csrf`, {
+        method: 'GET',
+        credentials: 'include',
+      });
+      const fromCookie = getCsrfTokenFromCookie();
+      if (fromCookie) return fromCookie;
+      if (res.ok) {
+        const data = (await res.json()) as Partial<CSRFTokenResponse>;
+        return data?.csrf_token ?? null;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      csrfPromise = null;
+    }
+  })();
+  return csrfPromise;
+}
+
+type SudoPromptHandler = () => Promise<boolean>;
+let sudoPromptHandler: SudoPromptHandler | null = null;
+let activeSudoPromise: Promise<boolean> | null = null;
+
+export function registerSudoPromptHandler(handler: SudoPromptHandler | null): void {
+  sudoPromptHandler = handler;
+}
+
+async function promptSudoIfRegistered(): Promise<boolean> {
+  if (!sudoPromptHandler) return false;
+  if (!activeSudoPromise) {
+    activeSudoPromise = sudoPromptHandler().finally(() => {
+      activeSudoPromise = null;
+    });
+  }
+  return activeSudoPromise;
+}
+
+let lastSessionExpiredToastAt = 0;
+
+function notifyAndClearSession(forceNotice = true): void {
+  const store = useAuthStore.getState();
+  store.clearAuth(forceNotice ? SESSION_EXPIRED_MESSAGE : undefined);
+  if (forceNotice) {
+    const now = Date.now();
+    if (now - lastSessionExpiredToastAt > 3000) {
+      lastSessionExpiredToastAt = now;
+      toast.error(SESSION_EXPIRED_MESSAGE);
+    }
   }
 }
 
 let refreshPromise: Promise<string | null> | null = null;
 
-export async function refreshAccessToken(): Promise<string | null> {
+export async function refreshAccessToken(opts?: { silentOnNoSession?: boolean }): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
+  const hadUserSession = Boolean(useAuthStore.getState().user);
   refreshPromise = (async () => {
     try {
+      const headers = new Headers();
+      const csrfToken = await ensureCsrfToken();
+      if (csrfToken) {
+        headers.set('X-CSRF-Token', csrfToken);
+      }
+
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
+        headers,
       });
+
       if (!res.ok) {
-        useAuthStore.getState().clearAuth();
+        let code: string | undefined;
+        try {
+          const errData = (await res.clone().json()) as Partial<ErrorEnvelope>;
+          code = errData?.error?.code;
+        } catch {
+          // ignore non-JSON body
+        }
+        const isSecurityNotice =
+          (code && SESSION_EXPIRY_CODES.has(code)) ||
+          (hadUserSession && !opts?.silentOnNoSession);
+        notifyAndClearSession(Boolean(isSecurityNotice));
         return null;
       }
+
       const data = (await res.json()) as AuthResponse;
       useAuthStore.getState().setAuth(data);
       return data.access_token;
     } catch {
-      useAuthStore.getState().clearAuth();
+      notifyAndClearSession(hadUserSession && !opts?.silentOnNoSession);
       return null;
     } finally {
       refreshPromise = null;
@@ -111,8 +251,10 @@ export async function refreshAccessToken(): Promise<string | null> {
 const SKIP_REFRESH_PATHS = [
   '/auth/login',
   '/auth/register',
+  '/auth/2fa/verify',
   '/auth/refresh',
   '/auth/logout',
+  '/auth/csrf',
   '/setup',
   '/system/status',
   '/health',
@@ -124,20 +266,69 @@ function shouldAttemptRefresh(path: string, skipAuthRefresh?: boolean): boolean 
   return !SKIP_REFRESH_PATHS.some((p) => path.startsWith(p));
 }
 
+function parseRetryAfterSeconds(res: Response, body?: unknown): number | undefined {
+  const headerVal = res.headers.get('Retry-After');
+  if (headerVal) {
+    const trimmed = headerVal.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    } else {
+      const targetMs = Date.parse(trimmed);
+      if (!Number.isNaN(targetMs)) {
+        const diff = Math.ceil((targetMs - Date.now()) / 1000);
+        if (diff > 0) return diff;
+      }
+    }
+  }
+  if (body && typeof body === 'object') {
+    const rec = body as Record<string, unknown>;
+    const top = rec.retry_after_seconds;
+    if (typeof top === 'number' && Number.isFinite(top) && top > 0) {
+      return Math.ceil(top);
+    }
+    const errObj = rec.error as Record<string, unknown> | undefined;
+    const details = errObj?.details as Record<string, unknown> | undefined;
+    const nested = details?.retry_after_seconds;
+    if (typeof nested === 'number' && Number.isFinite(nested) && nested > 0) {
+      return Math.ceil(nested);
+    }
+  }
+  return undefined;
+}
+
+async function peekErrorCode(res: Response): Promise<string | undefined> {
+  try {
+    const data = (await res.clone().json()) as Partial<ErrorEnvelope>;
+    return data?.error?.code;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface RequestOptions extends RequestInit {
   skipAuthRefresh?: boolean;
+  skipSudoPrompt?: boolean;
   publicToken?: string;
 }
 
 export async function apiFetchRaw(path: string, options: RequestOptions = {}): Promise<Response> {
-  const { skipAuthRefresh, publicToken, headers: rawHeaders, ...init } = options;
-  const makeHeaders = (bearer?: string | null) => {
+  const { skipAuthRefresh, skipSudoPrompt, publicToken, headers: rawHeaders, ...init } = options;
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isMutation = MUTATING_METHODS.has(method);
+
+  const csrfToken = isMutation ? await ensureCsrfToken() : getCsrfTokenFromCookie();
+
+  const makeHeaders = (bearer?: string | null, csrf?: string | null) => {
     const h = new Headers(rawHeaders);
     if (bearer) {
       h.set('Authorization', `Bearer ${bearer}`);
     }
     if (publicToken) {
       h.set('X-Public-Token', publicToken);
+    }
+    if (isMutation && csrf && !h.has('X-CSRF-Token')) {
+      h.set('X-CSRF-Token', csrf);
     }
     if (init.body && typeof init.body === 'string' && !h.has('Content-Type')) {
       h.set('Content-Type', 'application/json');
@@ -149,17 +340,51 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
   let res = await fetch(`${API_BASE}${path}`, {
     ...init,
     credentials: 'include',
-    headers: makeHeaders(token),
+    headers: makeHeaders(token, csrfToken),
   });
 
-  if (res.status === 401 && shouldAttemptRefresh(path, skipAuthRefresh)) {
-    const newToken = await refreshAccessToken();
-    if (newToken) {
-      res = await fetch(`${API_BASE}${path}`, {
-        ...init,
-        credentials: 'include',
-        headers: makeHeaders(newToken),
-      });
+  if (res.status === 401) {
+    const errCode = await peekErrorCode(res);
+    if (errCode && SESSION_EXPIRY_CODES.has(errCode)) {
+      notifyAndClearSession(true);
+      return res;
+    }
+
+    if (shouldAttemptRefresh(path, skipAuthRefresh)) {
+      const newToken = await refreshAccessToken();
+      if (newToken) {
+        const freshCsrf = isMutation ? await ensureCsrfToken() : csrfToken;
+        res = await fetch(`${API_BASE}${path}`, {
+          ...init,
+          credentials: 'include',
+          headers: makeHeaders(newToken, freshCsrf),
+        });
+        if (res.status === 401) {
+          const retryCode = await peekErrorCode(res);
+          if (retryCode && SESSION_EXPIRY_CODES.has(retryCode)) {
+            notifyAndClearSession(true);
+          }
+        }
+      }
+    }
+  }
+
+  if (res.status === 403 && !skipSudoPrompt) {
+    const errCode = await peekErrorCode(res);
+    if (errCode === 'SUDO_REQUIRED') {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nexdrive:sudo-required', { detail: { path } }));
+      }
+      const verified = await promptSudoIfRegistered();
+      if (verified) {
+        const freshToken = useAuthStore.getState().accessToken;
+        const freshCsrf = isMutation ? await ensureCsrfToken() : csrfToken;
+        res = await fetch(`${API_BASE}${path}`, {
+          ...init,
+          credentials: 'include',
+          headers: makeHeaders(freshToken, freshCsrf),
+        });
+      }
     }
   }
 
@@ -170,8 +395,10 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   let code = `HTTP_${res.status}`;
   let message = res.statusText || 'Error en la solicitud';
   let details: unknown;
+  let parsedBody: unknown;
   try {
-    const data = (await res.json()) as Partial<ErrorEnvelope>;
+    parsedBody = await res.json();
+    const data = parsedBody as Partial<ErrorEnvelope>;
     if (data?.error) {
       code = data.error.code || code;
       message = data.error.message || message;
@@ -180,7 +407,8 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   } catch {
     // Non-JSON error body
   }
-  return new ApiError(res.status, code, message, details);
+  const retryAfterSeconds = parseRetryAfterSeconds(res, parsedBody);
+  return new ApiError(res.status, code, message, details, retryAfterSeconds);
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -216,7 +444,8 @@ export const api = {
       skipAuthRefresh: true,
     }),
 
-  // Auth
+  // Auth & Security
+  getCsrfToken: () => apiRequest<CSRFTokenResponse>('/auth/csrf', { skipAuthRefresh: true }),
   postRegister: (body: RegisterRequest) =>
     apiRequest<AuthResponse>('/auth/register', {
       method: 'POST',
@@ -224,10 +453,54 @@ export const api = {
       skipAuthRefresh: true,
     }),
   postLogin: (body: LoginRequest) =>
-    apiRequest<AuthResponse>('/auth/login', {
+    apiRequest<LoginResult>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
       skipAuthRefresh: true,
+    }),
+  post2FAVerify: (body: TwoFactorVerifyRequest) =>
+    apiRequest<AuthResponse>('/auth/2fa/verify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipAuthRefresh: true,
+    }),
+  post2FASetup: () =>
+    apiRequest<TwoFactorSetupResponse>('/auth/2fa/setup', {
+      method: 'POST',
+    }),
+  post2FAConfirm: (body: TwoFactorConfirmRequest) =>
+    apiRequest<TwoFactorConfirmResponse>('/auth/2fa/confirm', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  post2FADisable: (body?: TwoFactorDisableRequest) =>
+    apiRequest<void>('/auth/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  post2FARecoveryRegenerate: () =>
+    apiRequest<RecoveryCodesRegenerateResponse>('/auth/2fa/recovery-codes/regenerate', {
+      method: 'POST',
+    }),
+  listAuthSessions: () => apiRequest<{ items: UserSessionInfo[] }>('/auth/sessions'),
+  revokeOtherAuthSessions: () =>
+    apiRequest<void>('/auth/sessions', {
+      method: 'DELETE',
+    }),
+  revokeAuthSession: (id: string) =>
+    apiRequest<void>(`/auth/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  postAuthSudo: (body: SudoRequest) =>
+    apiRequest<SudoResponse>('/auth/sudo', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipSudoPrompt: true,
+    }),
+  postAuthPassword: (body: ChangePasswordRequest) =>
+    apiRequest<void>('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   postRefresh: () =>
     apiRequest<AuthResponse>('/auth/refresh', {
@@ -272,6 +545,54 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getAdminStats: () => apiRequest<AdminStats>('/admin/stats'),
+
+  // Admin Security & Audit
+  getAdminSecuritySummary: () =>
+    apiRequest<SecuritySummary>('/admin/security/summary'),
+  listAdminSecurityAuditLogs: (params?: {
+    event_type?: string;
+    severity?: SecurityAuditLog['severity'];
+    actor_user_id?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+    offset?: number;
+  }) =>
+    apiRequest<{ items: SecurityAuditLog[]; pagination: PaginationMeta }>(
+      `/admin/security/audit-logs${buildQuery(params ?? {})}`
+    ),
+  exportAdminSecurityAuditLogs: async (params?: {
+    format?: 'csv' | 'json';
+    event_type?: string;
+    severity?: SecurityAuditLog['severity'];
+    actor_user_id?: string;
+    from?: string;
+    to?: string;
+  }) => {
+    const format = params?.format ?? 'csv';
+    const res = await apiFetchRaw(
+      `/admin/security/audit-logs/export${buildQuery({ ...params, format })}`
+    );
+    if (!res.ok) throw await parseErrorResponse(res);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.download = `nexdrive-audit-logs-${stamp}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
+  listAdminSecurityLockouts: () =>
+    apiRequest<{ items: LockoutRecord[] }>('/admin/security/lockouts'),
+  unlockAdminSecurityLockout: (body: AdminUnlockRequest) =>
+    apiRequest<{ cleared: number }>('/admin/security/unlock', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   // Spaces
   listSpaces: () => apiRequest<{ items: Space[] }>('/spaces'),
@@ -490,6 +811,7 @@ export const api = {
     apiRequest<PublicVerifyResponse>(`/public/${encodeURIComponent(token)}/verify`, {
       method: 'POST',
       body: JSON.stringify({ password }),
+      skipAuthRefresh: true,
     }),
   getPublicDownloadUrl: (token: string, nodeId?: string, inline = false) =>
     `${API_BASE}/public/${encodeURIComponent(token)}/download${buildQuery({

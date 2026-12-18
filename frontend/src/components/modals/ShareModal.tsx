@@ -54,7 +54,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
   const usersQuery = useQuery({
     queryKey: ['users-search', userSearch],
     queryFn: () => api.searchUsers(userSearch.trim(), 8),
-    enabled: open && userSearch.trim().length >= 1,
+    enabled: open && userSearch.trim().length >= 2,
   });
 
   const buildShareUrl = (link: PublicLink) => {

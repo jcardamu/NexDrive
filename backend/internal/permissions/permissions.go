@@ -43,6 +43,8 @@ type NodeRecord struct {
 	Sha256           *string
 	CurrentVersionID *uuid.UUID
 	ThumbnailStatus  string
+	ScanStatus       string
+	QuarantinedAt    *time.Time
 	CreatedBy        *uuid.UUID
 	TrashedAt        *time.Time
 	TrashedBy        *uuid.UUID
@@ -204,7 +206,7 @@ func (e *Evaluator) CheckNode(ctx context.Context, userID, nodeID uuid.UUID) (Ca
 
 	err := e.pool.QueryRow(ctx, `
 		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-		       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
 		       n.created_at, n.updated_at,
 		       s.type, s.owner_id, sm.role
@@ -214,7 +216,7 @@ func (e *Evaluator) CheckNode(ctx context.Context, userID, nodeID uuid.UUID) (Ca
 		WHERE n.id = $1
 	`, nodeID, userID).Scan(
 		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
-		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,
 		&spaceType, &spaceOwnerID, &memberRole,
@@ -303,7 +305,7 @@ func (e *Evaluator) CheckPublicLink(ctx context.Context, token string, jwtMgr *a
 	err := e.pool.QueryRow(ctx, `
 		SELECT l.id, l.node_id, l.token, l.created_by, l.permission, l.password_hash, l.expires_at, l.download_count, l.created_at,
 		       n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-		       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
 		       n.created_at, n.updated_at
 		FROM public_links l
@@ -312,7 +314,7 @@ func (e *Evaluator) CheckPublicLink(ctx context.Context, token string, jwtMgr *a
 	`, token).Scan(
 		&link.ID, &link.NodeID, &link.Token, &link.CreatedBy, &link.Permission, &link.PasswordHash, &link.ExpiresAt, &link.DownloadCount, &link.CreatedAt,
 		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
-		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,
 	)

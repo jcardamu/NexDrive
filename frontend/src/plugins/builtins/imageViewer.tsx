@@ -8,6 +8,7 @@ import {
   ZoomOut,
   Maximize2,
 } from 'lucide-react';
+import { getFileExtension } from '@/lib/format';
 import type { FilePlugin, PluginViewerProps } from '../types';
 
 const ImageViewerComponent: React.FC<PluginViewerProps> = ({
@@ -20,6 +21,10 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [error, setError] = useState(false);
+
+  const ext = getFileExtension(node.name);
+  const isSvg =
+    ext === '.svg' || node.mime_type.toLowerCase().includes('svg');
 
   useEffect(() => {
     setError(false);
@@ -101,7 +106,20 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
       </div>
 
       <div className="flex-1 overflow-auto flex items-center justify-center p-6 bg-black/5 dark:bg-black/30">
-        {error ? (
+        {isSvg ? (
+          <div className="text-center space-y-3 max-w-sm">
+            <p className="text-sm text-muted-foreground">
+              Por seguridad, los archivos SVG deben abrirse en el visor aislado (Sandbox) o descargarse.
+            </p>
+            <button
+              type="button"
+              onClick={() => ctx.downloadFile(node)}
+              className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium"
+            >
+              Descargar archivo
+            </button>
+          </div>
+        ) : error ? (
           <div className="text-center space-y-3">
             <p className="text-sm text-muted-foreground">
               No se pudo cargar la vista previa de esta imagen.
@@ -141,7 +159,7 @@ export const imageViewerPlugin: FilePlugin = {
   kind: 'viewer',
   mimeTypes: ['image/*'],
   mimePatterns: ['image/*'],
-  extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.avif'],
+  extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif'],
   priority: 80,
   Viewer: ImageViewerComponent,
   component: ImageViewerComponent,

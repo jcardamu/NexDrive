@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, User as UserIcon } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Loader2, Lock, ShieldCheck, User as UserIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/stores/authStore';
 import { Dialog } from '@/components/ui/Dialog';
+import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 
 interface ProfileModalProps {
   open: boolean;
@@ -11,6 +14,7 @@ interface ProfileModalProps {
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({ open, onOpenChange }) => {
+  const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const setUser = useAuthStore((s) => s.setUser);
 
@@ -27,9 +31,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ open, onOpenChange }
     }
   }, [open, user]);
 
+  const pwStrength = evaluatePasswordStrength(newPassword, {
+    email: user?.email,
+    name: name.trim() || user?.name,
+    minLength: 12,
+  });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (newPassword && !pwStrength.checks.isValid) {
+      toast.error(
+        'La nueva contraseña debe tener al menos 12 caracteres, 3 tipos de caracteres y no coincidir con tu correo o nombre.'
+      );
+      return;
+    }
     setSaving(true);
     try {
       const payload: {
@@ -62,14 +78,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ open, onOpenChange }
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="Mi perfil" maxWidthClass="max-w-md">
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border">
-          <div className="w-10 h-10 rounded-full bg-primary/15 text-primary flex items-center justify-center shrink-0">
-            <UserIcon className="w-5 h-5" />
+        <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-muted/50 border">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-full bg-primary/15 text-primary flex items-center justify-center shrink-0">
+              <UserIcon className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold truncate">{user?.email}</p>
+              <p className="text-xs text-muted-foreground capitalize">Rol: {user?.role}</p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold truncate">{user?.email}</p>
-            <p className="text-xs text-muted-foreground capitalize">Rol: {user?.role}</p>
-          </div>
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
+              user?.totp_enabled
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                : 'bg-muted text-muted-foreground'
+            }`}
+          >
+            <ShieldCheck className="w-3 h-3" />
+            {user?.totp_enabled ? '2FA activo' : '2FA inactivo'}
+          </span>
         </div>
 
         <div>
@@ -101,13 +129,35 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ open, onOpenChange }
             type="password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="Nueva contraseña (mínimo 8 caracteres)"
-            minLength={8}
+            placeholder="Nueva contraseña (mínimo 12 caracteres)"
+            minLength={12}
             className="w-full rounded-xl border bg-background px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
           />
+          {newPassword.length > 0 && (
+            <PasswordStrengthMeter
+              password={newPassword}
+              email={user?.email}
+              name={name.trim() || user?.name}
+              minLength={12}
+            />
+          )}
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="border-t pt-3 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenChange(false);
+              navigate('/settings/security');
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Gestionar 2FA y sesiones activas
+          </button>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={() => onOpenChange(false)}

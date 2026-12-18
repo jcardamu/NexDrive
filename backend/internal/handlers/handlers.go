@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,21 +26,28 @@ import (
 	"github.com/nexdrive/backend/internal/jobs"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
 )
 
 // Handler wires all HTTP API endpoints under /api/v1.
 type Handler struct {
-	Cfg      *config.Config
-	Pool     *pgxpool.Pool
-	RDB      *redis.Client
-	JWT      *auth.JWTManager
-	Storage  *storage.LocalStorage
-	Perm     *permissions.Evaluator
-	Events   *events.Publisher
-	Hub      *events.Hub
-	Jobs     *jobs.Client
-	Registry *jobs.ProcessorRegistry
+	Cfg         *config.Config
+	Pool        *pgxpool.Pool
+	RDB         *redis.Client
+	JWT         *auth.JWTManager
+	Storage     *storage.LocalStorage
+	Perm        *permissions.Evaluator
+	Events      *events.Publisher
+	Hub         *events.Hub
+	Jobs        *jobs.Client
+	Registry    *jobs.ProcessorRegistry
+	Crypto      *security.Crypto
+	Lockout     *security.LockoutService
+	RateLimiter *security.RateLimiter
+	Audit       *security.AuditLogger
+	TOTP        *security.TOTPService
+	Passwords   *security.PasswordPolicy
 }
 
 // Router builds the Chi v5 HTTP router implementing docs/openapi.yaml.
@@ -49,21 +58,40 @@ func (h *Handler) Router() http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Logger)
 
+	var publicURL string
+	var cookieSecure bool
+	var idleTimeout time.Duration = 6 * time.Hour
+	if h.Cfg != nil {
+		publicURL = h.Cfg.PublicURL
+		cookieSecure = h.Cfg.CookieSecure
+		if h.Cfg.SessionIdleTimeoutHours > 0 {
+			idleTimeout = time.Duration(h.Cfg.SessionIdleTimeoutHours) * time.Hour
+		}
+	}
+
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(security.SecurityHeadersMiddleware)
+		r.Use(security.CSRFMiddleware(security.CSRFConfig{
+			PublicURL:    publicURL,
+			CookieSecure: cookieSecure,
+		}))
+
 		// Public / bootstrap endpoints
 		r.Get("/health", h.GetHealth)
 		r.Get("/system/status", h.GetSystemStatus)
-		r.Post("/setup", h.PostSetup)
+		r.With(h.rateLimit("system_setup", 10, 15*time.Minute, ipRateLimitKey)).Post("/setup", h.PostSetup)
 
 		// Auth endpoints
-		r.Post("/auth/register", h.PostAuthRegister)
-		r.Post("/auth/login", h.PostAuthLogin)
-		r.Post("/auth/refresh", h.PostAuthRefresh)
+		r.With(h.rateLimit("auth_register", 10, 15*time.Minute, ipRateLimitKey)).Post("/auth/register", h.PostAuthRegister)
+		r.With(h.rateLimit("auth_login", 15, 1*time.Minute, ipRateLimitKey)).Post("/auth/login", h.PostAuthLogin)
+		r.With(h.rateLimit("auth_2fa", 10, 1*time.Minute, ipRateLimitKey)).Post("/auth/2fa/verify", h.PostAuth2FAVerify)
+		r.With(h.rateLimit("auth_refresh", 30, 1*time.Minute, ipRateLimitKey)).Post("/auth/refresh", h.PostAuthRefresh)
+		r.Get("/auth/csrf", h.GetAuthCSRF)
 		r.Post("/auth/logout", h.PostAuthLogout)
 
 		// Public share endpoints
 		r.Get("/public/{token}", h.GetPublicLinkInfo)
-		r.Post("/public/{token}/verify", h.VerifyPublicLinkPassword)
+		r.With(h.rateLimit("public_verify", 10, 1*time.Minute, publicVerifyRateLimitKey)).Post("/public/{token}/verify", h.VerifyPublicLinkPassword)
 		r.Get("/public/{token}/download", h.DownloadPublicLink)
 		r.Get("/public/{token}/thumbnail", h.GetPublicLinkThumbnail)
 		r.Post("/public/{token}/uploads", h.CreatePublicUploadSession)
@@ -76,10 +104,19 @@ func (h *Handler) Router() http.Handler {
 
 		// Authenticated endpoints
 		r.Group(func(r chi.Router) {
-			r.Use(auth.Authenticate(h.JWT, h.Pool))
+			r.Use(auth.Authenticate(h.JWT, h.Pool, idleTimeout))
 
 			r.Get("/auth/me", h.GetAuthMe)
 			r.Patch("/auth/me", h.PatchAuthMe)
+			r.Post("/auth/2fa/setup", h.PostAuth2FASetup)
+			r.Post("/auth/2fa/confirm", h.PostAuth2FAConfirm)
+			r.Post("/auth/2fa/disable", h.PostAuth2FADisable)
+			r.Post("/auth/2fa/recovery-codes/regenerate", h.PostAuth2FARecoveryRegenerate)
+			r.Get("/auth/sessions", h.ListAuthSessions)
+			r.Delete("/auth/sessions", h.RevokeOtherAuthSessions)
+			r.Delete("/auth/sessions/{id}", h.RevokeAuthSession)
+			r.Post("/auth/sudo", h.PostAuthSudo)
+			r.Post("/auth/password", h.PostAuthPassword)
 
 			// Admin
 			r.Route("/admin", func(r chi.Router) {
@@ -91,6 +128,12 @@ func (h *Handler) Router() http.Handler {
 				r.Get("/settings", h.GetAdminSettings)
 				r.Patch("/settings", h.UpdateAdminSettings)
 				r.Get("/stats", h.GetAdminStats)
+
+				r.Get("/security/summary", h.GetAdminSecuritySummary)
+				r.Get("/security/audit-logs", h.ListAdminAuditLogs)
+				r.Get("/security/audit-logs/export", h.ExportAdminAuditLogs)
+				r.Get("/security/lockouts", h.ListAdminLockouts)
+				r.Post("/security/unlock", h.PostAdminUnlock)
 			})
 
 			// Spaces
@@ -130,7 +173,7 @@ func (h *Handler) Router() http.Handler {
 			r.Post("/uploads", h.CreateUploadSession)
 
 			// Sharing
-			r.Get("/users/search", h.SearchUsers)
+			r.With(h.rateLimit("users_search", 30, 1*time.Minute, userRateLimitKey)).Get("/users/search", h.SearchUsers)
 			r.Get("/nodes/{id}/shares", h.ListNodeShares)
 			r.Post("/nodes/{id}/shares", h.CreateNodeShare)
 			r.Patch("/shares/{share_id}", h.UpdateNodeShare)
@@ -154,21 +197,27 @@ func (h *Handler) Router() http.Handler {
 
 			// Phase 2: Universal Converter
 			r.Get("/convert/formats", h.GetConvertFormats)
-			r.Post("/convert", h.ConvertFiles)
+			r.With(h.rateLimit("heavy_convert", 20, 1*time.Minute, userRateLimitKey)).Post("/convert", h.ConvertFiles)
 
 			// Phase 2: PDF Tools
-			r.Post("/pdf/compress", h.PdfCompress)
-			r.Post("/pdf/protect", h.PdfProtect)
-			r.Post("/pdf/unlock", h.PdfUnlock)
-			r.Post("/pdf/watermark", h.PdfWatermark)
-			r.Post("/pdf/page-numbers", h.PdfPageNumbers)
-			r.Post("/pdf/extract", h.PdfExtract)
-			r.Post("/pdf/merge", h.PdfMerge)
-			r.Post("/pdf/ocr", h.PdfOcr)
+			r.Route("/pdf", func(r chi.Router) {
+				r.Use(h.rateLimit("heavy_pdf", 20, 1*time.Minute, userRateLimitKey))
+				r.Post("/compress", h.PdfCompress)
+				r.Post("/protect", h.PdfProtect)
+				r.Post("/unlock", h.PdfUnlock)
+				r.Post("/watermark", h.PdfWatermark)
+				r.Post("/page-numbers", h.PdfPageNumbers)
+				r.Post("/extract", h.PdfExtract)
+				r.Post("/merge", h.PdfMerge)
+				r.Post("/ocr", h.PdfOcr)
+			})
 
 			// Phase 2: Archives
-			r.Post("/archives/compress", h.ArchiveCompress)
-			r.Post("/archives/extract", h.ArchiveExtract)
+			r.Route("/archives", func(r chi.Router) {
+				r.Use(h.rateLimit("heavy_archives", 15, 1*time.Minute, userRateLimitKey))
+				r.Post("/compress", h.ArchiveCompress)
+				r.Post("/extract", h.ArchiveExtract)
+			})
 
 			// SSE stream
 			r.Get("/events", h.Hub.ServeSSE)
@@ -187,9 +236,86 @@ func (h *Handler) Router() http.Handler {
 
 func (h *Handler) realIPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.RemoteAddr = auth.ClientIP(r, h.Cfg.TrustedProxies)
+		var trusted []*net.IPNet
+		if h.Cfg != nil {
+			trusted = h.Cfg.TrustedProxies
+		}
+		r.RemoteAddr = auth.ClientIP(r, trusted)
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (h *Handler) rateLimit(bucket string, limit int, window time.Duration, keyFn func(*http.Request) string) func(http.Handler) http.Handler {
+	if h.RateLimiter == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return h.RateLimiter.Middleware(bucket, limit, window, keyFn)
+}
+
+func ipRateLimitKey(r *http.Request) string {
+	return requestIP(r)
+}
+
+func publicVerifyRateLimitKey(r *http.Request) string {
+	return requestIP(r) + ":" + chi.URLParam(r, "token")
+}
+
+func userRateLimitKey(r *http.Request) string {
+	if u, ok := auth.UserFromContext(r.Context()); ok {
+		return u.ID.String()
+	}
+	return requestIP(r)
+}
+
+func requestIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (h *Handler) emitAudit(ctx context.Context, r *http.Request, severity security.Severity, eventType string, actorID *uuid.UUID, targetResource string, metadata map[string]any) {
+	if h.Audit == nil {
+		return
+	}
+	var ip, ua string
+	if r != nil {
+		ip = requestIP(r)
+		ua = r.UserAgent()
+	}
+	_ = h.Audit.Log(ctx, security.AuditEvent{
+		Severity:       severity,
+		EventType:      eventType,
+		ActorUserID:    actorID,
+		TargetResource: targetResource,
+		IPAddress:      ip,
+		UserAgent:      ua,
+		Metadata:       metadata,
+	})
+}
+
+func (h *Handler) requireSudo(ctx context.Context, sessionID uuid.UUID) bool {
+	if sessionID == uuid.Nil {
+		return false
+	}
+	var ok bool
+	err := h.Pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM user_sessions
+			WHERE id = $1
+			  AND revoked_at IS NULL
+			  AND sudo_verified_at IS NOT NULL
+			  AND sudo_verified_at >= NOW() - INTERVAL '10 minutes'
+		)
+	`, sessionID).Scan(&ok)
+	return err == nil && ok
+}
+
+func escapeLikePattern(q string) string {
+	q = strings.ReplaceAll(q, `\`, `\\`)
+	q = strings.ReplaceAll(q, `%`, `\%`)
+	q = strings.ReplaceAll(q, `_`, `\_`)
+	return q
 }
 
 func parseUUIDParam(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
@@ -250,6 +376,11 @@ func validateNodeName(name string) (string, error) {
 	if strings.ContainsAny(trimmed, "/\\\x00") {
 		return "", errors.New("name cannot contain '/', '\\', or NUL bytes")
 	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", errors.New("name cannot contain control characters")
+		}
+	}
 	return trimmed, nil
 }
 
@@ -259,6 +390,11 @@ func sanitizeRelativePath(raw string) ([]string, error) {
 	}
 	if strings.ContainsRune(raw, '\x00') {
 		return nil, errors.New("relative_path cannot contain NUL bytes")
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return nil, errors.New("relative_path cannot contain control characters")
+		}
 	}
 	norm := strings.ReplaceAll(raw, "\\", "/")
 	if strings.HasPrefix(norm, "/") || strings.HasSuffix(norm, "/") {
@@ -281,10 +417,16 @@ func sanitizeRelativePath(raw string) ([]string, error) {
 func (h *Handler) getSystemSettings(ctx context.Context) (models.SystemSettings, error) {
 	var s models.SystemSettings
 	err := h.Pool.QueryRow(ctx, `
-		SELECT registration_open, default_quota_bytes, max_upload_chunk_mb, trash_retention_days, updated_at
+		SELECT registration_open, default_quota_bytes, max_upload_chunk_mb, trash_retention_days,
+		       require_2fa_for_admins, require_2fa_for_all, public_link_max_ttl_days, public_link_require_password,
+		       updated_at
 		FROM system_settings
 		WHERE id = 1
-	`).Scan(&s.RegistrationOpen, &s.DefaultQuotaBytes, &s.MaxUploadChunkMB, &s.TrashRetentionDays, &s.UpdatedAt)
+	`).Scan(
+		&s.RegistrationOpen, &s.DefaultQuotaBytes, &s.MaxUploadChunkMB, &s.TrashRetentionDays,
+		&s.Require2FAForAdmins, &s.Require2FAForAll, &s.PublicLinkMaxTTLDays, &s.PublicLinkRequirePassword,
+		&s.UpdatedAt,
+	)
 	return s, err
 }
 
@@ -302,6 +444,10 @@ func (h *Handler) logActivity(ctx context.Context, q interface {
 }
 
 func nodeRecordToModel(n permissions.NodeRecord, isStarred bool, effectivePerm string, breadcrumbs []models.BreadcrumbItem) models.Node {
+	scanStatus := n.ScanStatus
+	if scanStatus == "" {
+		scanStatus = "clean"
+	}
 	return models.Node{
 		ID:                  n.ID,
 		SpaceID:             n.SpaceID,
@@ -313,6 +459,8 @@ func nodeRecordToModel(n permissions.NodeRecord, isStarred bool, effectivePerm s
 		Sha256:              n.Sha256,
 		CurrentVersionID:    n.CurrentVersionID,
 		ThumbnailStatus:     n.ThumbnailStatus,
+		ScanStatus:          scanStatus,
+		QuarantinedAt:       n.QuarantinedAt,
 		CreatedBy:           n.CreatedBy,
 		IsStarred:           isStarred,
 		EffectivePermission: effectivePerm,

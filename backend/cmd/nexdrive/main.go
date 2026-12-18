@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +24,7 @@ import (
 	"github.com/nexdrive/backend/internal/handlers"
 	"github.com/nexdrive/backend/internal/jobs"
 	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
 )
 
@@ -27,9 +32,19 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
+	if len(os.Args) > 1 && os.Args[1] == "unlock" {
+		os.Exit(runUnlockCLI(os.Args[2:]))
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("configuration error", "err", err)
+		os.Exit(1)
+	}
+
+	cryptoSvc, err := security.NewCrypto(cfg.AppEncryptionKey)
+	if err != nil {
+		slog.Error("encryption key initialization failed", "err", err)
 		os.Exit(1)
 	}
 
@@ -89,6 +104,23 @@ func main() {
 		slog.Warn("initial redis ping failed (will keep retrying)", "err", err)
 	}
 	pingCancel()
+
+	lockoutSvc := security.NewLockoutService(
+		rdb,
+		time.Duration(cfg.LockoutDurationMinutes)*time.Minute,
+		cfg.LoginMaxAttempts,
+	)
+	rateLimiter := security.NewRateLimiter(rdb)
+	webhookNotifier := security.NewWebhookNotifier(security.WebhookConfig{
+		URL:    cfg.SecurityWebhookURL,
+		Type:   cfg.SecurityWebhookFormat,
+		Token:  cfg.SecurityWebhookToken,
+		ChatID: cfg.SecurityWebhookChatID,
+	})
+	go webhookNotifier.Run(rootCtx)
+	auditLogger := security.NewAuditLogger(pool, webhookNotifier)
+	totpSvc := security.NewTOTPService("NexDrive")
+	passwordPolicy := security.NewPasswordPolicy(cfg.PasswordMinLength)
 
 	permEval := permissions.NewEvaluator(pool)
 	evtPub := events.NewPublisher(rdb)
@@ -154,16 +186,22 @@ func main() {
 
 		jwtMgr := auth.NewJWTManager(cfg.JWTSecret)
 		h := &handlers.Handler{
-			Cfg:      cfg,
-			Pool:     pool,
-			RDB:      rdb,
-			JWT:      jwtMgr,
-			Storage:  store,
-			Perm:     permEval,
-			Events:   evtPub,
-			Hub:      hub,
-			Jobs:     jobClient,
-			Registry: registry,
+			Cfg:         cfg,
+			Pool:        pool,
+			RDB:         rdb,
+			JWT:         jwtMgr,
+			Storage:     store,
+			Perm:        permEval,
+			Events:      evtPub,
+			Hub:         hub,
+			Jobs:        jobClient,
+			Registry:    registry,
+			Crypto:      cryptoSvc,
+			Lockout:     lockoutSvc,
+			RateLimiter: rateLimiter,
+			Audit:       auditLogger,
+			TOTP:        totpSvc,
+			Passwords:   passwordPolicy,
 		}
 
 		httpServer = &http.Server{
@@ -239,6 +277,111 @@ func main() {
 		worker.Shutdown()
 	}
 	slog.Info("nexdrive exited cleanly")
+}
+
+func runUnlockCLI(args []string) int {
+	fs := flag.NewFlagSet("unlock", flag.ContinueOnError)
+	var userFlag string
+	var ipFlag string
+	var allFlag bool
+	fs.StringVar(&userFlag, "user", "", "Unlock account by email address")
+	fs.StringVar(&ipFlag, "ip", "", "Unlock client IP address")
+	fs.BoolVar(&allFlag, "all", false, "Unlock all active lockouts")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	userFlag = strings.TrimSpace(userFlag)
+	ipFlag = strings.TrimSpace(ipFlag)
+
+	countSet := 0
+	if userFlag != "" {
+		countSet++
+	}
+	if ipFlag != "" {
+		countSet++
+	}
+	if allFlag {
+		countSet++
+	}
+	if countSet != 1 {
+		fmt.Fprintln(os.Stderr, "Usage: nexdrive unlock --user <email> | --ip <ip> | --all")
+		return 2
+	}
+	if ipFlag != "" && net.ParseIP(ipFlag) == nil {
+		fmt.Fprintf(os.Stderr, "Invalid IP address: %q\n", ipFlag)
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     cfg.RedisAddr(),
+		Password: cfg.RedisPassword,
+		DB:       cfg.RedisDB,
+	})
+	defer rdb.Close()
+
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		fmt.Fprintf(os.Stderr, "Redis connection failed: %v\n", err)
+		return 1
+	}
+
+	lockoutSvc := security.NewLockoutService(
+		rdb,
+		time.Duration(cfg.LockoutDurationMinutes)*time.Minute,
+		cfg.LoginMaxAttempts,
+	)
+
+	var scope, target string
+	var cleared int64
+	switch {
+	case userFlag != "":
+		scope = "user"
+		target = userFlag
+		cleared, err = lockoutSvc.UnlockUser(ctx, userFlag)
+	case ipFlag != "":
+		scope = "ip"
+		target = ipFlag
+		cleared, err = lockoutSvc.UnlockIP(ctx, ipFlag)
+	case allFlag:
+		scope = "all"
+		target = "*"
+		cleared, err = lockoutSvc.UnlockAll(ctx)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Unlock failed: %v\n", err)
+		return 1
+	}
+
+	if pool, dbErr := database.Connect(ctx, cfg.PostgresDSN()); dbErr == nil {
+		defer pool.Close()
+		audit := security.NewAuditLogger(pool, nil)
+		_ = audit.Log(ctx, security.AuditEvent{
+			Timestamp:      time.Now().UTC(),
+			Severity:       security.SeverityLow,
+			EventType:      security.EventAccountUnlocked,
+			TargetResource: fmt.Sprintf("lockout:%s:%s", scope, target),
+			IPAddress:      "127.0.0.1",
+			UserAgent:      "nexdrive-cli",
+			Metadata: map[string]any{
+				"via":     "cli",
+				"scope":   scope,
+				"target":  target,
+				"cleared": cleared,
+			},
+		})
+	}
+
+	fmt.Printf("Unlocked %d lockout(s) (scope=%s target=%s)\n", cleared, scope, target)
+	return 0
 }
 
 func retryStartup(ctx context.Context, name string, maxAttempts int, delay time.Duration, fn func() error) error {

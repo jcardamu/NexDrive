@@ -21,7 +21,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
     ghostscript \
-    gosu \
     imagemagick \
     libheif-examples \
     libheif1 \
@@ -62,6 +61,8 @@ COPY docker/worker-entrypoint.sh /usr/local/bin/worker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/worker-entrypoint.sh && chmod +x /usr/local/bin/worker-entrypoint.sh
 
 EXPOSE 8081
+
+USER 1000:1000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
   CMD curl -fsS "http://127.0.0.1:${WORKER_HEALTH_PORT:-8081}/healthz" >/dev/null || exit 1

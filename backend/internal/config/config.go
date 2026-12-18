@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net"
@@ -10,44 +12,62 @@ import (
 	"strings"
 )
 
-const devFallbackJWTSecret = "nexdrive-dev-jwt-secret-please-set-in-production-2026"
+const (
+	devFallbackJWTSecret     = "nexdrive-dev-jwt-secret-please-set-in-production-2026"
+	devFallbackEncryptionKey = "nexdrive-dev-encryption-key-please-set-in-production-2026"
+)
 
 // Config holds all runtime configuration parsed from environment variables.
 type Config struct {
-	TZ                    string
-	AppPort               string
-	PublicURL             string
-	TrustedProxiesRaw     string
-	TrustedProxies        []*net.IPNet
-	CookieSecure          bool
-	MaxUploadChunkMB      int
-	JWTSecret             string
-	PostgresHost          string
-	PostgresPort          string
-	PostgresUser          string
-	PostgresPassword      string
-	PostgresDB            string
-	PostgresSSLMode       string
-	RedisHost             string
-	RedisPort             string
-	RedisPassword         string
-	RedisDB               int
-	StorageDir            string
-	ThumbnailsDir         string
-	UploadsDir            string
-	InitialAdminEmail     string
-	InitialAdminPassword  string
-	Mode                  string
-	ConverterSidecarURL   string
-	GotenbergURL          string
-	WorkerConcurrency     int
-	FFmpegThreads         int
-	JobTimeoutSeconds     int
-	TempJobsDir           string
-	EnableOCR             bool
-	WorkerHealthPort      string
-	Version               string
-	IsProduction          bool
+	TZ                      string
+	AppPort                 string
+	PublicURL               string
+	TrustedProxiesRaw       string
+	TrustedProxies          []*net.IPNet
+	CookieSecure            bool
+	MaxUploadChunkMB        int
+	JWTSecret               string
+	AppEncryptionKey        string
+	SessionMaxAgeHours      int
+	SessionForceMidnight    bool
+	SessionIdleTimeoutHours int
+	JWTAccessTTLMinutes     int
+	LoginMaxAttempts        int
+	LockoutDurationMinutes  int
+	PasswordMinLength       int
+	Require2FAForAdmins     bool
+	SecurityWebhookURL      string
+	SecurityWebhookFormat   string
+	SecurityWebhookToken    string
+	SecurityWebhookChatID   string
+	EnableAntivirus         bool
+	ClamAVAddr              string
+	PostgresHost            string
+	PostgresPort            string
+	PostgresUser            string
+	PostgresPassword        string
+	PostgresDB              string
+	PostgresSSLMode         string
+	RedisHost               string
+	RedisPort               string
+	RedisPassword           string
+	RedisDB                 int
+	StorageDir              string
+	ThumbnailsDir           string
+	UploadsDir              string
+	InitialAdminEmail       string
+	InitialAdminPassword    string
+	Mode                    string
+	ConverterSidecarURL     string
+	GotenbergURL            string
+	WorkerConcurrency       int
+	FFmpegThreads           int
+	JobTimeoutSeconds       int
+	TempJobsDir             string
+	EnableOCR               bool
+	WorkerHealthPort        string
+	Version                 string
+	IsProduction            bool
 }
 
 // Load parses environment variables and validates derived settings.
@@ -70,7 +90,7 @@ func Load() (*Config, error) {
 		cookieSecure = parsed
 	}
 
-	trustedRaw := getEnv("TRUSTED_PROXIES", "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
+	trustedRaw := getEnv("TRUSTED_PROXIES", "127.0.0.1/32,::1/128,172.16.0.0/12")
 	trustedCIDRs, err := parseCIDRs(trustedRaw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
@@ -92,11 +112,77 @@ func Load() (*Config, error) {
 		}
 		slog.Warn("JWT_SECRET is not set; using development fallback secret (do NOT use in production)")
 		jwtSecret = devFallbackJWTSecret
-	} else if len(jwtSecret) < 32 {
-		if isProd {
-			return nil, fmt.Errorf("JWT_SECRET must be at least 32 characters in production")
+	} else {
+		if isProd && isPlaceholderSecret(jwtSecret) {
+			return nil, fmt.Errorf("JWT_SECRET must not use a placeholder or dev secret in production")
 		}
-		slog.Warn("JWT_SECRET is shorter than 32 characters; consider using a stronger secret")
+		if len(jwtSecret) < 32 {
+			if isProd {
+				return nil, fmt.Errorf("JWT_SECRET must be at least 32 characters in production")
+			}
+			slog.Warn("JWT_SECRET is shorter than 32 characters; consider using a stronger secret")
+		}
+	}
+
+	appEncKey := strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY"))
+	if appEncKey == "" {
+		if isProd {
+			return nil, fmt.Errorf("APP_ENCRYPTION_KEY is required in production")
+		}
+		slog.Warn("APP_ENCRYPTION_KEY is not set; using development fallback key (do NOT use in production)")
+		appEncKey = devFallbackEncryptionKey
+	} else {
+		if isProd && isPlaceholderSecret(appEncKey) {
+			return nil, fmt.Errorf("APP_ENCRYPTION_KEY must not use a placeholder or dev secret in production")
+		}
+		if !isValidEncryptionKey(appEncKey) {
+			return nil, fmt.Errorf("APP_ENCRYPTION_KEY must be at least 32 bytes (64 hex chars, base64 >= 32 bytes, or raw >= 32 bytes)")
+		}
+	}
+
+	sessionMaxAgeHours, err := parseIntEnv("SESSION_MAX_AGE_HOURS", 24, 1, 8760)
+	if err != nil {
+		return nil, err
+	}
+	sessionForceMidnight, err := parseBoolEnv("SESSION_FORCE_MIDNIGHT_RESET", false)
+	if err != nil {
+		return nil, err
+	}
+	sessionIdleTimeoutHours, err := parseIntEnv("SESSION_IDLE_TIMEOUT_HOURS", 6, 1, 720)
+	if err != nil {
+		return nil, err
+	}
+	jwtAccessTTLMinutes, err := parseIntEnv("JWT_ACCESS_TTL_MINUTES", 15, 1, 1440)
+	if err != nil {
+		return nil, err
+	}
+	loginMaxAttempts, err := parseIntEnv("LOGIN_MAX_ATTEMPTS", 5, 1, 100)
+	if err != nil {
+		return nil, err
+	}
+	lockoutDurationMinutes, err := parseIntEnv("LOCKOUT_DURATION_MINUTES", 60, 1, 10080)
+	if err != nil {
+		return nil, err
+	}
+	passwordMinLength, err := parseIntEnv("PASSWORD_MIN_LENGTH", 12, 8, 128)
+	if err != nil {
+		return nil, err
+	}
+	require2FAForAdmins, err := parseBoolEnv("REQUIRE_2FA_FOR_ADMINS", false)
+	if err != nil {
+		return nil, err
+	}
+
+	webhookFormat := strings.ToLower(strings.TrimSpace(getEnv("SECURITY_WEBHOOK_FORMAT", "generic")))
+	switch webhookFormat {
+	case "generic", "discord", "ntfy", "telegram":
+	default:
+		return nil, fmt.Errorf("SECURITY_WEBHOOK_FORMAT must be one of generic, discord, ntfy, telegram; got %q", webhookFormat)
+	}
+
+	enableAntivirus, err := parseBoolEnv("ENABLE_ANTIVIRUS", false)
+	if err != nil {
+		return nil, err
 	}
 
 	redisDB := 0
@@ -152,40 +238,55 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		TZ:                   getEnv("TZ", "UTC"),
-		AppPort:              getEnv("APP_PORT", "8080"),
-		PublicURL:            publicURL,
-		TrustedProxiesRaw:    trustedRaw,
-		TrustedProxies:       trustedCIDRs,
-		CookieSecure:         cookieSecure,
-		MaxUploadChunkMB:     maxChunkMB,
-		JWTSecret:            jwtSecret,
-		PostgresHost:         getEnv("POSTGRES_HOST", "postgres"),
-		PostgresPort:         getEnv("POSTGRES_PORT", "5432"),
-		PostgresUser:         getEnv("POSTGRES_USER", "nexdrive"),
-		PostgresPassword:     os.Getenv("POSTGRES_PASSWORD"),
-		PostgresDB:           getEnv("POSTGRES_DB", "nexdrive"),
-		PostgresSSLMode:      getEnv("POSTGRES_SSLMODE", "disable"),
-		RedisHost:            getEnv("REDIS_HOST", "redis"),
-		RedisPort:            getEnv("REDIS_PORT", "6379"),
-		RedisPassword:        os.Getenv("REDIS_PASSWORD"),
-		RedisDB:              redisDB,
-		StorageDir:           getEnv("STORAGE_DIR", "/data/storage"),
-		ThumbnailsDir:        getEnv("THUMBNAILS_DIR", "/data/thumbnails"),
-		UploadsDir:           getEnv("UPLOADS_DIR", "/data/uploads"),
-		InitialAdminEmail:    strings.TrimSpace(os.Getenv("INITIAL_ADMIN_EMAIL")),
-		InitialAdminPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"),
-		Mode:                 mode,
-		ConverterSidecarURL:  strings.TrimSpace(os.Getenv("CONVERTER_SIDECAR_URL")),
-		GotenbergURL:         strings.TrimRight(getEnv("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
-		WorkerConcurrency:    workerConcurrency,
-		FFmpegThreads:        ffmpegThreads,
-		JobTimeoutSeconds:    jobTimeoutSeconds,
-		TempJobsDir:          getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
-		EnableOCR:            enableOCR,
-		WorkerHealthPort:     getEnv("WORKER_HEALTH_PORT", "8081"),
-		Version:              getEnv("NEXDRIVE_VERSION", "1.0.0"),
-		IsProduction:         isProd,
+		TZ:                      getEnv("TZ", "UTC"),
+		AppPort:                 getEnv("APP_PORT", "8080"),
+		PublicURL:               publicURL,
+		TrustedProxiesRaw:       trustedRaw,
+		TrustedProxies:          trustedCIDRs,
+		CookieSecure:            cookieSecure,
+		MaxUploadChunkMB:        maxChunkMB,
+		JWTSecret:               jwtSecret,
+		AppEncryptionKey:        appEncKey,
+		SessionMaxAgeHours:      sessionMaxAgeHours,
+		SessionForceMidnight:    sessionForceMidnight,
+		SessionIdleTimeoutHours: sessionIdleTimeoutHours,
+		JWTAccessTTLMinutes:     jwtAccessTTLMinutes,
+		LoginMaxAttempts:        loginMaxAttempts,
+		LockoutDurationMinutes:  lockoutDurationMinutes,
+		PasswordMinLength:       passwordMinLength,
+		Require2FAForAdmins:     require2FAForAdmins,
+		SecurityWebhookURL:      strings.TrimSpace(os.Getenv("SECURITY_WEBHOOK_URL")),
+		SecurityWebhookFormat:   webhookFormat,
+		SecurityWebhookToken:    strings.TrimSpace(os.Getenv("SECURITY_WEBHOOK_TOKEN")),
+		SecurityWebhookChatID:   strings.TrimSpace(os.Getenv("SECURITY_WEBHOOK_CHAT_ID")),
+		EnableAntivirus:         enableAntivirus,
+		ClamAVAddr:              getEnv("CLAMAV_ADDR", "clamav:3310"),
+		PostgresHost:            getEnv("POSTGRES_HOST", "postgres"),
+		PostgresPort:            getEnv("POSTGRES_PORT", "5432"),
+		PostgresUser:            getEnv("POSTGRES_USER", "nexdrive"),
+		PostgresPassword:        os.Getenv("POSTGRES_PASSWORD"),
+		PostgresDB:              getEnv("POSTGRES_DB", "nexdrive"),
+		PostgresSSLMode:         getEnv("POSTGRES_SSLMODE", "disable"),
+		RedisHost:               getEnv("REDIS_HOST", "redis"),
+		RedisPort:               getEnv("REDIS_PORT", "6379"),
+		RedisPassword:           os.Getenv("REDIS_PASSWORD"),
+		RedisDB:                 redisDB,
+		StorageDir:              getEnv("STORAGE_DIR", "/data/storage"),
+		ThumbnailsDir:           getEnv("THUMBNAILS_DIR", "/data/thumbnails"),
+		UploadsDir:              getEnv("UPLOADS_DIR", "/data/uploads"),
+		InitialAdminEmail:       strings.TrimSpace(os.Getenv("INITIAL_ADMIN_EMAIL")),
+		InitialAdminPassword:    os.Getenv("INITIAL_ADMIN_PASSWORD"),
+		Mode:                    mode,
+		ConverterSidecarURL:     strings.TrimSpace(os.Getenv("CONVERTER_SIDECAR_URL")),
+		GotenbergURL:            strings.TrimRight(getEnv("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
+		WorkerConcurrency:       workerConcurrency,
+		FFmpegThreads:           ffmpegThreads,
+		JobTimeoutSeconds:       jobTimeoutSeconds,
+		TempJobsDir:             getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
+		EnableOCR:               enableOCR,
+		WorkerHealthPort:        getEnv("WORKER_HEALTH_PORT", "8081"),
+		Version:                 getEnv("NEXDRIVE_VERSION", "1.0.0"),
+		IsProduction:            isProd,
 	}
 
 	return cfg, nil
@@ -251,4 +352,56 @@ func parseCIDRs(raw string) ([]*net.IPNet, error) {
 		nets = append(nets, cidr)
 	}
 	return nets, nil
+}
+
+func isPlaceholderSecret(val string) bool {
+	lower := strings.ToLower(strings.TrimSpace(val))
+	return strings.Contains(lower, "change_me") ||
+		strings.Contains(lower, "dev_only") ||
+		val == devFallbackJWTSecret ||
+		val == devFallbackEncryptionKey
+}
+
+func isValidEncryptionKey(secret string) bool {
+	s := strings.TrimSpace(secret)
+	if len(s) == 64 {
+		if _, err := hex.DecodeString(s); err == nil {
+			return true
+		}
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if decoded, err := enc.DecodeString(s); err == nil && len(decoded) >= 32 {
+			return true
+		}
+	}
+	return len([]byte(s)) >= 32
+}
+
+func parseIntEnv(key string, fallback, minVal, maxVal int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minVal || v > maxVal {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d, got %q", key, minVal, maxVal, raw)
+	}
+	return v, nil
+}
+
+func parseBoolEnv(key string, fallback bool) (bool, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return false, fmt.Errorf("invalid %s value %q: %w", key, raw, err)
+	}
+	return parsed, nil
 }

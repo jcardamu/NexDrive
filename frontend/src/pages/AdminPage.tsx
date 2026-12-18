@@ -18,8 +18,12 @@ import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { formatBytes } from '@/lib/format';
 import { useAuthStore } from '@/stores/authStore';
+import { ShieldCheck } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { Dialog } from '@/components/ui/Dialog';
+import { AdminSecurityTab } from '@/components/admin/AdminSecurityTab';
+import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
+import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 import type { User } from '@/types/api';
 
 export const AdminPage: React.FC = () => {
@@ -28,6 +32,7 @@ export const AdminPage: React.FC = () => {
   const setSystemStatus = useAuthStore((s) => s.setSystemStatus);
   const systemStatus = useAuthStore((s) => s.systemStatus);
 
+  const [activeTab, setActiveTab] = useState<'overview' | 'security'>('overview');
   const [userSearch, setUserSearch] = useState('');
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -102,6 +107,17 @@ export const AdminPage: React.FC = () => {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    const strength = evaluatePasswordStrength(newPassword, {
+      email: newEmail.trim(),
+      name: newName.trim(),
+      minLength: 12,
+    });
+    if (!strength.checks.isValid) {
+      toast.error(
+        'La contraseña debe tener al menos 12 caracteres, incluir 3 tipos de caracteres y no coincidir con el correo o nombre.'
+      );
+      return;
+    }
     try {
       const quotaBytes =
         newQuotaGb.trim() && Number(newQuotaGb) > 0
@@ -146,6 +162,19 @@ export const AdminPage: React.FC = () => {
   const handleUpdateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
+    if (editPassword.trim()) {
+      const strength = evaluatePasswordStrength(editPassword, {
+        email: editingUser.email,
+        name: editName.trim() || editingUser.name,
+        minLength: 12,
+      });
+      if (!strength.checks.isValid) {
+        toast.error(
+          'La nueva contraseña debe tener al menos 12 caracteres, incluir 3 tipos de caracteres y no coincidir con el correo o nombre.'
+        );
+        return;
+      }
+    }
     try {
       const quotaBytes =
         editQuotaGb.trim() && Number(editQuotaGb) > 0
@@ -217,13 +246,47 @@ export const AdminPage: React.FC = () => {
   return (
     <AppShell>
       {() => (
-        <div className="flex-1 overflow-y-auto p-6 space-y-8">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Panel de Administración</h1>
-            <p className="text-sm text-muted-foreground">
-              Métricas de la instancia, gestión de usuarios y configuración global.
-            </p>
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight">Panel de Administración</h1>
+              <p className="text-sm text-muted-foreground">
+                Métricas de la instancia, gestión de usuarios, configuración y seguridad.
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-xl border p-1 bg-muted/40 text-xs">
+              <button
+                type="button"
+                onClick={() => setActiveTab('overview')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-medium transition-colors ${
+                  activeTab === 'overview'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                Resumen y Usuarios
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('security')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-medium transition-colors ${
+                  activeTab === 'security'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Seguridad y Auditoría
+              </button>
+            </div>
           </div>
+
+          {activeTab === 'security' ? (
+            <AdminSecurityTab />
+          ) : (
+            <div className="space-y-8">
 
           {/* Stats Grid */}
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
@@ -488,14 +551,22 @@ export const AdminPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block font-medium text-muted-foreground mb-1">Contraseña</label>
+                <label className="block font-medium text-muted-foreground mb-1">
+                  Contraseña (mínimo 12 caracteres)
+                </label>
                 <input
                   type="password"
                   required
-                  minLength={8}
+                  minLength={12}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+                />
+                <PasswordStrengthMeter
+                  password={newPassword}
+                  email={newEmail}
+                  name={newName}
+                  minLength={12}
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -591,16 +662,24 @@ export const AdminPage: React.FC = () => {
               </div>
               <div>
                 <label className="block font-medium text-muted-foreground mb-1">
-                  Nueva contraseña (opcional)
+                  Nueva contraseña (opcional, mínimo 12 caracteres)
                 </label>
                 <input
                   type="password"
-                  minLength={8}
+                  minLength={12}
                   value={editPassword}
                   onChange={(e) => setEditPassword(e.target.value)}
                   placeholder="Dejar vacío para no cambiar"
                   className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
                 />
+                {editPassword.length > 0 && (
+                  <PasswordStrengthMeter
+                    password={editPassword}
+                    email={editingUser?.email}
+                    name={editName || editingUser?.name}
+                    minLength={12}
+                  />
+                )}
               </div>
               <label className="flex items-center gap-2 pt-1 cursor-pointer">
                 <input
@@ -628,6 +707,8 @@ export const AdminPage: React.FC = () => {
               </div>
             </form>
           </Dialog>
+            </div>
+          )}
         </div>
       )}
     </AppShell>

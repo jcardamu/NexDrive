@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   ChevronRight,
+  Clock,
   Cloud,
   Download,
   Eye,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
 import { formatBytes, formatDateTime, formatRelativeDate } from '@/lib/format';
+import { formatLockoutCountdown } from '@/lib/passwordPolicy';
 import {
   extractFilesFromDataTransfer,
   extractFilesFromInputList,
@@ -47,6 +49,15 @@ export const PublicSharePage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [lockoutRemaining, setLockoutRemaining] = useState(0);
+
+  useEffect(() => {
+    if (lockoutRemaining <= 0) return;
+    const timer = window.setInterval(() => {
+      setLockoutRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockoutRemaining]);
 
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [previewNode, setPreviewNode] = useState<DriveNode | null>(null);
@@ -69,6 +80,7 @@ export const PublicSharePage: React.FC = () => {
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockoutRemaining > 0) return;
     setPasswordError(null);
     setVerifying(true);
     try {
@@ -76,9 +88,18 @@ export const PublicSharePage: React.FC = () => {
       setPublicAccessToken(res.public_token);
       setPassword('');
     } catch (err) {
-      setPasswordError(
-        err instanceof Error ? err.message : 'Contraseña incorrecta'
-      );
+      if (err instanceof ApiError && err.status === 429) {
+        const secs =
+          err.retryAfterSeconds && err.retryAfterSeconds > 0
+            ? err.retryAfterSeconds
+            : 60;
+        setLockoutRemaining(secs);
+        setPasswordError(null);
+      } else {
+        setPasswordError(
+          err instanceof Error ? err.message : 'Contraseña incorrecta'
+        );
+      }
     } finally {
       setVerifying(false);
     }
@@ -194,10 +215,26 @@ export const PublicSharePage: React.FC = () => {
                   Introduce la contraseña para acceder a este contenido.
                 </p>
               </div>
-              {passwordError && (
-                <p className="text-xs text-destructive text-center font-medium">
-                  {passwordError}
-                </p>
+              {lockoutRemaining > 0 ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-xs text-destructive font-medium"
+                >
+                  <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Demasiados intentos fallidos. Acceso bloqueado temporalmente. Inténtalo de nuevo en{' '}
+                    <strong className="font-mono tabular-nums">
+                      {formatLockoutCountdown(lockoutRemaining)}
+                    </strong>
+                    .
+                  </span>
+                </div>
+              ) : (
+                passwordError && (
+                  <p className="text-xs text-destructive text-center font-medium">
+                    {passwordError}
+                  </p>
+                )
               )}
               <input
                 type="password"
@@ -210,11 +247,11 @@ export const PublicSharePage: React.FC = () => {
               />
               <button
                 type="submit"
-                disabled={verifying}
-                className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold flex items-center justify-center gap-2"
+                disabled={verifying || lockoutRemaining > 0}
+                className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {verifying && <Loader2 className="w-4 h-4 animate-spin" />}
-                Desbloquear
+                {lockoutRemaining > 0 ? 'Bloqueado temporalmente' : 'Desbloquear'}
               </button>
             </form>
           </div>

@@ -17,6 +17,18 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    mem_limit: 1024m
+    cpus: 1.0
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
 
   redis:
     image: redis:7-alpine
@@ -45,6 +57,18 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+    mem_limit: 512m
+    cpus: 0.5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
 
   gotenberg:
     image: gotenberg/gotenberg:8
@@ -61,6 +85,8 @@ services:
     cpus: 1.5
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   backend:
     build:
@@ -74,6 +100,7 @@ services:
         condition: service_healthy
     environment:
       TZ: ${TZ:-UTC}
+      APP_ENV: ${APP_ENV:-development}
       MODE: ${MODE:-api}
       APP_PORT: "8080"
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
@@ -81,6 +108,21 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       MAX_UPLOAD_CHUNK_MB: ${MAX_UPLOAD_CHUNK_MB:-10}
       JWT_SECRET: ${JWT_SECRET:-nexdrive_dev_only_jwt_secret_change_me_32chars}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-nexdrive_dev_only_enc_key_change_me_32bytes}
+      SESSION_MAX_AGE_HOURS: ${SESSION_MAX_AGE_HOURS:-24}
+      SESSION_FORCE_MIDNIGHT_RESET: ${SESSION_FORCE_MIDNIGHT_RESET:-false}
+      SESSION_IDLE_TIMEOUT_HOURS: ${SESSION_IDLE_TIMEOUT_HOURS:-6}
+      JWT_ACCESS_TTL_MINUTES: ${JWT_ACCESS_TTL_MINUTES:-15}
+      LOGIN_MAX_ATTEMPTS: ${LOGIN_MAX_ATTEMPTS:-5}
+      LOCKOUT_DURATION_MINUTES: ${LOCKOUT_DURATION_MINUTES:-60}
+      PASSWORD_MIN_LENGTH: ${PASSWORD_MIN_LENGTH:-12}
+      REQUIRE_2FA_FOR_ADMINS: ${REQUIRE_2FA_FOR_ADMINS:-false}
+      SECURITY_WEBHOOK_URL: ${SECURITY_WEBHOOK_URL:-}
+      SECURITY_WEBHOOK_FORMAT: ${SECURITY_WEBHOOK_FORMAT:-generic}
+      SECURITY_WEBHOOK_TOKEN: ${SECURITY_WEBHOOK_TOKEN:-}
+      SECURITY_WEBHOOK_CHAT_ID: ${SECURITY_WEBHOOK_CHAT_ID:-}
+      ENABLE_ANTIVIRUS: ${ENABLE_ANTIVIRUS:-false}
+      CLAMAV_ADDR: ${CLAMAV_ADDR:-clamav:3310}
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_USER: ${POSTGRES_USER:-nexdrive}
@@ -112,6 +154,15 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    mem_limit: 1024m
+    cpus: 1.5
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   media-worker:
     build:
@@ -129,11 +180,15 @@ services:
         condition: service_healthy
     environment:
       TZ: ${TZ:-UTC}
+      APP_ENV: ${APP_ENV:-development}
       MODE: worker
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       MAX_UPLOAD_CHUNK_MB: ${MAX_UPLOAD_CHUNK_MB:-10}
       JWT_SECRET: ${JWT_SECRET:-nexdrive_dev_only_jwt_secret_change_me_32chars}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-nexdrive_dev_only_enc_key_change_me_32bytes}
+      ENABLE_ANTIVIRUS: ${ENABLE_ANTIVIRUS:-false}
+      CLAMAV_ADDR: ${CLAMAV_ADDR:-clamav:3310}
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_USER: ${POSTGRES_USER:-nexdrive}
@@ -170,8 +225,13 @@ services:
       start_period: 20s
     mem_limit: 2048m
     cpus: 2.0
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=1777
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   app-proxy:
     build:
@@ -182,17 +242,58 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${APP_PORT:-8080}:80"
+      - "${APP_PORT:-8080}:8080"
     environment:
       TZ: ${TZ:-UTC}
     networks:
       - nexdrive_net
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5
       start_period: 5s
+    mem_limit: 256m
+    cpus: 0.5
+    read_only: true
+    tmpfs:
+      - /tmp:uid=101,gid=101,mode=1777
+      - /var/cache/nginx:uid=101,gid=101,mode=0755
+      - /var/run:uid=101,gid=101,mode=0755
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  clamav:
+    image: clamav/clamav:stable
+    profiles:
+      - antivirus
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - nexdrive_clamav_db:/var/lib/clamav
+    networks:
+      - nexdrive_net
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    mem_limit: 2048m
+    cpus: 1.0
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
 
 networks:
   nexdrive_net:
@@ -200,3 +301,4 @@ networks:
 
 volumes:
   nexdrive_worker_tmp:
+  nexdrive_clamav_db:

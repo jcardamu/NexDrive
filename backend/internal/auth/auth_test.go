@@ -41,7 +41,8 @@ func TestJWTAccessAndPublicTokens(t *testing.T) {
 	otherMgr := NewJWTManager("different-secret-key-at-least-32-bytes")
 
 	uid := uuid.New()
-	tok, err := mgr.GenerateAccessToken(uid, "admin", "admin@example.com")
+	sid := uuid.New()
+	tok, err := mgr.GenerateAccessToken(uid, "admin", "admin@example.com", sid)
 	if err != nil {
 		t.Fatalf("GenerateAccessToken: %v", err)
 	}
@@ -50,12 +51,25 @@ func TestJWTAccessAndPublicTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseAccessToken: %v", err)
 	}
-	if claims.Subject != uid.String() || claims.Role != "admin" || claims.Email != "admin@example.com" {
+	if claims.Subject != uid.String() || claims.Role != "admin" || claims.Email != "admin@example.com" || claims.SessionID != sid.String() {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 
 	if _, err := otherMgr.ParseAccessToken(tok); err == nil {
 		t.Fatal("expected verification with wrong secret to fail")
+	}
+
+	// Challenge token roundtrip and isolation.
+	chalTok, err := mgr.GenerateChallengeToken(uid)
+	if err != nil {
+		t.Fatalf("GenerateChallengeToken: %v", err)
+	}
+	parsedUID, err := mgr.ParseChallengeToken(chalTok)
+	if err != nil || parsedUID != uid {
+		t.Fatalf("ParseChallengeToken failed: uid=%v err=%v", parsedUID, err)
+	}
+	if _, err := mgr.ParseChallengeToken(tok); err == nil {
+		t.Fatal("expected access token to be rejected by ParseChallengeToken")
 	}
 
 	linkID := uuid.New()
@@ -78,8 +92,9 @@ func TestJWTAccessAndPublicTokens(t *testing.T) {
 
 	// Expired token must fail.
 	expired := AccessClaims{
-		Role:  "user",
-		Email: "u@example.com",
+		Role:      "user",
+		Email:     "u@example.com",
+		SessionID: sid.String(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Subject:   uid.String(),
@@ -110,15 +125,33 @@ func TestRefreshTokenGeneration(t *testing.T) {
 }
 
 func TestCookiesAndClientIP(t *testing.T) {
+	// Secure mode uses __Host- prefix and Path=/.
 	rec := httptest.NewRecorder()
 	SetAuthCookies(rec, "acc", "ref", true)
+	SetCSRFCookie(rec, "csrf-tok", true)
 	cookies := rec.Result().Cookies()
-	if len(cookies) != 2 {
-		t.Fatalf("expected 2 cookies, got %d", len(cookies))
+	if len(cookies) != 3 {
+		t.Fatalf("expected 3 cookies, got %d", len(cookies))
 	}
 	for _, c := range cookies {
-		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode {
-			t.Fatalf("cookie %s missing security flags: %+v", c.Name, c)
+		if !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
+			t.Fatalf("secure cookie %s missing __Host- flags: %+v", c.Name, c)
+		}
+		if c.Name == HostCSRFCookieName {
+			if c.HttpOnly {
+				t.Fatalf("CSRF cookie must not be HttpOnly")
+			}
+		} else if !c.HttpOnly {
+			t.Fatalf("auth cookie %s must be HttpOnly", c.Name)
+		}
+	}
+
+	// Non-secure (HTTP) mode uses standard names and scoped paths.
+	recHTTP := httptest.NewRecorder()
+	SetAuthCookies(recHTTP, "acc", "ref", false)
+	for _, c := range recHTTP.Result().Cookies() {
+		if c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+			t.Fatalf("http cookie %s unexpected flags: %+v", c.Name, c)
 		}
 		if c.Name == AccessCookieName && c.Path != "/api" {
 			t.Fatalf("unexpected access cookie path %s", c.Path)
@@ -128,13 +161,28 @@ func TestCookiesAndClientIP(t *testing.T) {
 		}
 	}
 
+	// ExtractRefreshToken reads both __Host- and standard cookie names.
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	reqRef.AddCookie(&http.Cookie{Name: HostRefreshCookieName, Value: "host-ref"})
+	if got := ExtractRefreshToken(reqRef); got != "host-ref" {
+		t.Fatalf("expected host-ref, got %s", got)
+	}
+
+	// ClearAuthCookies clears both variants when secure=true.
+	recClear := httptest.NewRecorder()
+	ClearAuthCookies(recClear, true)
+	if got := len(recClear.Result().Cookies()); got != 4 {
+		t.Fatalf("expected 4 clear cookies in secure mode, got %d", got)
+	}
+
 	_, trustedNet, _ := net.ParseCIDR("10.0.0.0/8")
 	trusted := []*net.IPNet{trustedNet}
 
-	// Untrusted peer cannot spoof X-Forwarded-For.
+	// Untrusted peer cannot spoof X-Forwarded-For or CF-Connecting-IP.
 	req1 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req1.RemoteAddr = "203.0.113.5:1234"
 	req1.Header.Set("X-Forwarded-For", "198.51.100.99")
+	req1.Header.Set("CF-Connecting-IP", "198.51.100.88")
 	if got := ClientIP(req1, trusted); got != "203.0.113.5" {
 		t.Fatalf("expected untrusted remote IP 203.0.113.5, got %s", got)
 	}
@@ -145,5 +193,14 @@ func TestCookiesAndClientIP(t *testing.T) {
 	req2.Header.Set("X-Forwarded-For", "198.51.100.42, 10.0.0.2")
 	if got := ClientIP(req2, trusted); got != "198.51.100.42" {
 		t.Fatalf("expected client IP 198.51.100.42, got %s", got)
+	}
+
+	// Trusted proxy peer honors CF-Connecting-IP.
+	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req3.RemoteAddr = "10.0.0.5:4321"
+	req3.Header.Set("CF-Connecting-IP", "198.51.100.77")
+	req3.Header.Set("X-Forwarded-For", "198.51.100.42")
+	if got := ClientIP(req3, trusted); got != "198.51.100.77" {
+		t.Fatalf("expected CF-Connecting-IP 198.51.100.77, got %s", got)
 	}
 }

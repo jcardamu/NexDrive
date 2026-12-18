@@ -135,7 +135,7 @@ describe('PluginRegistry', () => {
     expect(registry.getActions(nodeNoSha, false)).toHaveLength(0);
   });
 
-  it('registers all 5 builtin viewers on the singleton registry', () => {
+  it('registers all builtin viewers and routes svg/html/xhtml/xml to safe-web-viewer', () => {
     registerBuiltinPlugins();
     expect(pluginRegistry.getDefaultViewer('image/jpeg', 'a.jpg')?.id).toBe('image-viewer');
     expect(pluginRegistry.getDefaultViewer('application/pdf', 'a.pdf')?.id).toBe('pdf-viewer');
@@ -143,6 +143,10 @@ describe('PluginRegistry', () => {
     expect(pluginRegistry.getDefaultViewer('audio/mpeg', 'a.mp3')?.id).toBe('media-viewer');
     expect(pluginRegistry.getDefaultViewer('application/json', 'a.json')?.id).toBe('code-text-viewer');
     expect(pluginRegistry.getDefaultViewer('application/octet-stream', 'a.bin')?.id).toBe('fallback-viewer');
+    expect(pluginRegistry.getDefaultViewer('image/svg+xml', 'xss.svg')?.id).toBe('safe-web-viewer');
+    expect(pluginRegistry.getDefaultViewer('text/html', 'page.html')?.id).toBe('safe-web-viewer');
+    expect(pluginRegistry.getDefaultViewer('application/xhtml+xml', 'doc.xhtml')?.id).toBe('safe-web-viewer');
+    expect(pluginRegistry.getDefaultViewer('application/xml', 'feed.xml')?.id).toBe('safe-web-viewer');
   });
 
   it('registers Phase 2 PDF Studio and Image Studio editors with write-gated actions', () => {

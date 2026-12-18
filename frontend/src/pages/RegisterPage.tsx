@@ -3,7 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Cloud, Loader2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/stores/authStore';
+import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 
 export const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
@@ -34,9 +36,21 @@ export const RegisterPage: React.FC = () => {
     );
   }
 
+  const strength = evaluatePasswordStrength(password, {
+    email: email.trim(),
+    name: name.trim(),
+    minLength: 12,
+  });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!strength.checks.isValid) {
+      setError(
+        'La contraseña debe tener al menos 12 caracteres, incluir 3 tipos de caracteres y no coincidir con tu correo o nombre.'
+      );
+      return;
+    }
     setSubmitting(true);
     try {
       const auth = await api.postRegister({
@@ -104,16 +118,22 @@ export const RegisterPage: React.FC = () => {
 
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-              Contraseña (mínimo 8 caracteres)
+              Contraseña (mínimo 12 caracteres)
             </label>
             <input
               type="password"
               required
-              minLength={8}
+              minLength={12}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
+              placeholder="••••••••••••"
               className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            />
+            <PasswordStrengthMeter
+              password={password}
+              email={email}
+              name={name}
+              minLength={12}
             />
           </div>
 

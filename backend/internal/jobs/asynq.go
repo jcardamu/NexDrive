@@ -121,9 +121,11 @@ type Worker struct {
 	store       *storage.LocalStorage
 	events      *events.Publisher
 	registry    *ProcessorRegistry
-	thumbs      *ThumbnailGenerator
-	jobTimeout  time.Duration
-	tempJobsDir string
+	thumbs          *ThumbnailGenerator
+	jobTimeout      time.Duration
+	tempJobsDir     string
+	enableAntivirus bool
+	clamAVAddr      string
 }
 
 func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store *storage.LocalStorage, pub *events.Publisher, registry *ProcessorRegistry, thumbs *ThumbnailGenerator) (*Worker, error) {
@@ -164,20 +166,23 @@ func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store 
 	})
 
 	w := &Worker{
-		server:      srv,
-		scheduler:   sched,
-		mux:         asynq.NewServeMux(),
-		pool:        pool,
-		rdb:         rdb,
-		store:       store,
-		events:      pub,
-		registry:    registry,
-		thumbs:      thumbs,
-		jobTimeout:  jobTimeout,
-		tempJobsDir: tempDir,
+		server:          srv,
+		scheduler:       sched,
+		mux:             asynq.NewServeMux(),
+		pool:            pool,
+		rdb:             rdb,
+		store:           store,
+		events:          pub,
+		registry:        registry,
+		thumbs:          thumbs,
+		jobTimeout:      jobTimeout,
+		tempJobsDir:     tempDir,
+		enableAntivirus: cfg.EnableAntivirus,
+		clamAVAddr:      cfg.ClamAVAddr,
 	}
 
 	w.mux.HandleFunc(TaskThumbnailGenerate, w.handleThumbnail)
+	w.mux.HandleFunc(TaskClamAVScan, w.handleClamAVScan)
 	w.mux.HandleFunc(TaskProcessorJob, w.handleProcessorJob)
 	w.mux.HandleFunc(TaskTrashPurge, w.handleTrashPurge)
 	w.mux.HandleFunc(TaskUploadsCleanup, w.handleUploadsCleanup)

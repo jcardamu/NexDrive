@@ -17,6 +17,7 @@ import (
 	"github.com/nexdrive/backend/internal/jobs"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
 )
 
@@ -133,7 +134,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       (us.user_id IS NOT NULL) AS is_starred,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
 			       n.created_at, n.updated_at
@@ -175,7 +176,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       (us.user_id IS NOT NULL) AS is_starred,
 			       ns.permission,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
@@ -226,7 +227,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 		rows, err := h.Pool.Query(r.Context(), `
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       (us.user_id IS NOT NULL) AS is_starred,
 			       CASE WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager' ELSE COALESCE(sm.role, 'viewer') END,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
@@ -291,7 +292,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       TRUE AS is_starred,
 			       CASE
 			         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
@@ -369,7 +370,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 		rows, err := h.Pool.Query(r.Context(), `
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       FALSE AS is_starred,
 			       CASE WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager' ELSE COALESCE(sm.role, 'viewer') END,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
@@ -464,12 +465,12 @@ func (h *Handler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, thumbnail_status, created_by)
 		VALUES ($1, $2, $3, $4, TRUE, 'inode/directory', 0, 'none', $5)
 		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-		          sha256, current_version_id, thumbnail_status, created_by,
+		          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 		          trashed_at, trashed_by, original_parent_id, original_path,
 		          created_at, updated_at
 	`, folderID, req.SpaceID, req.ParentID, name, u.ID).Scan(
 		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
-		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,
 	)
@@ -679,12 +680,12 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		SET name = $2, parent_id = $3, space_id = $4, updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-		          sha256, current_version_id, thumbnail_status, created_by,
+		          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 		          trashed_at, trashed_by, original_parent_id, original_path,
 		          created_at, updated_at
 	`, node.ID, newName, targetParentID, targetSpaceID).Scan(
 		&updated.ID, &updated.SpaceID, &updated.ParentID, &updated.Name, &updated.IsFolder, &updated.MimeType, &updated.SizeBytes,
-		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.CreatedBy,
+		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.ScanStatus, &updated.QuarantinedAt, &updated.CreatedBy,
 		&updated.TrashedAt, &updated.TrashedBy, &updated.OriginalParentID, &updated.OriginalPath,
 		&updated.CreatedAt, &updated.UpdatedAt,
 	)
@@ -788,6 +789,10 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot read source node")
 		return
 	}
+	if srcNode.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+		return
+	}
 
 	dstSpaceID := srcNode.SpaceID
 	if req.TargetSpaceID != nil {
@@ -864,11 +869,11 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.Pool.Query(r.Context(), `
 		WITH RECURSIVE sub AS (
 			SELECT id, parent_id, name, is_folder, mime_type, size_bytes, sha256, current_version_id, 0 AS depth
-			FROM nodes WHERE id = $1 AND trashed_at IS NULL
+			FROM nodes WHERE id = $1 AND trashed_at IS NULL AND scan_status != 'infected'
 			UNION ALL
 			SELECT c.id, c.parent_id, c.name, c.is_folder, c.mime_type, c.size_bytes, c.sha256, c.current_version_id, s.depth + 1
 			FROM nodes c JOIN sub s ON c.parent_id = s.id
-			WHERE c.trashed_at IS NULL
+			WHERE c.trashed_at IS NULL AND c.scan_status != 'infected'
 		)
 		SELECT sub.id, sub.parent_id, sub.name, sub.is_folder, sub.mime_type, sub.size_bytes, sub.sha256, sub.current_version_id, nv.storage_key
 		FROM sub
@@ -1017,12 +1022,12 @@ func (h *Handler) CopyNode(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-			          sha256, current_version_id, thumbnail_status, created_by,
+			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
 		`, newID, dstSpaceID, newParent, nodeName, it.IsFolder, it.MimeType, it.SizeBytes, it.Sha256, thumbStatus, u.ID).Scan(
 			&inserted.ID, &inserted.SpaceID, &inserted.ParentID, &inserted.Name, &inserted.IsFolder, &inserted.MimeType, &inserted.SizeBytes,
-			&inserted.Sha256, &inserted.CurrentVersionID, &inserted.ThumbnailStatus, &inserted.CreatedBy,
+			&inserted.Sha256, &inserted.CurrentVersionID, &inserted.ThumbnailStatus, &inserted.ScanStatus, &inserted.QuarantinedAt, &inserted.CreatedBy,
 			&inserted.TrashedAt, &inserted.TrashedBy, &inserted.OriginalParentID, &inserted.OriginalPath,
 			&inserted.CreatedAt, &inserted.UpdatedAt,
 		)
@@ -1201,6 +1206,13 @@ func (h *Handler) BatchNodes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if (req.Action == "trash" || req.Action == "delete") && len(resp.SucceededIDs) >= 5 {
+		h.emitAudit(r.Context(), r, security.SeverityHigh, security.EventMassDelete, &u.ID, "batch:"+req.Action, map[string]any{
+			"action": req.Action,
+			"count":  len(resp.SucceededIDs),
+		})
+	}
+
 	models.WriteJSON(w, http.StatusOK, resp)
 }
 
@@ -1371,7 +1383,7 @@ func (h *Handler) batchCopyOne(ctx context.Context, userID, nodeID uuid.UUID, ta
 	if err != nil {
 		return err
 	}
-	if !capab.CanRead || src.TrashedAt != nil {
+	if !capab.CanRead || src.TrashedAt != nil || src.ScanStatus == "infected" {
 		return permissions.ErrForbidden
 	}
 	dstSpace := src.SpaceID
@@ -1431,10 +1443,10 @@ func (h *Handler) copySubtreeInternal(ctx context.Context, userID uuid.UUID, src
 	rows, err := h.Pool.Query(ctx, `
 		WITH RECURSIVE sub AS (
 			SELECT id, parent_id, name, is_folder, mime_type, size_bytes, sha256, current_version_id, 0 AS depth
-			FROM nodes WHERE id = $1 AND trashed_at IS NULL
+			FROM nodes WHERE id = $1 AND trashed_at IS NULL AND scan_status != 'infected'
 			UNION ALL
 			SELECT c.id, c.parent_id, c.name, c.is_folder, c.mime_type, c.size_bytes, c.sha256, c.current_version_id, s.depth + 1
-			FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL
+			FROM nodes c JOIN sub s ON c.parent_id = s.id WHERE c.trashed_at IS NULL AND c.scan_status != 'infected'
 		)
 		SELECT sub.id, sub.parent_id, sub.name, sub.is_folder, sub.mime_type, sub.size_bytes, sub.sha256, nv.storage_key
 		FROM sub LEFT JOIN node_versions nv ON nv.id = sub.current_version_id ORDER BY sub.depth ASC
@@ -1660,12 +1672,12 @@ func (h *Handler) restoreNodeInternal(ctx context.Context, userID, nodeID uuid.U
 		SET parent_id = $2, name = $3, original_parent_id = NULL, original_path = NULL, updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-		          sha256, current_version_id, thumbnail_status, created_by,
+		          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 		          trashed_at, trashed_by, original_parent_id, original_path,
 		          created_at, updated_at
 	`, node.ID, restoreParent, finalName).Scan(
 		&restored.ID, &restored.SpaceID, &restored.ParentID, &restored.Name, &restored.IsFolder, &restored.MimeType, &restored.SizeBytes,
-		&restored.Sha256, &restored.CurrentVersionID, &restored.ThumbnailStatus, &restored.CreatedBy,
+		&restored.Sha256, &restored.CurrentVersionID, &restored.ThumbnailStatus, &restored.ScanStatus, &restored.QuarantinedAt, &restored.CreatedBy,
 		&restored.TrashedAt, &restored.TrashedBy, &restored.OriginalParentID, &restored.OriginalPath,
 		&restored.CreatedAt, &restored.UpdatedAt,
 	)
@@ -1838,6 +1850,10 @@ func (h *Handler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
 	for _, ev := range delEvents {
 		h.publishNodeEvent(r.Context(), "node.deleted", ev.spaceID, ev.id, ev.parentID, nil, "", nil)
 	}
+	h.emitAudit(r.Context(), r, security.SeverityHigh, security.EventMassDelete, &u.ID, "trash", map[string]any{
+		"action":        "empty_trash",
+		"deleted_count": len(nodeIDs),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2117,12 +2133,12 @@ func (h *Handler) RestoreNodeVersion(w http.ResponseWriter, r *http.Request) {
 		SET current_version_id = $2, size_bytes = $3, sha256 = $4, thumbnail_status = $5, updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-		          sha256, current_version_id, thumbnail_status, created_by,
+		          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 		          trashed_at, trashed_by, original_parent_id, original_path,
 		          created_at, updated_at
 	`, node.ID, newVerID, srcSize, srcSha, thumbStatus).Scan(
 		&updated.ID, &updated.SpaceID, &updated.ParentID, &updated.Name, &updated.IsFolder, &updated.MimeType, &updated.SizeBytes,
-		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.CreatedBy,
+		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.ScanStatus, &updated.QuarantinedAt, &updated.CreatedBy,
 		&updated.TrashedAt, &updated.TrashedBy, &updated.OriginalParentID, &updated.OriginalPath,
 		&updated.CreatedAt, &updated.UpdatedAt,
 	)
@@ -2172,6 +2188,10 @@ func (h *Handler) DownloadNodeVersion(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot download this resource")
 		return
 	}
+	if node.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+		return
+	}
 
 	var storageKey string
 	var modTime time.Time
@@ -2206,6 +2226,10 @@ func (h *Handler) DownloadNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if !capab.CanRead {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Read permission required")
+		return
+	}
+	if node.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
 		return
 	}
 	if node.IsFolder || node.CurrentVersionID == nil {
@@ -2246,6 +2270,10 @@ func (h *Handler) GetNodeThumbnail(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail is not available")
 		return
 	}
+	if node.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+		return
+	}
 	thumbPath, err := h.Storage.ThumbnailPath(node.ID, *node.CurrentVersionID)
 	if err != nil {
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail path invalid")
@@ -2280,6 +2308,10 @@ func (h *Handler) DownloadNodesZip(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot access requested node")
 			return
 		}
+		if node.ScanStatus == "infected" {
+			models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+			return
+		}
 		nodeEntries, err := h.collectZipEntries(r.Context(), node, "")
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "ZIP_ERROR", "Failed to collect files for ZIP")
@@ -2297,13 +2329,13 @@ func (h *Handler) collectZipEntries(ctx context.Context, root permissions.NodeRe
 			SELECT id, parent_id, name, is_folder, current_version_id, updated_at,
 			       CASE WHEN $2 = '' THEN name ELSE $2 || '/' || name END AS rel_path
 			FROM nodes
-			WHERE id = $1 AND trashed_at IS NULL
+			WHERE id = $1 AND trashed_at IS NULL AND scan_status != 'infected'
 			UNION ALL
 			SELECT c.id, c.parent_id, c.name, c.is_folder, c.current_version_id, c.updated_at,
 			       t.rel_path || '/' || c.name
 			FROM nodes c
 			JOIN tree t ON c.parent_id = t.id
-			WHERE c.trashed_at IS NULL
+			WHERE c.trashed_at IS NULL AND c.scan_status != 'infected'
 		)
 		SELECT t.is_folder, t.rel_path, t.updated_at, nv.storage_key
 		FROM tree t
@@ -2413,7 +2445,7 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 		      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
 		    )
 		  )
-		  AND ($2 = '' OR n.name ILIKE '%%' || $2 || '%%' OR similarity(n.name, $2) > 0.15)
+		  AND ($2 = '' OR n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR similarity(n.name, $2) > 0.15)
 		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
 		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
 		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
@@ -2421,15 +2453,16 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 		  AND %s
 	`, typeSQL)
 
+	escapedQuery := escapeLikePattern(queryText)
 	var total int64
-	if err := h.Pool.QueryRow(r.Context(), "SELECT COUNT(*) "+baseWhere, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime).Scan(&total); err != nil {
+	if err := h.Pool.QueryRow(r.Context(), "SELECT COUNT(*) "+baseWhere, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery).Scan(&total); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
 		return
 	}
 
 	selectSQL := `
 		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-		       n.sha256, n.current_version_id, n.thumbnail_status, n.created_by,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 		       (us.user_id IS NOT NULL) AS is_starred,
 		       CASE
 		         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
@@ -2449,10 +2482,10 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 		       n.created_at, n.updated_at
 	` + baseWhere + `
 		ORDER BY CASE WHEN $2 = '' THEN 0 ELSE similarity(n.name, $2) END DESC, n.is_folder DESC, n.updated_at DESC
-		LIMIT $7 OFFSET $8
+		LIMIT $8 OFFSET $9
 	`
 
-	rows, err := h.Pool.Query(r.Context(), selectSQL, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime, limit, offset)
+	rows, err := h.Pool.Query(r.Context(), selectSQL, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery, limit, offset)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search query failed")
 		return
@@ -2526,7 +2559,7 @@ func scanNodeRow(rows pgx.Rows, effPerm string) (models.Node, error) {
 	var isStarred bool
 	err := rows.Scan(
 		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
-		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
 		&isStarred,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,
@@ -2543,7 +2576,7 @@ func scanNodeRowWithRole(rows pgx.Rows) (models.Node, error) {
 	var effPerm string
 	err := rows.Scan(
 		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
-		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
 		&isStarred, &effPerm,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,

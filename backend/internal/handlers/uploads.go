@@ -520,34 +520,38 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	if jobs.IsPreviewableMime(sess.MimeType) {
 		thumbStatus = "pending"
 	}
+	scanStatus := "clean"
+	if h.Cfg != nil && h.Cfg.EnableAntivirus {
+		scanStatus = "pending"
+	}
 
 	var committed permissions.NodeRecord
 	if !replacing {
 		err = tx.QueryRow(r.Context(), `
-			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, created_by)
-			VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, $9)
+			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, scan_status, quarantined_at, created_by)
+			VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, $9, NULL, $10)
 			RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-			          sha256, current_version_id, thumbnail_status, created_by,
+			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
-		`, nodeID, sess.SpaceID, targetParentID, finalName, sess.MimeType, sess.TotalSize, shaHex, thumbStatus, sess.UserID).Scan(
+		`, nodeID, sess.SpaceID, targetParentID, finalName, sess.MimeType, sess.TotalSize, shaHex, thumbStatus, scanStatus, sess.UserID).Scan(
 			&committed.ID, &committed.SpaceID, &committed.ParentID, &committed.Name, &committed.IsFolder, &committed.MimeType, &committed.SizeBytes,
-			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.CreatedBy,
+			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.ScanStatus, &committed.QuarantinedAt, &committed.CreatedBy,
 			&committed.TrashedAt, &committed.TrashedBy, &committed.OriginalParentID, &committed.OriginalPath,
 			&committed.CreatedAt, &committed.UpdatedAt,
 		)
 	} else {
 		err = tx.QueryRow(r.Context(), `
 			UPDATE nodes
-			SET mime_type = $2, size_bytes = $3, sha256 = $4, thumbnail_status = $5, updated_at = NOW()
+			SET mime_type = $2, size_bytes = $3, sha256 = $4, thumbnail_status = $5, scan_status = $6, quarantined_at = NULL, updated_at = NOW()
 			WHERE id = $1
 			RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-			          sha256, current_version_id, thumbnail_status, created_by,
+			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
-		`, nodeID, sess.MimeType, sess.TotalSize, shaHex, thumbStatus).Scan(
+		`, nodeID, sess.MimeType, sess.TotalSize, shaHex, thumbStatus, scanStatus).Scan(
 			&committed.ID, &committed.SpaceID, &committed.ParentID, &committed.Name, &committed.IsFolder, &committed.MimeType, &committed.SizeBytes,
-			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.CreatedBy,
+			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.ScanStatus, &committed.QuarantinedAt, &committed.CreatedBy,
 			&committed.TrashedAt, &committed.TrashedBy, &committed.OriginalParentID, &committed.OriginalPath,
 			&committed.CreatedAt, &committed.UpdatedAt,
 		)
@@ -604,8 +608,11 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if thumbStatus == "pending" {
+	if thumbStatus == "pending" && h.Jobs != nil {
 		_ = h.Jobs.EnqueueThumbnail(r.Context(), nodeID, versionID)
+	}
+	if scanStatus == "pending" && h.Jobs != nil {
+		_ = h.Jobs.EnqueueClamAVScan(r.Context(), nodeID, versionID)
 	}
 	isFolder := false
 	h.publishNodeEvent(r.Context(), eventName, committed.SpaceID, committed.ID, committed.ParentID, &isFolder, committed.Name, nil)
@@ -665,6 +672,39 @@ func (h *Handler) authorizeUploadSession(w http.ResponseWriter, r *http.Request)
 		}
 		if claims.Subject != out.UserID.String() {
 			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Upload session belongs to another user")
+			return out, false
+		}
+		var isActive bool
+		if err := h.Pool.QueryRow(r.Context(), `SELECT is_active FROM users WHERE id = $1`, *out.UserID).Scan(&isActive); err != nil || !isActive {
+			models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or does not exist")
+			return out, false
+		}
+		if claims.SessionID == "" {
+			models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Token missing session identifier")
+			return out, false
+		}
+		sid, err := uuid.Parse(claims.SessionID)
+		if err != nil {
+			models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid session identifier")
+			return out, false
+		}
+		idleSeconds := int64(6 * 3600)
+		if h.Cfg != nil && h.Cfg.SessionIdleTimeoutHours > 0 {
+			idleSeconds = int64(h.Cfg.SessionIdleTimeoutHours) * 3600
+		}
+		var sessionValid bool
+		err = h.Pool.QueryRow(r.Context(), `
+			SELECT EXISTS(
+				SELECT 1 FROM user_sessions
+				WHERE id = $1
+				  AND user_id = $2
+				  AND revoked_at IS NULL
+				  AND absolute_expires_at > NOW()
+				  AND last_active_at + ($3 * INTERVAL '1 second') > NOW()
+			)
+		`, sid, *out.UserID, idleSeconds).Scan(&sessionValid)
+		if err != nil || !sessionValid {
+			models.WriteError(w, http.StatusUnauthorized, "SESSION_EXPIRED", "Session has been revoked or expired")
 			return out, false
 		}
 		return out, true

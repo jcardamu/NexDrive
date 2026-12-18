@@ -1,0 +1,126 @@
+package security
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Severity string
+
+const (
+	SeverityInfo     Severity = "INFO"
+	SeverityLow      Severity = "LOW"
+	SeverityMedium   Severity = "MEDIUM"
+	SeverityHigh     Severity = "HIGH"
+	SeverityCritical Severity = "CRITICAL"
+)
+
+const (
+	EventLoginSuccess       = "LOGIN_SUCCESS"
+	EventLoginFailed        = "LOGIN_FAILED"
+	EventAccountLocked      = "ACCOUNT_LOCKED"
+	EventAccountUnlocked    = "ACCOUNT_UNLOCKED"
+	EventSessionRevoked     = "SESSION_REVOKED"
+	EventTokenReuseDetected = "TOKEN_REUSE_DETECTED"
+	Event2FAEnabled         = "2FA_ENABLED"
+	Event2FADisabled        = "2FA_DISABLED"
+	EventPasswordChanged    = "PASSWORD_CHANGED"
+	EventPublicShareCreated = "PUBLIC_SHARE_CREATED"
+	EventPublicShareLocked  = "PUBLIC_SHARE_LOCKED"
+	EventPermissionChanged  = "PERMISSION_CHANGED"
+	EventAdminAction        = "ADMIN_ACTION"
+	EventMassDelete         = "MASS_DELETE"
+)
+
+// AuditEvent represents a single immutable security audit log entry.
+type AuditEvent struct {
+	ID             uuid.UUID      `json:"id"`
+	Timestamp      time.Time      `json:"timestamp"`
+	Severity       Severity       `json:"severity"`
+	EventType      string         `json:"event_type"`
+	ActorUserID    *uuid.UUID     `json:"actor_user_id"`
+	TargetResource string         `json:"target_resource"`
+	IPAddress      string         `json:"ip_address"`
+	UserAgent      string         `json:"user_agent"`
+	Metadata       map[string]any `json:"metadata"`
+}
+
+// AuditLogger persists structured security events to PostgreSQL and triggers async webhooks.
+type AuditLogger struct {
+	pool     *pgxpool.Pool
+	notifier *WebhookNotifier
+}
+
+// NewAuditLogger creates an AuditLogger backed by pool and optional notifier.
+func NewAuditLogger(pool *pgxpool.Pool, notifier *WebhookNotifier) *AuditLogger {
+	return &AuditLogger{
+		pool:     pool,
+		notifier: notifier,
+	}
+}
+
+// Log persists evt into security_audit_logs and triggers WebhookNotifier when Severity is HIGH or CRITICAL.
+func (a *AuditLogger) Log(ctx context.Context, evt AuditEvent) error {
+	if a == nil {
+		return nil
+	}
+	if evt.ID == uuid.Nil {
+		evt.ID = uuid.New()
+	}
+	if evt.Timestamp.IsZero() {
+		evt.Timestamp = time.Now().UTC()
+	}
+	if evt.Severity == "" {
+		evt.Severity = defaultSeverityForEvent(evt.EventType)
+	}
+	if evt.Metadata == nil {
+		evt.Metadata = map[string]any{}
+	}
+
+	metaRaw, err := json.Marshal(evt.Metadata)
+	if err != nil {
+		metaRaw = []byte("{}")
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if a.pool != nil {
+		_, err := a.pool.Exec(ctx, `
+			INSERT INTO security_audit_logs (
+				id, timestamp, severity, event_type, actor_user_id, target_resource, ip_address, user_agent, metadata_json
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`, evt.ID, evt.Timestamp, string(evt.Severity), evt.EventType, evt.ActorUserID, evt.TargetResource, evt.IPAddress, evt.UserAgent, metaRaw)
+		if err != nil {
+			slog.Warn("failed to persist security audit log", "event_type", evt.EventType, "err", err)
+			return err
+		}
+	}
+
+	if a.notifier != nil && (evt.Severity == SeverityHigh || evt.Severity == SeverityCritical) {
+		a.notifier.Notify(evt)
+	}
+	return nil
+}
+
+func defaultSeverityForEvent(eventType string) Severity {
+	switch eventType {
+	case EventTokenReuseDetected:
+		return SeverityCritical
+	case EventAccountLocked, EventPublicShareLocked, Event2FADisabled, EventMassDelete:
+		return SeverityHigh
+	case EventLoginFailed, Event2FAEnabled, EventPasswordChanged, EventPermissionChanged, EventAdminAction:
+		return SeverityMedium
+	case EventSessionRevoked, EventAccountUnlocked:
+		return SeverityLow
+	default:
+		return SeverityInfo
+	}
+}

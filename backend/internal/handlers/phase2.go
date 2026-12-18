@@ -2,9 +2,12 @@ package handlers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -22,6 +25,7 @@ import (
 var (
 	phase2PageRangeRe = regexp.MustCompile(`^[0-9,\-\s]+$`)
 	phase2OcrLangsRe  = regexp.MustCompile(`^[a-zA-Z0-9_+]{2,64}$`)
+	svgEventAttrRe    = regexp.MustCompile(`(?i)(?:^|[\s/"'>])on[a-z]{2,32}\s*=`)
 )
 
 // -----------------------------------------------------------------------------
@@ -76,6 +80,10 @@ func (h *Handler) CreateSignature(w http.ResponseWriter, r *http.Request) {
 		!strings.HasPrefix(dataURL, "data:image/svg+xml,") &&
 		!strings.HasPrefix(dataURL, "data:image/webp;base64,") {
 		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "data_url must be a valid PNG, SVG, or WebP data URL")
+		return
+	}
+	if err := validateSignatureSVG(dataURL); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
 	}
 
@@ -563,6 +571,10 @@ func (h *Handler) ArchiveCompress(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot read input node")
 			return
 		}
+		if node.ScanStatus == "infected" {
+			models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+			return
+		}
 		if i == 0 {
 			firstNode = node
 		}
@@ -652,6 +664,10 @@ func (h *Handler) requireReadableFile(w http.ResponseWriter, r *http.Request, us
 	}
 	if !capab.CanRead || node.TrashedAt != nil {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot read input node")
+		return node, false
+	}
+	if node.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
 		return node, false
 	}
 	if node.IsFolder || node.CurrentVersionID == nil {
@@ -792,4 +808,60 @@ func (h *Handler) enqueuePhase2Job(w http.ResponseWriter, r *http.Request, userI
 		})
 	}
 	return j, true
+}
+
+func validateSignatureSVG(dataURL string) error {
+	var svgRaw string
+	switch {
+	case strings.HasPrefix(dataURL, "data:image/svg+xml;base64,"):
+		encoded := strings.TrimPrefix(dataURL, "data:image/svg+xml;base64,")
+		b, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			b, err = base64.RawStdEncoding.DecodeString(encoded)
+			if err != nil {
+				return errors.New("invalid base64 SVG signature payload")
+			}
+		}
+		svgRaw = string(b)
+	case strings.HasPrefix(dataURL, "data:image/svg+xml,"):
+		encoded := strings.TrimPrefix(dataURL, "data:image/svg+xml,")
+		decoded, err := url.PathUnescape(encoded)
+		if err != nil {
+			return errors.New("invalid URL-encoded SVG signature payload")
+		}
+		svgRaw = decoded
+	default:
+		return nil
+	}
+
+	return ValidateSafeSVG(svgRaw)
+}
+
+// ValidateSafeSVG rejects SVG payloads containing scripts, event handlers, or dangerous active elements.
+func ValidateSafeSVG(raw string) error {
+	// Check both raw and HTML-entity-unescaped forms to defeat obfuscation like &#x3c;script or jav&#x61;script:.
+	cleaned := strings.ReplaceAll(raw, "\x00", "")
+	unescaped := strings.ReplaceAll(html.UnescapeString(cleaned), "\x00", "")
+
+	for _, candidate := range []string{cleaned, unescaped} {
+		lower := strings.ToLower(candidate)
+		if !strings.Contains(lower, "<svg") || strings.Contains(lower, "<html") {
+			return errors.New("SVG payload must contain a valid <svg> root")
+		}
+		for _, forbidden := range []string{
+			"<script", "</script",
+			"javascript:", "vbscript:", "data:text/html",
+			"<foreignobject", "<iframe", "<object", "<embed",
+			"<applet", "<meta", "<base", "<form",
+			"<set ", "<animate",
+		} {
+			if strings.Contains(lower, forbidden) {
+				return errors.New("SVG signature contains disallowed executable or active content")
+			}
+		}
+		if svgEventAttrRe.MatchString(candidate) {
+			return errors.New("SVG signature contains disallowed event handler attributes")
+		}
+	}
+	return nil
 }

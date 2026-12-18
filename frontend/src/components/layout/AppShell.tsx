@@ -3,10 +3,12 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
+  AlertTriangle,
   Clock,
   Cloud,
   FolderPlus,
   HardDrive,
+  Lock,
   LogOut,
   Menu,
   Monitor,
@@ -68,6 +70,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const user = useAuthStore((s) => s.user);
   const systemStatus = useAuthStore((s) => s.systemStatus);
+  const requires2FASetup = useAuthStore((s) => s.requires2FASetup);
   const clearAuth = useAuthStore((s) => s.clearAuth);
 
   const { mode: themeMode, cycleMode } = useThemeStore();
@@ -466,6 +469,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <UserIcon className="w-3.5 h-3.5" />
                     <span>Mi perfil</span>
                   </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={() => navigate('/settings/security')}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Seguridad y 2FA</span>
+                  </DropdownMenu.Item>
                   {user?.role === 'admin' && (
                     <DropdownMenu.Item
                       onSelect={() => navigate('/admin')}
@@ -488,6 +498,25 @@ export const AppShell: React.FC<AppShellProps> = ({
             </DropdownMenu.Root>
           </div>
         </header>
+
+        {/* 2FA Setup Required Banner */}
+        {requires2FASetup && !user?.totp_enabled && location.pathname !== '/settings/security' && (
+          <div className="bg-amber-500/10 border-b border-amber-500/25 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>
+                Tu cuenta requiere activar la autenticación en dos pasos (2FA) para cumplir con la política de seguridad.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/settings/security')}
+              className="px-3 py-1 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition-colors"
+            >
+              Configurar 2FA ahora
+            </button>
+          </div>
+        )}
 
         {/* View Content */}
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden">

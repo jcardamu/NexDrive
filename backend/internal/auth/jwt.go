@@ -14,16 +14,24 @@ import (
 )
 
 const (
-	AccessTokenTTL  = 15 * time.Minute
-	RefreshTokenTTL = 30 * 24 * time.Hour
-	PublicTokenTTL  = 4 * time.Hour
-	jwtIssuer       = "nexdrive"
+	AccessTokenTTL    = 15 * time.Minute
+	RefreshTokenTTL   = 30 * 24 * time.Hour
+	PublicTokenTTL    = 4 * time.Hour
+	ChallengeTokenTTL = 5 * time.Minute
+	jwtIssuer         = "nexdrive"
 )
 
 // AccessClaims are the HS256 JWT claims for authenticated users.
 type AccessClaims struct {
-	Role  string `json:"role"`
-	Email string `json:"email"`
+	Role      string `json:"role"`
+	Email     string `json:"email"`
+	SessionID string `json:"sid,omitempty"`
+	jwt.RegisteredClaims
+}
+
+// ChallengeClaims are the short-lived HS256 JWT claims for 2FA verification.
+type ChallengeClaims struct {
+	Typ string `json:"typ"`
 	jwt.RegisteredClaims
 }
 
@@ -35,7 +43,7 @@ type PublicClaims struct {
 	jwt.RegisteredClaims
 }
 
-// JWTManager signs and verifies access and public-link tokens.
+// JWTManager signs and verifies access, 2FA challenge, and public-link tokens.
 type JWTManager struct {
 	secret []byte
 }
@@ -44,16 +52,28 @@ func NewJWTManager(secret string) *JWTManager {
 	return &JWTManager{secret: []byte(secret)}
 }
 
-func (m *JWTManager) GenerateAccessToken(userID uuid.UUID, role, email string) (string, error) {
+func (m *JWTManager) GenerateAccessToken(userID uuid.UUID, role, email string, sessionID ...uuid.UUID) (string, error) {
+	return m.GenerateAccessTokenWithTTL(userID, role, email, AccessTokenTTL, sessionID...)
+}
+
+func (m *JWTManager) GenerateAccessTokenWithTTL(userID uuid.UUID, role, email string, ttl time.Duration, sessionID ...uuid.UUID) (string, error) {
+	if ttl <= 0 {
+		ttl = AccessTokenTTL
+	}
 	now := time.Now().UTC()
+	var sid string
+	if len(sessionID) > 0 && sessionID[0] != uuid.Nil {
+		sid = sessionID[0].String()
+	}
 	claims := AccessClaims{
-		Role:  role,
-		Email: email,
+		Role:      role,
+		Email:     email,
+		SessionID: sid,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Subject:   userID.String(),
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(AccessTokenTTL)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -74,7 +94,45 @@ func (m *JWTManager) ParseAccessToken(tokenStr string) (*AccessClaims, error) {
 	if _, err := uuid.Parse(claims.Subject); err != nil {
 		return nil, errors.New("invalid token subject")
 	}
+	if claims.SessionID != "" {
+		if _, err := uuid.Parse(claims.SessionID); err != nil {
+			return nil, errors.New("invalid session id claim")
+		}
+	}
 	return claims, nil
+}
+
+func (m *JWTManager) GenerateChallengeToken(userID uuid.UUID) (string, error) {
+	now := time.Now().UTC()
+	claims := ChallengeClaims{
+		Typ: "2fa_challenge",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    jwtIssuer,
+			Subject:   userID.String(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ChallengeTokenTTL)),
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return tok.SignedString(m.secret)
+}
+
+func (m *JWTManager) ParseChallengeToken(tokenStr string) (uuid.UUID, error) {
+	claims := &ChallengeClaims{}
+	tok, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok || t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return m.secret, nil
+	}, jwt.WithIssuer(jwtIssuer))
+	if err != nil || !tok.Valid || claims.Typ != "2fa_challenge" {
+		return uuid.Nil, errors.New("invalid or expired 2fa challenge token")
+	}
+	uid, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return uuid.Nil, errors.New("invalid challenge token subject")
+	}
+	return uid, nil
 }
 
 func (m *JWTManager) GeneratePublicToken(linkID uuid.UUID, linkToken string) (string, error) {

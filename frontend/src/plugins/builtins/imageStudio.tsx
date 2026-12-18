@@ -23,9 +23,9 @@ export const imageStudioPlugin: FilePlugin = {
   version: '2.0.0',
   icon: 'SlidersHorizontal',
   kind: 'editor',
-  mimeTypes: ['image/*'],
-  mimePatterns: ['image/*'],
-  extensions: ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.svg'],
+  mimeTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/gif', 'image/avif'],
+  mimePatterns: ['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/gif', 'image/avif'],
+  extensions: ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif'],
   priority: 90,
   Editor: ImageStudioEditor,
   actions: [

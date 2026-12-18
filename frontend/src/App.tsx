@@ -19,6 +19,8 @@ import { DrivePage } from '@/pages/DrivePage';
 import { SpacesPage } from '@/pages/SpacesPage';
 import { AdminPage } from '@/pages/AdminPage';
 import { PublicSharePage } from '@/pages/PublicSharePage';
+import { SecuritySettingsPage } from '@/pages/SecuritySettingsPage';
+import { GlobalSudoHost } from '@/components/security/SudoModal';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -214,8 +216,17 @@ export const App: React.FC = () => {
                 </RequireAuth>
               }
             />
+            <Route
+              path="/settings/security"
+              element={
+                <RequireAuth>
+                  <SecuritySettingsPage />
+                </RequireAuth>
+              }
+            />
             <Route path="*" element={<Navigate to="/drive" replace />} />
           </Routes>
+          <GlobalSudoHost />
         </BootstrapGate>
       </BrowserRouter>
       <Toaster richColors position="bottom-left" />

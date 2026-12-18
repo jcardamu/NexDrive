@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -15,25 +17,27 @@ import (
 	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
 )
 
 func (h *Handler) SearchUsers(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if q == "" {
-		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "q query parameter is required")
+	if len([]rune(q)) < 2 {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "q must be at least 2 characters")
 		return
 	}
 	limit, _ := parsePagination(r, 10, 50)
+	escaped := escapeLikePattern(q)
 
 	rows, err := h.Pool.Query(r.Context(), `
 		SELECT id, email, name
 		FROM users
 		WHERE is_active = TRUE
-		  AND (email ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
+		  AND (email ILIKE '%' || $1 || '%' ESCAPE '\' OR name ILIKE '%' || $1 || '%' ESCAPE '\')
 		ORDER BY LOWER(name) ASC
 		LIMIT $2
-	`, q, limit)
+	`, escaped, limit)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to search users")
 		return
@@ -152,6 +156,12 @@ func (h *Handler) CreateNodeShare(w http.ResponseWriter, r *http.Request) {
 	}
 	share.SharedWithUser = &us
 	h.logActivity(r.Context(), h.Pool, &node.SpaceID, &node.ID, &u.ID, "node.shared", map[string]any{"shared_with": us.Email, "permission": req.Permission})
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "node:"+nodeID.String(), map[string]any{
+		"action":              "node_share_created",
+		"share_id":            share.ID.String(),
+		"shared_with_user_id": req.SharedWithUserID.String(),
+		"permission":          req.Permission,
+	})
 	models.WriteJSON(w, http.StatusCreated, share)
 }
 
@@ -209,6 +219,11 @@ func (h *Handler) UpdateNodeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	share.SharedWithUser = &us
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "node:"+nodeID.String(), map[string]any{
+		"action":     "node_share_updated",
+		"share_id":   share.ID.String(),
+		"permission": req.Permission,
+	})
 	models.WriteJSON(w, http.StatusOK, share)
 }
 
@@ -240,6 +255,10 @@ func (h *Handler) DeleteNodeShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _ = h.Pool.Exec(r.Context(), `DELETE FROM node_shares WHERE id = $1`, shareID)
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "node:"+nodeID.String(), map[string]any{
+		"action":   "node_share_deleted",
+		"share_id": shareID.String(),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -314,6 +333,27 @@ func (h *Handler) CreateNodePublicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	settings, sErr := h.getSystemSettings(r.Context())
+	if sErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load system settings")
+		return
+	}
+	if settings.PublicLinkRequirePassword && (req.Password == nil || strings.TrimSpace(*req.Password) == "") {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "A password is required for public links by system policy")
+		return
+	}
+	if settings.PublicLinkMaxTTLDays != nil && *settings.PublicLinkMaxTTLDays > 0 {
+		maxExp := time.Now().UTC().Add(time.Duration(*settings.PublicLinkMaxTTLDays) * 24 * time.Hour)
+		if req.ExpiresAt == nil {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "An expiration timestamp is required by system public link policy")
+			return
+		}
+		if req.ExpiresAt.After(maxExp.Add(1 * time.Minute)) {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "expires_at exceeds the maximum allowed public link TTL")
+			return
+		}
+	}
+
 	var passHash *string
 	if req.Password != nil && *req.Password != "" {
 		if len(*req.Password) < 4 || len(*req.Password) > 128 {
@@ -348,6 +388,11 @@ func (h *Handler) CreateNodePublicLink(w http.ResponseWriter, r *http.Request) {
 	}
 	pl.URL = h.Cfg.PublicURL + "/s/" + pl.Token
 	h.logActivity(r.Context(), h.Pool, &node.SpaceID, &node.ID, &u.ID, "public_link.created", map[string]any{"permission": req.Permission})
+	h.emitAudit(r.Context(), r, security.SeverityInfo, security.EventPublicShareCreated, &u.ID, "node:"+nodeID.String(), map[string]any{
+		"link_id":      pl.ID.String(),
+		"permission":   req.Permission,
+		"has_password": pl.HasPassword,
+	})
 	models.WriteJSON(w, http.StatusCreated, pl)
 }
 
@@ -427,6 +472,23 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	settings, sErr := h.getSystemSettings(r.Context())
+	if sErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load system settings")
+		return
+	}
+	if settings.PublicLinkRequirePassword && cur.PasswordHash == nil {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "A password is required for public links by system policy")
+		return
+	}
+	if settings.PublicLinkMaxTTLDays != nil && *settings.PublicLinkMaxTTLDays > 0 {
+		maxExp := time.Now().UTC().Add(time.Duration(*settings.PublicLinkMaxTTLDays) * 24 * time.Hour)
+		if cur.ExpiresAt == nil || cur.ExpiresAt.After(maxExp.Add(1*time.Minute)) {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "expires_at exceeds the maximum allowed public link TTL")
+			return
+		}
+	}
+
 	var pl models.PublicLink
 	err = h.Pool.QueryRow(r.Context(), `
 		UPDATE public_links
@@ -441,6 +503,12 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pl.URL = h.Cfg.PublicURL + "/s/" + pl.Token
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "public_link:"+linkID.String(), map[string]any{
+		"action":       "public_link_updated",
+		"node_id":      cur.NodeID.String(),
+		"permission":   pl.Permission,
+		"has_password": pl.HasPassword,
+	})
 	models.WriteJSON(w, http.StatusOK, pl)
 }
 
@@ -472,6 +540,10 @@ func (h *Handler) DeletePublicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _ = h.Pool.Exec(r.Context(), `DELETE FROM public_links WHERE id = $1`, linkID)
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "public_link:"+linkID.String(), map[string]any{
+		"action":  "public_link_deleted",
+		"node_id": nodeID.String(),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -536,7 +608,7 @@ func (h *Handler) GetPublicLinkInfo(w http.ResponseWriter, r *http.Request) {
 		limit, offset := parsePagination(r, 100, 200)
 		rows, err := h.Pool.Query(r.Context(), `
 			SELECT id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-			       sha256, current_version_id, thumbnail_status, created_by,
+			       sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			       FALSE, trashed_at, trashed_by, original_parent_id, original_path,
 			       created_at, updated_at
 			FROM nodes
@@ -561,6 +633,19 @@ func (h *Handler) GetPublicLinkInfo(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) VerifyPublicLinkPassword(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
+	ip := requestIP(r)
+
+	if h.Lockout != nil {
+		st, lErr := h.Lockout.CheckShare(r.Context(), token, ip)
+		if lErr == nil && st.Locked {
+			w.Header().Set("Retry-After", strconv.Itoa(st.RetryAfterSeconds))
+			models.WriteError(w, http.StatusTooManyRequests, "PUBLIC_SHARE_LOCKED", "Too many failed password attempts; please try again later", map[string]any{
+				"retry_after_seconds": st.RetryAfterSeconds,
+			})
+			return
+		}
+	}
+
 	link, _, _, err := h.Perm.CheckPublicLink(r.Context(), token, nil, "")
 	if err != nil {
 		writePermError(w, err)
@@ -576,9 +661,29 @@ func (h *Handler) VerifyPublicLinkPassword(w http.ResponseWriter, r *http.Reques
 	if link.PasswordHash != nil {
 		ok, err := auth.VerifyPassword(req.Password, *link.PasswordHash)
 		if err != nil || !ok {
+			if h.Lockout != nil {
+				st, lErr := h.Lockout.RecordShareFailure(r.Context(), token, ip)
+				if lErr == nil && st.Locked {
+					h.emitAudit(r.Context(), r, security.SeverityHigh, security.EventPublicShareLocked, nil, "public_link:"+link.ID.String(), map[string]any{
+						"token":               token,
+						"escalation_count":    st.EscalationCount,
+						"retry_after_seconds": st.RetryAfterSeconds,
+						"reason":              st.Reason,
+					})
+					w.Header().Set("Retry-After", strconv.Itoa(st.RetryAfterSeconds))
+					models.WriteError(w, http.StatusTooManyRequests, "PUBLIC_SHARE_LOCKED", "Too many failed password attempts; share link temporarily locked", map[string]any{
+						"retry_after_seconds": st.RetryAfterSeconds,
+					})
+					return
+				}
+			}
 			models.WriteError(w, http.StatusUnauthorized, "INVALID_PASSWORD", "Incorrect share password")
 			return
 		}
+	}
+
+	if h.Lockout != nil {
+		_ = h.Lockout.ResetShare(r.Context(), token, ip)
 	}
 
 	pubTok, err := h.JWT.GeneratePublicToken(link.ID, link.Token)
@@ -627,6 +732,11 @@ func (h *Handler) DownloadPublicLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target = loaded
+	}
+
+	if target.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+		return
 	}
 
 	rangeHdr := r.Header.Get("Range")
@@ -704,6 +814,10 @@ func (h *Handler) GetPublicLinkThumbnail(w http.ResponseWriter, r *http.Request)
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail unavailable")
 		return
 	}
+	if target.ScanStatus == "infected" {
+		models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+		return
+	}
 	thumbPath, err := h.Storage.ThumbnailPath(target.ID, *target.CurrentVersionID)
 	if err != nil {
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail invalid")
@@ -755,13 +869,13 @@ func (h *Handler) loadNodeRecord(ctx context.Context, nodeID uuid.UUID) (permiss
 	var n permissions.NodeRecord
 	err := h.Pool.QueryRow(ctx, `
 		SELECT id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
-		       sha256, current_version_id, thumbnail_status, created_by,
+		       sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 		       trashed_at, trashed_by, original_parent_id, original_path,
 		       created_at, updated_at
 		FROM nodes WHERE id = $1
 	`, nodeID).Scan(
 		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
-		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.CreatedBy,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,
 	)

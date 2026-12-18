@@ -17,7 +17,6 @@ RUN apk add --no-cache \
     tzdata \
     poppler-utils \
     libwebp-tools \
-    su-exec \
     wget \
   && addgroup -g 1000 -S nexdrive \
   && adduser -u 1000 -S -G nexdrive -h /home/nexdrive -s /sbin/nologin nexdrive \
@@ -29,6 +28,8 @@ COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/entrypoint.sh
 
 EXPOSE 8080
+
+USER 1000:1000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=5 \
   CMD wget -qO- "http://127.0.0.1:${APP_PORT:-8080}/api/v1/health" >/dev/null || exit 1

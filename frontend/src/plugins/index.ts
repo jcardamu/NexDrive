@@ -5,6 +5,7 @@ import { pdfViewerPlugin } from './builtins/pdfViewer';
 import { pdfStudioPlugin } from './builtins/pdfStudio';
 import { mediaViewerPlugin } from './builtins/mediaViewer';
 import { codeTextViewerPlugin } from './builtins/codeTextViewer';
+import { safeWebViewerPlugin } from './builtins/safeWebViewer';
 import { fallbackViewerPlugin } from './builtins/fallbackViewer';
 
 let registered = false;
@@ -17,6 +18,7 @@ export function registerBuiltinPlugins(): void {
   pluginRegistry.register(pdfViewerPlugin);
   pluginRegistry.register(pdfStudioPlugin);
   pluginRegistry.register(mediaViewerPlugin);
+  pluginRegistry.register(safeWebViewerPlugin);
   pluginRegistry.register(codeTextViewerPlugin);
   pluginRegistry.register(fallbackViewerPlugin);
 }

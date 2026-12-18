@@ -91,6 +91,10 @@ func (h *Handler) CreateJob(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Cannot access input node")
 			return
 		}
+		if node.ScanStatus == "infected" {
+			models.WriteError(w, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection")
+			return
+		}
 	}
 
 	payloadMap := req.PayloadJSON
@@ -168,7 +172,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load job")
 		return
 	}
-	if j.UserID != nil && *j.UserID != u.ID && u.Role != "admin" {
+	if (j.UserID == nil && u.Role != "admin") || (j.UserID != nil && *j.UserID != u.ID && u.Role != "admin") {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Job belongs to another user")
 		return
 	}
@@ -193,7 +197,7 @@ func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load job")
 		return
 	}
-	if ownerID != nil && *ownerID != u.ID && u.Role != "admin" {
+	if (ownerID == nil && u.Role != "admin") || (ownerID != nil && *ownerID != u.ID && u.Role != "admin") {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Job belongs to another user")
 		return
 	}

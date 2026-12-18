@@ -12,6 +12,7 @@ import (
 	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/permissions"
+	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
 )
 
@@ -20,24 +21,25 @@ var slugRegex = regexp.MustCompile(`^[a-z0-9-]+$`)
 func (h *Handler) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	limit, offset := parsePagination(r, 50, 200)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	escaped := escapeLikePattern(q)
 
 	var total int64
 	err := h.Pool.QueryRow(r.Context(), `
 		SELECT COUNT(*) FROM users
-		WHERE ($1 = '' OR email ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
-	`, q).Scan(&total)
+		WHERE ($1 = '' OR email ILIKE '%' || $2 || '%' ESCAPE '\' OR name ILIKE '%' || $2 || '%' ESCAPE '\')
+	`, q, escaped).Scan(&total)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count users")
 		return
 	}
 
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, created_at, updated_at
+		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
 		FROM users
-		WHERE ($1 = '' OR email ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
+		WHERE ($1 = '' OR email ILIKE '%' || $2 || '%' ESCAPE '\' OR name ILIKE '%' || $2 || '%' ESCAPE '\')
 		ORDER BY created_at DESC
-		LIMIT $2 OFFSET $3
-	`, q, limit, offset)
+		LIMIT $3 OFFSET $4
+	`, q, escaped, limit, offset)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query users")
 		return
@@ -47,7 +49,7 @@ func (h *Handler) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	items := make([]models.User, 0)
 	for rows.Next() {
 		var u models.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.TOTPEnabled, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan user")
 			return
 		}
@@ -65,6 +67,7 @@ func (h *Handler) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CreateAdminUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
 	var req models.AdminCreateUserRequest
 	if err := models.DecodeJSON(w, r, &req); err != nil {
 		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -75,6 +78,16 @@ func (h *Handler) CreateAdminUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
+	}
+	if h.Passwords != nil {
+		minLen := 0
+		if h.Cfg != nil && h.Cfg.PasswordMinLength > 0 {
+			minLen = h.Cfg.PasswordMinLength
+		}
+		if pErr := h.Passwords.Validate(req.Password, email, name, minLen); pErr != nil {
+			models.WriteError(w, http.StatusBadRequest, "WEAK_PASSWORD", pErr.Error())
+			return
+		}
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
@@ -115,10 +128,10 @@ func (h *Handler) CreateAdminUser(w http.ResponseWriter, r *http.Request) {
 	err = tx.QueryRow(r.Context(), `
 		INSERT INTO users (id, email, name, password_hash, role, is_active, storage_quota_bytes)
 		VALUES ($1, $2, $3, $4, $5, TRUE, $6)
-		RETURNING id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, created_at, updated_at
+		RETURNING id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
 	`, uid, email, name, hash, role, quota).Scan(
 		&user.ID, &user.Email, &user.Name, &user.Role, &user.IsActive,
-		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.CreatedAt, &user.UpdatedAt,
+		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -141,10 +154,16 @@ func (h *Handler) CreateAdminUser(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit user")
 		return
 	}
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "user:"+user.ID.String(), map[string]any{
+		"action": "admin_create_user",
+		"email":  user.Email,
+		"role":   user.Role,
+	})
 	models.WriteJSON(w, http.StatusCreated, user)
 }
 
 func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
 	targetID, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
@@ -162,13 +181,13 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	var name, role, passHash string
+	var email, name, role, passHash string
 	var isActive bool
 	var quota *int64
 	err = tx.QueryRow(r.Context(), `
-		SELECT name, role, is_active, storage_quota_bytes, password_hash
+		SELECT email, name, role, is_active, storage_quota_bytes, password_hash
 		FROM users WHERE id = $1 FOR UPDATE
-	`, targetID).Scan(&name, &role, &isActive, &quota, &passHash)
+	`, targetID).Scan(&email, &name, &role, &isActive, &quota, &passHash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "User not found")
@@ -177,6 +196,9 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load user")
 		return
 	}
+
+	prevIsActive := isActive
+	passwordChanged := false
 
 	if req.Name != nil {
 		t := strings.TrimSpace(*req.Name)
@@ -209,7 +231,16 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Password != nil {
-		if len(*req.Password) < 8 || len(*req.Password) > 256 {
+		if h.Passwords != nil {
+			minLen := 0
+			if h.Cfg != nil && h.Cfg.PasswordMinLength > 0 {
+				minLen = h.Cfg.PasswordMinLength
+			}
+			if pErr := h.Passwords.Validate(*req.Password, email, name, minLen); pErr != nil {
+				models.WriteError(w, http.StatusBadRequest, "WEAK_PASSWORD", pErr.Error())
+				return
+			}
+		} else if len(*req.Password) < 8 || len(*req.Password) > 256 {
 			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "password must be 8..256 characters")
 			return
 		}
@@ -219,6 +250,7 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		passHash = hVal
+		passwordChanged = true
 	}
 
 	var user models.User
@@ -226,20 +258,31 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		UPDATE users
 		SET name = $2, role = $3, is_active = $4, storage_quota_bytes = $5, password_hash = $6, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, created_at, updated_at
+		RETURNING id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
 	`, targetID, name, role, isActive, quota, passHash).Scan(
 		&user.ID, &user.Email, &user.Name, &user.Role, &user.IsActive,
-		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.CreatedAt, &user.UpdatedAt,
+		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update user")
 		return
 	}
 
+	if passwordChanged || (prevIsActive && !isActive) {
+		_, _ = tx.Exec(r.Context(), `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, targetID)
+		_, _ = tx.Exec(r.Context(), `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, targetID)
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit user update")
 		return
 	}
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "user:"+user.ID.String(), map[string]any{
+		"action":           "admin_update_user",
+		"role":             user.Role,
+		"is_active":        user.IsActive,
+		"password_changed": passwordChanged,
+	})
 	models.WriteJSON(w, http.StatusOK, user)
 }
 
@@ -380,6 +423,9 @@ func (h *Handler) DeleteAdminUser(w http.ResponseWriter, r *http.Request) {
 	for _, sd := range ownedSpaceDirs {
 		h.Storage.DeleteSpaceDir(sd.root, sd.id)
 	}
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "user:"+targetID.String(), map[string]any{
+		"action": "admin_delete_user",
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -393,6 +439,12 @@ func (h *Handler) GetAdminSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) UpdateAdminSettings(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	if !h.requireSudo(r.Context(), actor.SessionID) {
+		models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Sudo mode verification is required to modify system settings")
+		return
+	}
+
 	var req models.UpdateSystemSettingsRequest
 	if err := models.DecodeJSON(w, r, &req); err != nil {
 		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -429,19 +481,61 @@ func (h *Handler) UpdateAdminSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		cur.TrashRetentionDays = *req.TrashRetentionDays
 	}
+	if req.Require2FAForAdmins != nil {
+		cur.Require2FAForAdmins = *req.Require2FAForAdmins
+	}
+	if req.Require2FAForAll != nil {
+		cur.Require2FAForAll = *req.Require2FAForAll
+	}
+	if req.PublicLinkMaxTTLDays.Set {
+		if !req.PublicLinkMaxTTLDays.Valid {
+			cur.PublicLinkMaxTTLDays = nil
+		} else {
+			if req.PublicLinkMaxTTLDays.Value < 1 {
+				models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "public_link_max_ttl_days must be >= 1")
+				return
+			}
+			v := req.PublicLinkMaxTTLDays.Value
+			cur.PublicLinkMaxTTLDays = &v
+		}
+	}
+	if req.PublicLinkRequirePassword != nil {
+		cur.PublicLinkRequirePassword = *req.PublicLinkRequirePassword
+	}
 
 	err = h.Pool.QueryRow(r.Context(), `
 		UPDATE system_settings
-		SET registration_open = $1, default_quota_bytes = $2, max_upload_chunk_mb = $3, trash_retention_days = $4, updated_at = NOW()
+		SET registration_open = $1,
+		    default_quota_bytes = $2,
+		    max_upload_chunk_mb = $3,
+		    trash_retention_days = $4,
+		    require_2fa_for_admins = $5,
+		    require_2fa_for_all = $6,
+		    public_link_max_ttl_days = $7,
+		    public_link_require_password = $8,
+		    updated_at = NOW()
 		WHERE id = 1
-		RETURNING registration_open, default_quota_bytes, max_upload_chunk_mb, trash_retention_days, updated_at
-	`, cur.RegistrationOpen, cur.DefaultQuotaBytes, cur.MaxUploadChunkMB, cur.TrashRetentionDays).Scan(
-		&cur.RegistrationOpen, &cur.DefaultQuotaBytes, &cur.MaxUploadChunkMB, &cur.TrashRetentionDays, &cur.UpdatedAt,
+		RETURNING registration_open, default_quota_bytes, max_upload_chunk_mb, trash_retention_days,
+		          require_2fa_for_admins, require_2fa_for_all, public_link_max_ttl_days, public_link_require_password,
+		          updated_at
+	`, cur.RegistrationOpen, cur.DefaultQuotaBytes, cur.MaxUploadChunkMB, cur.TrashRetentionDays,
+		cur.Require2FAForAdmins, cur.Require2FAForAll, cur.PublicLinkMaxTTLDays, cur.PublicLinkRequirePassword).Scan(
+		&cur.RegistrationOpen, &cur.DefaultQuotaBytes, &cur.MaxUploadChunkMB, &cur.TrashRetentionDays,
+		&cur.Require2FAForAdmins, &cur.Require2FAForAll, &cur.PublicLinkMaxTTLDays, &cur.PublicLinkRequirePassword,
+		&cur.UpdatedAt,
 	)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update system settings")
 		return
 	}
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "system_settings", map[string]any{
+		"action":                       "update_system_settings",
+		"registration_open":            cur.RegistrationOpen,
+		"require_2fa_for_admins":       cur.Require2FAForAdmins,
+		"require_2fa_for_all":          cur.Require2FAForAll,
+		"public_link_max_ttl_days":     cur.PublicLinkMaxTTLDays,
+		"public_link_require_password": cur.PublicLinkRequirePassword,
+	})
 	models.WriteJSON(w, http.StatusOK, cur)
 }
 
@@ -840,6 +934,11 @@ func (h *Handler) AddSpaceMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.User = target
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "space:"+spaceID.String(), map[string]any{
+		"action":         "space_member_added",
+		"target_user_id": req.UserID.String(),
+		"role":           req.Role,
+	})
 	models.WriteJSON(w, http.StatusCreated, m)
 }
 
@@ -902,6 +1001,11 @@ func (h *Handler) UpdateSpaceMember(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update member")
 		return
 	}
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "space:"+spaceID.String(), map[string]any{
+		"action":         "space_member_updated",
+		"target_user_id": targetUID.String(),
+		"role":           req.Role,
+	})
 	models.WriteJSON(w, http.StatusOK, m)
 }
 
@@ -945,6 +1049,10 @@ func (h *Handler) RemoveSpaceMember(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Space member not found")
 		return
 	}
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "space:"+spaceID.String(), map[string]any{
+		"action":         "space_member_removed",
+		"target_user_id": targetUID.String(),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

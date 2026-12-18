@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nexdrive/backend/internal/config"
+	"github.com/nexdrive/backend/internal/security"
 )
 
 //go:embed migrations/*.sql
@@ -101,8 +102,18 @@ func EnsureBootstrap(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config
 	}
 
 	if userCount == 0 && cfg.InitialAdminEmail != "" && cfg.InitialAdminPassword != "" {
-		if len(cfg.InitialAdminPassword) < 8 {
-			return fmt.Errorf("INITIAL_ADMIN_PASSWORD must be at least 8 characters")
+		email := strings.ToLower(strings.TrimSpace(cfg.InitialAdminEmail))
+		name := strings.SplitN(email, "@", 2)[0]
+		if name == "" {
+			name = "Admin"
+		}
+		minLen := cfg.PasswordMinLength
+		if minLen <= 0 {
+			minLen = 12
+		}
+		policy := security.NewPasswordPolicy(minLen)
+		if err := policy.Validate(cfg.InitialAdminPassword, email, name, minLen); err != nil {
+			return fmt.Errorf("INITIAL_ADMIN_PASSWORD policy check failed: %w", err)
 		}
 		hash, err := hashPassword(cfg.InitialAdminPassword)
 		if err != nil {
@@ -110,11 +121,6 @@ func EnsureBootstrap(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config
 		}
 
 		adminID := uuid.New()
-		email := strings.ToLower(strings.TrimSpace(cfg.InitialAdminEmail))
-		name := strings.SplitN(email, "@", 2)[0]
-		if name == "" {
-			name = "Admin"
-		}
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO users (id, email, name, password_hash, role, is_active, storage_quota_bytes)

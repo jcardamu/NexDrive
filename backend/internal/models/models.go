@@ -71,6 +71,7 @@ type User struct {
 	IsActive          bool      `json:"is_active"`
 	StorageQuotaBytes *int64    `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64     `json:"storage_used_bytes"`
+	TOTPEnabled       bool      `json:"totp_enabled"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -82,10 +83,81 @@ type UserSummary struct {
 }
 
 type AuthResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int    `json:"expires_in"`
-	User        User   `json:"user"`
+	AccessToken      string     `json:"access_token"`
+	TokenType        string     `json:"token_type"`
+	ExpiresIn        int        `json:"expires_in"`
+	User             User       `json:"user"`
+	Requires2FA      bool       `json:"requires_2fa,omitempty"`
+	ChallengeToken   string     `json:"challenge_token,omitempty"`
+	Requires2FASetup bool       `json:"requires_2fa_setup,omitempty"`
+	SessionExpiresAt *time.Time `json:"session_expires_at,omitempty"`
+	IdleTimeoutAt    *time.Time `json:"idle_timeout_at,omitempty"`
+}
+
+type TwoFactorChallengeResponse struct {
+	Requires2FA    bool   `json:"requires_2fa"`
+	ChallengeToken string `json:"challenge_token"`
+	ExpiresIn      int    `json:"expires_in"`
+}
+
+type TwoFactorVerifyRequest struct {
+	ChallengeToken string `json:"challenge_token"`
+	Code           string `json:"code"`
+	RecoveryCode   string `json:"recovery_code"`
+}
+
+type TwoFactorSetupResponse struct {
+	Secret     string `json:"secret"`
+	OtpauthURL string `json:"otpauth_url"`
+}
+
+type TwoFactorConfirmRequest struct {
+	Code string `json:"code"`
+}
+
+type TwoFactorConfirmResponse struct {
+	Enabled       bool     `json:"enabled"`
+	RecoveryCodes []string `json:"recovery_codes"`
+}
+
+type TwoFactorDisableRequest struct {
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+
+type RecoveryCodesRegenerateResponse struct {
+	RecoveryCodes []string `json:"recovery_codes"`
+}
+
+type UserSessionInfo struct {
+	ID                uuid.UUID `json:"id"`
+	IsCurrent         bool      `json:"is_current"`
+	IPAddress         string    `json:"ip_address"`
+	UserAgent         string    `json:"user_agent"`
+	CreatedAt         time.Time `json:"created_at"`
+	LastActiveAt      time.Time `json:"last_active_at"`
+	AbsoluteExpiresAt time.Time `json:"absolute_expires_at"`
+	ExpiresInSeconds  int       `json:"expires_in_seconds"`
+	SudoActive        bool      `json:"sudo_active"`
+}
+
+type SudoRequest struct {
+	Password string `json:"password"`
+	TOTPCode string `json:"totp_code"`
+}
+
+type SudoResponse struct {
+	SudoExpiresAt time.Time `json:"sudo_expires_at"`
+	ExpiresIn     int       `json:"expires_in"`
+}
+
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+type CSRFTokenResponse struct {
+	CSRFToken string `json:"csrf_token"`
 }
 
 type RegisterRequest struct {
@@ -122,18 +194,56 @@ type AdminUpdateUserRequest struct {
 }
 
 type SystemSettings struct {
-	RegistrationOpen   bool      `json:"registration_open"`
-	DefaultQuotaBytes  int64     `json:"default_quota_bytes"`
-	MaxUploadChunkMB   int       `json:"max_upload_chunk_mb"`
-	TrashRetentionDays int       `json:"trash_retention_days"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	RegistrationOpen          bool      `json:"registration_open"`
+	DefaultQuotaBytes         int64     `json:"default_quota_bytes"`
+	MaxUploadChunkMB          int       `json:"max_upload_chunk_mb"`
+	TrashRetentionDays        int       `json:"trash_retention_days"`
+	Require2FAForAdmins       bool      `json:"require_2fa_for_admins"`
+	Require2FAForAll          bool      `json:"require_2fa_for_all"`
+	PublicLinkMaxTTLDays      *int      `json:"public_link_max_ttl_days"`
+	PublicLinkRequirePassword bool      `json:"public_link_require_password"`
+	UpdatedAt                 time.Time `json:"updated_at"`
 }
 
 type UpdateSystemSettingsRequest struct {
-	RegistrationOpen   *bool  `json:"registration_open"`
-	DefaultQuotaBytes  *int64 `json:"default_quota_bytes"`
-	MaxUploadChunkMB   *int   `json:"max_upload_chunk_mb"`
-	TrashRetentionDays *int   `json:"trash_retention_days"`
+	RegistrationOpen          *bool         `json:"registration_open"`
+	DefaultQuotaBytes         *int64        `json:"default_quota_bytes"`
+	MaxUploadChunkMB          *int          `json:"max_upload_chunk_mb"`
+	TrashRetentionDays        *int          `json:"trash_retention_days"`
+	Require2FAForAdmins       *bool         `json:"require_2fa_for_admins"`
+	Require2FAForAll          *bool         `json:"require_2fa_for_all"`
+	PublicLinkMaxTTLDays      Optional[int] `json:"public_link_max_ttl_days"`
+	PublicLinkRequirePassword *bool         `json:"public_link_require_password"`
+}
+
+type SecuritySummary struct {
+	ActiveSessionsCount   int64 `json:"active_sessions_count"`
+	ActiveLockoutsCount   int   `json:"active_lockouts_count"`
+	FailedLogins24h       int64 `json:"failed_logins_24h"`
+	HighCriticalEvents24h int64 `json:"high_critical_events_24h"`
+	UsersWith2FA          int64 `json:"users_with_2fa"`
+	TotalUsers            int64 `json:"total_users"`
+	AdminsWithout2FA      int64 `json:"admins_without_2fa"`
+	WebhookConfigured     bool  `json:"webhook_configured"`
+	ClamAVConfigured      bool  `json:"clamav_configured"`
+}
+
+type SecurityAuditLog struct {
+	ID             uuid.UUID      `json:"id"`
+	Timestamp      time.Time      `json:"timestamp"`
+	Severity       string         `json:"severity"`
+	EventType      string         `json:"event_type"`
+	ActorUserID    *uuid.UUID     `json:"actor_user_id"`
+	ActorEmail     *string        `json:"actor_email"`
+	TargetResource string         `json:"target_resource"`
+	IPAddress      string         `json:"ip_address"`
+	UserAgent      string         `json:"user_agent"`
+	MetadataJSON   map[string]any `json:"metadata_json"`
+}
+
+type AdminUnlockRequest struct {
+	Scope  string `json:"scope"`
+	Target string `json:"target"`
 }
 
 type AdminStats struct {
@@ -203,6 +313,8 @@ type Node struct {
 	Sha256              *string          `json:"sha256"`
 	CurrentVersionID    *uuid.UUID       `json:"current_version_id"`
 	ThumbnailStatus     string           `json:"thumbnail_status"`
+	ScanStatus          string           `json:"scan_status,omitempty"`
+	QuarantinedAt       *time.Time       `json:"quarantined_at,omitempty"`
 	CreatedBy           *uuid.UUID       `json:"created_by"`
 	IsStarred           bool             `json:"is_starred"`
 	EffectivePermission string           `json:"effective_permission,omitempty"`

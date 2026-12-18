@@ -16,6 +16,8 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+
+	"github.com/nexdrive/backend/internal/security"
 )
 
 const copyBufSize = 32 * 1024 // 32 KiB fixed buffer for O(1) RAM streaming
@@ -588,10 +590,10 @@ func ServeFileContent(w http.ResponseWriter, r *http.Request, filePath, filename
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
+	effectiveInline := security.ApplySafeFileHeaders(w, filename, mimeType, inline)
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Disposition", FormatContentDisposition(filename, inline))
+	w.Header().Set("Content-Disposition", FormatContentDisposition(filename, effectiveInline))
 
 	if modTime.IsZero() {
 		modTime = info.ModTime()
