@@ -1351,6 +1351,227 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Public runtime feature flags for authenticated UI and public share pages */
+        get: operations["getCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Detailed runtime health status of the optional ONLYOFFICE suite */
+        get: operations["getOfficeStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List embedded builtin and user-owned custom Office templates */
+        get: operations["listOfficeTemplates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/templates/from-node/{nodeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save an existing .docx/.xlsx/.pptx node as a reusable custom user template */
+        post: operations["createOfficeTemplateFromNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/templates/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a custom user Office template */
+        delete: operations["deleteOfficeTemplate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a new Office document from a blank, builtin, or custom template */
+        post: operations["createOfficeDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/files/{nodeId}/convert-editable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Convert a legacy document (.doc/.xls/.ppt/.csv) into an editable OOXML copy (.docx/.xlsx/.pptx) */
+        post: operations["convertOfficeEditable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/files/{nodeId}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get signed ONLYOFFICE Document Editor configuration for an authenticated user */
+        get: operations["getOfficeConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/public/{token}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get read-only ONLYOFFICE viewer configuration for a public share link */
+        get: operations["getPublicOfficeConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/files/{nodeId}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Internal ONLYOFFICE file content download authenticated by scoped HS256 JWT */
+        get: operations["getOfficeFileContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** ONLYOFFICE Document Server save & presence callback (CSRF exempt, HS256 verified) */
+        post: operations["postOfficeCallback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/files/{nodeId}/forcesave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger ONLYOFFICE CommandService ForceSave for an active document session */
+        post: operations["forceSaveOfficeFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Fast-save text, Markdown, or code content (<= 10 MiB) with automatic versioning */
+        put: operations["putNodeContent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2159,6 +2380,131 @@ export interface components {
             /** Format: uuid */
             target_parent_id?: string | null;
         };
+        CapabilitiesResponse: {
+            office_enabled: boolean;
+            office_ready: boolean;
+            office_starting: boolean;
+            markdown_editor_enabled: boolean;
+            pdf_studio_enabled: boolean;
+            image_studio_enabled: boolean;
+            converter_enabled: boolean;
+            antivirus_enabled: boolean;
+            /**
+             * @example [
+             *       "docx",
+             *       "xlsx",
+             *       "pptx",
+             *       "odt",
+             *       "ods",
+             *       "odp",
+             *       "rtf",
+             *       "doc",
+             *       "xls",
+             *       "ppt",
+             *       "csv"
+             *     ]
+             */
+            office_extensions: string[];
+        };
+        OfficeStatusResponse: {
+            enabled: boolean;
+            ready: boolean;
+            starting: boolean;
+            /** @enum {string} */
+            status: "disabled" | "starting" | "ready" | "unavailable";
+            message?: string;
+            /** Format: date-time */
+            checked_at?: string | null;
+            supported_extensions: string[];
+        };
+        OfficeTemplate: {
+            id: string;
+            /** @enum {string} */
+            source: "builtin" | "custom";
+            /** Format: uuid */
+            user_id?: string | null;
+            name: string;
+            description: string;
+            category: string;
+            /** @enum {string} */
+            doc_type: "word" | "cell" | "slide";
+            /** @enum {string} */
+            extension: "docx" | "xlsx" | "pptx";
+            mime_type: string;
+            /** Format: int64 */
+            size_bytes?: number;
+            /** Format: date-time */
+            created_at?: string | null;
+        };
+        OfficeTemplatesResponse: {
+            builtin: components["schemas"]["OfficeTemplate"][];
+            custom: components["schemas"]["OfficeTemplate"][];
+        };
+        CreateOfficeTemplateFromNodeRequest: {
+            name: string;
+            description?: string;
+            /** @default custom */
+            category: string;
+        };
+        CreateOfficeDocumentRequest: {
+            name: string;
+            /** Format: uuid */
+            space_id: string;
+            /** Format: uuid */
+            parent_id?: string | null;
+            /** @description Builtin template ID (e.g. blank-docx, carta-formal, factura-presupuesto) or custom template UUID */
+            template_id?: string | null;
+            /** @enum {string|null} */
+            doc_type?: "word" | "cell" | "slide" | "markdown" | null;
+        };
+        OfficeEditorPresence: {
+            user_id: string;
+            name: string;
+            email?: string;
+            /** Format: date-time */
+            since?: string;
+        };
+        OfficeEditorConfigResponse: {
+            /** @example /office/web-apps/apps/api/documents/api.js */
+            api_js_url: string;
+            document_key: string;
+            can_edit: boolean;
+            /** @description HS256-signed ONLYOFFICE config JWT */
+            token?: string;
+            active_editors?: components["schemas"]["OfficeEditorPresence"][];
+            config: {
+                [key: string]: unknown;
+            };
+        };
+        OfficeCallbackRequest: {
+            key?: string;
+            /** @enum {integer} */
+            status?: 0 | 1 | 2 | 3 | 4 | 6 | 7;
+            url?: string;
+            changesurl?: string;
+            users?: string[];
+            actions?: {
+                [key: string]: unknown;
+            }[];
+            token?: string;
+            userdata?: string;
+        };
+        OfficeCallbackResponse: {
+            /**
+             * @description 0 on success, non-zero on rejection/error
+             * @example 0
+             */
+            error: number;
+        };
+        OfficeForceSaveResponse: {
+            requested: boolean;
+            document_key: string;
+            error_code?: number;
+        };
+        PutNodeContentRequest: {
+            /** @description UTF-8 text/markdown/code content (max 10 MiB) */
+            content: string;
+        };
     };
     responses: {
         /** @description Invalid request payload or query parameter */
@@ -2217,6 +2563,15 @@ export interface components {
         };
         /** @description Rate limit or brute-force lockout exceeded */
         TooManyRequests: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Optional feature is disabled or temporarily unavailable (e.g. OFFICE_SUITE_DISABLED) */
+        ServiceUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -4764,6 +5119,404 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Runtime capabilities snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilitiesResponse"];
+                };
+            };
+        };
+    };
+    getOfficeStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Office suite runtime status (never returns 503) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeStatusResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listOfficeTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available builtin and custom templates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeTemplatesResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createOfficeTemplateFromNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOfficeTemplateFromNodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Custom template created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeTemplate"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteOfficeTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Custom template deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createOfficeDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOfficeDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description Created document node */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Node"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    convertOfficeEditable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Editable OOXML copy created as a new node */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Node"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getOfficeConfig: {
+        parameters: {
+            query?: {
+                mode?: "view" | "edit";
+            };
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed ONLYOFFICE editor configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeEditorConfigResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description File is quarantined due to malware detection */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getPublicOfficeConfig: {
+        parameters: {
+            query?: {
+                node_id?: string;
+            };
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed read-only ONLYOFFICE viewer configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeEditorConfigResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Public link has expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getOfficeFileContent: {
+        parameters: {
+            query: {
+                /** @description Scoped Office HS256 JWT (action=content, 10m TTL) */
+                token: string;
+            };
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Raw document bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postOfficeCallback: {
+        parameters: {
+            query: {
+                nodeId: string;
+                /** @description Scoped Office HS256 JWT (action=callback, 10m TTL) */
+                token: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfficeCallbackRequest"];
+            };
+        };
+        responses: {
+            /** @description Callback processed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeCallbackResponse"];
+                };
+            };
+            /** @description Invalid callback token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeCallbackResponse"];
+                };
+            };
+            /** @description Callback rejected (signature, permission, or SSRF violation) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeCallbackResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    forceSaveOfficeFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ForceSave command dispatched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeForceSaveResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    putNodeContent: {
+        parameters: {
+            query?: {
+                /** @description Optional optimistic concurrency check against current_version_id */
+                expected_version_id?: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+                "text/markdown": string;
+                "application/json": components["schemas"]["PutNodeContentRequest"];
+            };
+        };
+        responses: {
+            /** @description Content saved as a new node version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Node"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description File is quarantined due to malware detection */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
 }

@@ -310,3 +310,23 @@ CREATE INDEX idx_security_audit_logs_timestamp ON security_audit_logs (timestamp
 CREATE INDEX idx_security_audit_logs_event_type ON security_audit_logs (event_type);
 CREATE INDEX idx_security_audit_logs_severity ON security_audit_logs (severity);
 CREATE INDEX idx_security_audit_logs_actor_user_id ON security_audit_logs (actor_user_id);
+
+-- ---------------------------------------------------------------------------
+-- 10. Custom Office Templates (Phase 4 Modular Office Suite)
+-- ---------------------------------------------------------------------------
+CREATE TABLE office_templates (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'custom',
+    doc_type TEXT NOT NULL CHECK (doc_type IN ('word', 'cell', 'slide')),
+    extension TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL CHECK (size_bytes >= 0),
+    storage_key TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_office_templates_user_created
+    ON office_templates (user_id, created_at DESC);

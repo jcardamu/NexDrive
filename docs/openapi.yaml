@@ -28,6 +28,7 @@ tags:
   - name: PDF
   - name: Archives
   - name: Security
+  - name: Office
 
 components:
   securitySchemes:
@@ -117,6 +118,12 @@ components:
             $ref: "#/components/schemas/ErrorEnvelope"
     TooManyRequests:
       description: Rate limit or brute-force lockout exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ServiceUnavailable:
+      description: Optional feature is disabled or temporarily unavailable (e.g. OFFICE_SUITE_DISABLED)
       content:
         application/json:
           schema:
@@ -1821,6 +1828,239 @@ components:
         target_parent_id:
           type: ["string", "null"]
           format: uuid
+
+    CapabilitiesResponse:
+      type: object
+      required:
+        - office_enabled
+        - office_ready
+        - office_starting
+        - markdown_editor_enabled
+        - pdf_studio_enabled
+        - image_studio_enabled
+        - converter_enabled
+        - antivirus_enabled
+        - office_extensions
+      properties:
+        office_enabled:
+          type: boolean
+        office_ready:
+          type: boolean
+        office_starting:
+          type: boolean
+        markdown_editor_enabled:
+          type: boolean
+        pdf_studio_enabled:
+          type: boolean
+        image_studio_enabled:
+          type: boolean
+        converter_enabled:
+          type: boolean
+        antivirus_enabled:
+          type: boolean
+        office_extensions:
+          type: array
+          items:
+            type: string
+          example: ["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "doc", "xls", "ppt", "csv"]
+
+    OfficeStatusResponse:
+      type: object
+      required: [enabled, ready, starting, status, supported_extensions]
+      properties:
+        enabled:
+          type: boolean
+        ready:
+          type: boolean
+        starting:
+          type: boolean
+        status:
+          type: string
+          enum: [disabled, starting, ready, unavailable]
+        message:
+          type: string
+        checked_at:
+          type: ["string", "null"]
+          format: date-time
+        supported_extensions:
+          type: array
+          items:
+            type: string
+
+    OfficeTemplate:
+      type: object
+      required: [id, source, name, description, category, doc_type, extension, mime_type]
+      properties:
+        id:
+          type: string
+        source:
+          type: string
+          enum: [builtin, custom]
+        user_id:
+          type: ["string", "null"]
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        doc_type:
+          type: string
+          enum: [word, cell, slide]
+        extension:
+          type: string
+          enum: [docx, xlsx, pptx]
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        created_at:
+          type: ["string", "null"]
+          format: date-time
+
+    OfficeTemplatesResponse:
+      type: object
+      required: [builtin, custom]
+      properties:
+        builtin:
+          type: array
+          items:
+            $ref: "#/components/schemas/OfficeTemplate"
+        custom:
+          type: array
+          items:
+            $ref: "#/components/schemas/OfficeTemplate"
+
+    CreateOfficeTemplateFromNodeRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        category:
+          type: string
+          maxLength: 64
+          default: custom
+
+    CreateOfficeDocumentRequest:
+      type: object
+      required: [name, space_id]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        space_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        template_id:
+          type: ["string", "null"]
+          description: Builtin template ID (e.g. blank-docx, carta-formal, factura-presupuesto) or custom template UUID
+        doc_type:
+          type: ["string", "null"]
+          enum: [word, cell, slide, markdown, null]
+
+    OfficeEditorPresence:
+      type: object
+      required: [user_id, name]
+      properties:
+        user_id:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        since:
+          type: string
+          format: date-time
+
+    OfficeEditorConfigResponse:
+      type: object
+      required: [api_js_url, document_key, can_edit, config]
+      properties:
+        api_js_url:
+          type: string
+          example: /office/web-apps/apps/api/documents/api.js
+        document_key:
+          type: string
+          minLength: 40
+          maxLength: 128
+        can_edit:
+          type: boolean
+        token:
+          type: string
+          description: HS256-signed ONLYOFFICE config JWT
+        active_editors:
+          type: array
+          items:
+            $ref: "#/components/schemas/OfficeEditorPresence"
+        config:
+          type: object
+          additionalProperties: true
+
+    OfficeCallbackRequest:
+      type: object
+      properties:
+        key:
+          type: string
+        status:
+          type: integer
+          enum: [0, 1, 2, 3, 4, 6, 7]
+        url:
+          type: string
+        changesurl:
+          type: string
+        users:
+          type: array
+          items:
+            type: string
+        actions:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        token:
+          type: string
+        userdata:
+          type: string
+
+    OfficeCallbackResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: integer
+          description: 0 on success, non-zero on rejection/error
+          example: 0
+
+    OfficeForceSaveResponse:
+      type: object
+      required: [requested, document_key]
+      properties:
+        requested:
+          type: boolean
+        document_key:
+          type: string
+        error_code:
+          type: integer
+
+    PutNodeContentRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          description: UTF-8 text/markdown/code content (max 10 MiB)
 
 paths:
   /health:
@@ -4410,3 +4650,438 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /capabilities:
+    get:
+      tags: [System]
+      summary: Public runtime feature flags for authenticated UI and public share pages
+      operationId: getCapabilities
+      responses:
+        "200":
+          description: Runtime capabilities snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesResponse"
+
+  /office/status:
+    get:
+      tags: [Office]
+      summary: Detailed runtime health status of the optional ONLYOFFICE suite
+      operationId: getOfficeStatus
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Office suite runtime status (never returns 503)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /office/templates:
+    get:
+      tags: [Office]
+      summary: List embedded builtin and user-owned custom Office templates
+      operationId: listOfficeTemplates
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Available builtin and custom templates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeTemplatesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/templates/from-node/{nodeId}:
+    post:
+      tags: [Office]
+      summary: Save an existing .docx/.xlsx/.pptx node as a reusable custom user template
+      operationId: createOfficeTemplateFromNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOfficeTemplateFromNodeRequest"
+      responses:
+        "201":
+          description: Custom template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeTemplate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/templates/{id}:
+    delete:
+      tags: [Office]
+      summary: Delete a custom user Office template
+      operationId: deleteOfficeTemplate
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Custom template deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/documents:
+    post:
+      tags: [Office]
+      summary: Create a new Office document from a blank, builtin, or custom template
+      operationId: createOfficeDocument
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOfficeDocumentRequest"
+      responses:
+        "201":
+          description: Created document node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/files/{nodeId}/convert-editable:
+    post:
+      tags: [Office]
+      summary: Convert a legacy document (.doc/.xls/.ppt/.csv) into an editable OOXML copy (.docx/.xlsx/.pptx)
+      operationId: convertOfficeEditable
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Editable OOXML copy created as a new node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/files/{nodeId}/config:
+    get:
+      tags: [Office]
+      summary: Get signed ONLYOFFICE Document Editor configuration for an authenticated user
+      operationId: getOfficeConfig
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [view, edit]
+            default: edit
+      responses:
+        "200":
+          description: Signed ONLYOFFICE editor configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeEditorConfigResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          description: File is quarantined due to malware detection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/public/{token}/config:
+    get:
+      tags: [Office]
+      summary: Get read-only ONLYOFFICE viewer configuration for a public share link
+      operationId: getPublicOfficeConfig
+      security:
+        - {}
+        - publicTokenHeader: []
+        - publicTokenCookie: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Signed read-only ONLYOFFICE viewer configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeEditorConfigResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          description: Public link has expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/files/{nodeId}/content:
+    get:
+      tags: [Office]
+      summary: Internal ONLYOFFICE file content download authenticated by scoped HS256 JWT
+      operationId: getOfficeFileContent
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Scoped Office HS256 JWT (action=content, 10m TTL)
+      responses:
+        "200":
+          description: Raw document bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/callback:
+    post:
+      tags: [Office]
+      summary: ONLYOFFICE Document Server save & presence callback (CSRF exempt, HS256 verified)
+      operationId: postOfficeCallback
+      parameters:
+        - name: nodeId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Scoped Office HS256 JWT (action=callback, 10m TTL)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OfficeCallbackRequest"
+      responses:
+        "200":
+          description: Callback processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeCallbackResponse"
+        "401":
+          description: Invalid callback token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeCallbackResponse"
+        "403":
+          description: Callback rejected (signature, permission, or SSRF violation)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeCallbackResponse"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/files/{nodeId}/forcesave:
+    post:
+      tags: [Office]
+      summary: Trigger ONLYOFFICE CommandService ForceSave for an active document session
+      operationId: forceSaveOfficeFile
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: ForceSave command dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeForceSaveResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /nodes/{id}/content:
+    put:
+      tags: [Nodes]
+      summary: Fast-save text, Markdown, or code content (<= 10 MiB) with automatic versioning
+      operationId: putNodeContent
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: expected_version_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Optional optimistic concurrency check against current_version_id
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+          text/markdown:
+            schema:
+              type: string
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutNodeContentRequest"
+      responses:
+        "200":
+          description: Content saved as a new node version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "423":
+          description: File is quarantined due to malware detection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
