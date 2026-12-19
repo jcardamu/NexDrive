@@ -82,7 +82,10 @@ func (s *Service) ForceSaveNode(ctx context.Context, nodeID uuid.UUID) (bool, st
 	if err != nil || curVer == nil {
 		return false, "", 0, err
 	}
-	docKey := DocumentKey(nodeID, *curVer, updatedAt)
+	docKey := s.GetActiveDocKey(ctx, nodeID)
+	if docKey == "" {
+		docKey = DocumentKey(nodeID, *curVer, updatedAt)
+	}
 	code, err := s.ForceSave(ctx, docKey)
 	if err != nil {
 		return false, docKey, code, err

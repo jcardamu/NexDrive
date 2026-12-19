@@ -16,6 +16,7 @@ const NativeTextEditorWrapper: React.FC<PluginEditorProps> = ({
     canEdit={canEdit}
     onClose={ctx.closeModal}
     onDownload={(n) => ctx.downloadFile(n)}
+    onNodeUpdated={ctx.onNodeUpdated}
   />
 );
 

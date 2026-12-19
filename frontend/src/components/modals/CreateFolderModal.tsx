@@ -43,6 +43,7 @@ export const CreateFolderModal: React.FC<CreateFolderModalProps> = ({
           <input
             type="text"
             autoFocus
+            data-autofocus="true"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Ej. Documentos del proyecto"

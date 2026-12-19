@@ -17,6 +17,7 @@ export interface PluginContext {
   closeModal: () => void;
   downloadFile: (node: DriveNode) => void;
   openEditor?: (node: DriveNode) => void;
+  onNodeUpdated?: (node: DriveNode) => void;
 }
 
 export interface PluginViewerProps {

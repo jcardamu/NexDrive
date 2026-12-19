@@ -164,6 +164,7 @@ export interface SseOfficeSavedEvent {
   space_id: string;
   node_id: string;
   version_id?: string;
+  version_number?: number;
   name?: string;
   timestamp: string;
 }

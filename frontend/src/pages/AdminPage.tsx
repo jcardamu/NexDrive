@@ -63,10 +63,13 @@ export const AdminPage: React.FC = () => {
   const [trashDays, setTrashDays] = useState('30');
   const [savingSettings, setSavingSettings] = useState(false);
 
+  const isAdmin = currentUser?.role === 'admin';
+
   const statsQuery = useQuery({
     queryKey: ['admin', 'stats'],
     queryFn: () => api.getAdminStats(),
     refetchInterval: 15_000,
+    enabled: isAdmin,
   });
 
   const officeStatusQuery = useQuery({
@@ -74,6 +77,7 @@ export const AdminPage: React.FC = () => {
     queryFn: () => api.getOfficeStatus(),
     refetchInterval: (query) =>
       query.state.data?.status === 'starting' ? 5_000 : 30_000,
+    enabled: isAdmin,
   });
 
   const capabilities = useCapabilitiesStore();
@@ -81,11 +85,13 @@ export const AdminPage: React.FC = () => {
   const usersQuery = useQuery({
     queryKey: ['admin', 'users', userSearch],
     queryFn: () => api.listAdminUsers({ q: userSearch.trim() || undefined, limit: 100 }),
+    enabled: isAdmin,
   });
 
   const settingsQuery = useQuery({
     queryKey: ['admin', 'settings'],
     queryFn: () => api.getAdminSettings(),
+    enabled: isAdmin,
   });
 
   useEffect(() => {
@@ -101,7 +107,7 @@ export const AdminPage: React.FC = () => {
     }
   }, [settingsQuery.data]);
 
-  if (currentUser?.role !== 'admin') {
+  if (!isAdmin) {
     return (
       <AppShell>
         {() => (

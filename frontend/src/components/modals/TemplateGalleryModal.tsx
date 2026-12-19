@@ -37,12 +37,14 @@ const TABS: { id: GalleryTab; label: string }[] = [
   { id: 'custom', label: 'Mis plantillas' },
 ];
 
+const EMPTY_NAMES: string[] = [];
+
 export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
   open,
   onOpenChange,
   spaceId,
   parentId = null,
-  existingNames = [],
+  existingNames = EMPTY_NAMES,
   onCreated,
 }) => {
   const queryClient = useQueryClient();

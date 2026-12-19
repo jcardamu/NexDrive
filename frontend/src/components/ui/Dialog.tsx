@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import * as RadixDialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/format';
@@ -22,11 +22,36 @@ export const Dialog: React.FC<DialogProps> = ({
   maxWidthClass = 'max-w-lg',
   hideClose = false,
 }) => {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  const handleOpenAutoFocus = (e: Event) => {
+    const target = contentRef.current?.querySelector<HTMLElement>(
+      '[data-autofocus="true"]:not([disabled])'
+    );
+    if (!target) return;
+    e.preventDefault();
+    target.focus();
+    if (
+      target instanceof HTMLInputElement &&
+      target.dataset.selectStem === 'true'
+    ) {
+      const val = target.value;
+      const dotIdx = val.lastIndexOf('.');
+      if (dotIdx > 0) {
+        target.setSelectionRange(0, dotIdx);
+      } else {
+        target.select();
+      }
+    }
+  };
+
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs animate-in fade-in-0" />
         <RadixDialog.Content
+          ref={contentRef}
+          onOpenAutoFocus={handleOpenAutoFocus}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border bg-card text-card-foreground shadow-2xl p-6 focus:outline-none max-h-[90vh] flex flex-col',
             maxWidthClass

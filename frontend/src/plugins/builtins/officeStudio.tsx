@@ -58,6 +58,7 @@ const OfficeStudioViewer: React.FC<PluginViewerProps> = ({
     node={node}
     canEdit={Boolean(canEdit)}
     onClose={ctx.closeModal}
+    onNodeUpdated={ctx.onNodeUpdated}
     onDownload={(n) => ctx.downloadFile(n)}
   />
 );
@@ -71,6 +72,7 @@ const OfficeStudioEditor: React.FC<PluginEditorProps> = ({
     node={node}
     canEdit={canEdit}
     onClose={ctx.closeModal}
+    onNodeUpdated={ctx.onNodeUpdated}
     onDownload={(n) => ctx.downloadFile(n)}
   />
 );

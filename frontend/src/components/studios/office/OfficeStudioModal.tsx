@@ -89,6 +89,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const sseSaveState = useOfficeStore((s) => s.saveStateByNode[node.id]);
   const setActiveEditors = useOfficeStore((s) => s.setActiveEditors);
   const setSaveStatus = useOfficeStore((s) => s.setSaveStatus);
+  const resetTransientSaveState = useOfficeStore((s) => s.resetTransientSaveState);
 
   const [configResp, setConfigResp] = useState<OfficeEditorConfigResponse | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(false);
@@ -96,6 +97,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const [editorReady, setEditorReady] = useState(false);
   const [forcingSave, setForcingSave] = useState(false);
   const [converting, setConverting] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Inline rename state
   const [editingName, setEditingName] = useState(false);
@@ -103,10 +105,37 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const [savingName, setSavingName] = useState(false);
 
   const editorRef = useRef<OnlyOfficeDocEditor | null>(null);
+  const forceSaveTimerRef = useRef<number | null>(null);
   const containerIdRef = useRef<string>(`nexdrive-office-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}`);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
+
+  // Reset stale transient "Guardando..." / "Error" state when opening a file
+  useEffect(() => {
+    resetTransientSaveState(node.id);
+    setIsDirty(false);
+    return () => {
+      if (forceSaveTimerRef.current !== null) {
+        window.clearTimeout(forceSaveTimerRef.current);
+        forceSaveTimerRef.current = null;
+      }
+    };
+  }, [node.id, resetTransientSaveState]);
+
+  // Clear safety timer once SSE reports saved or error
+  useEffect(() => {
+    if (
+      (sseSaveState?.status === 'saved' || sseSaveState?.status === 'error') &&
+      forceSaveTimerRef.current !== null
+    ) {
+      window.clearTimeout(forceSaveTimerRef.current);
+      forceSaveTimerRef.current = null;
+      if (sseSaveState.status === 'saved') {
+        setIsDirty(false);
+      }
+    }
+  }, [sseSaveState?.status]);
 
   useEffect(() => {
     setNameDraft(node.name);
@@ -136,15 +165,30 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     };
   }, [officeEnabled, officeReady, fetchCapabilities]);
 
-  // Fetch signed editor config once suite is ready
+  const isDark = resolveEffectiveDark(themeMode);
+
+  // Fetch signed editor config once suite is ready (includes theme & type inside the signed JWT)
   const loadConfig = useCallback(async () => {
     if (!officeEnabled || !officeReady) return;
     setLoadingConfig(true);
     setLoadError(null);
     try {
+      const uiOpts = {
+        theme: (isDark ? 'dark' : 'light') as 'dark' | 'light',
+        type: (isMobile ? 'mobile' : 'desktop') as 'mobile' | 'desktop',
+      };
       const resp = isPublic
-        ? await api.getPublicOfficeConfig(publicShareToken!, node.id, publicAccessToken)
-        : await api.getOfficeConfig(node.id, effectiveCanEdit ? 'edit' : 'view');
+        ? await api.getPublicOfficeConfig(
+            publicShareToken!,
+            node.id,
+            publicAccessToken,
+            uiOpts
+          )
+        : await api.getOfficeConfig(
+            node.id,
+            effectiveCanEdit ? 'edit' : 'view',
+            uiOpts
+          );
       setConfigResp(resp);
       if (resp.active_editors && !isPublic) {
         setActiveEditors(node.id, resp.active_editors);
@@ -174,6 +218,8 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     publicAccessToken,
     node.id,
     effectiveCanEdit,
+    isDark,
+    isMobile,
     setActiveEditors,
     fetchCapabilities,
   ]);
@@ -182,9 +228,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     void loadConfig();
   }, [loadConfig]);
 
-  const isDark = resolveEffectiveDark(themeMode);
-
-  // Mount ONLYOFFICE DocEditor inside placeholder div
+  // Mount ONLYOFFICE DocEditor inside placeholder div without mutating signed JWT fields
   useEffect(() => {
     if (!configResp || !officeReady) return;
     let cancelled = false;
@@ -207,31 +251,26 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         }
 
         const rawConfig = (configResp.config ?? {}) as Record<string, unknown>;
-        const rawEditorConfig = (rawConfig.editorConfig ?? {}) as Record<string, unknown>;
-        const rawCustomization = (rawEditorConfig.customization ?? {}) as Record<string, unknown>;
-
         const mergedConfig: Record<string, unknown> = {
           ...rawConfig,
           width: '100%',
           height: '100%',
-          type: isMobile ? 'mobile' : 'desktop',
           ...(configResp.token ? { token: configResp.token } : {}),
-          editorConfig: {
-            ...rawEditorConfig,
-            lang: 'es',
-            customization: {
-              ...rawCustomization,
-              uiTheme: isDark ? 'theme-dark' : 'theme-classic-light',
-              compactHeader: true,
-              hideRightMenu: false,
-            },
-          },
           events: {
             onAppReady: () => {
               if (!cancelled) setEditorReady(true);
             },
             onDocumentReady: () => {
               if (!cancelled) setEditorReady(true);
+            },
+            onDocumentStateChange: (ev: { data?: boolean }) => {
+              if (!cancelled) {
+                const dirty = Boolean(ev?.data);
+                setIsDirty(dirty);
+                if (dirty) {
+                  setSaveStatus(node.id, 'editing');
+                }
+              }
             },
             onError: (ev: { data?: { errorDescription?: string } }) => {
               if (cancelled) return;
@@ -264,17 +303,44 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         editorRef.current = null;
       }
     };
-  }, [configResp, officeReady, isDark, isMobile]);
+  }, [configResp, officeReady, node.id, setSaveStatus]);
 
   const handleForceSave = useCallback(
     async (silent = false) => {
       if (isPublic || !effectiveCanEdit || forcingSave) return;
+      if (forceSaveTimerRef.current !== null) {
+        window.clearTimeout(forceSaveTimerRef.current);
+        forceSaveTimerRef.current = null;
+      }
       setForcingSave(true);
       setSaveStatus(node.id, 'saving');
       try {
-        await api.forceSaveOfficeDocument(node.id);
-        if (!silent) {
-          toast.success('Guardado solicitado a Office Studio');
+        const res = await api.forceSaveOfficeDocument(node.id);
+        if (res.error_code === 4) {
+          setSaveStatus(node.id, 'saved');
+          setIsDirty(false);
+          if (!silent) {
+            toast.info('No hay cambios pendientes por guardar');
+          }
+        } else if (res.requested) {
+          if (!silent) {
+            toast.success('Guardado solicitado a Office Studio');
+          }
+          // Safety fallback in case SSE event is missed
+          forceSaveTimerRef.current = window.setTimeout(() => {
+            forceSaveTimerRef.current = null;
+            void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+            void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
+            const cur = useOfficeStore.getState().saveStateByNode[node.id];
+            if (cur?.status === 'saving') {
+              setSaveStatus(node.id, 'idle');
+            }
+          }, 15_000);
+        } else {
+          setSaveStatus(node.id, 'idle');
+          if (!silent) {
+            toast.info('Office Studio no reportó cambios para guardar');
+          }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al forzar guardado';
@@ -286,8 +352,16 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         setForcingSave(false);
       }
     },
-    [isPublic, effectiveCanEdit, forcingSave, node.id, setSaveStatus]
+    [isPublic, effectiveCanEdit, forcingSave, node.id, queryClient, setSaveStatus]
   );
+
+  const handleBack = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+    void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
+    void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+    void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    onClose();
+  }, [queryClient, node.id, onClose]);
 
   // Preventive ForceSave 2 minutes before session expiration (Phase 3 sessionExpiresAt)
   useEffect(() => {
@@ -351,9 +425,12 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   );
 
   const ext = getFileExtension(node.name).replace('.', '').toUpperCase();
-  const versionBadge = node.current_version_id
-    ? `v${node.current_version_id.slice(0, 4)}`
-    : null;
+  const displayVersionNumber =
+    sseSaveState?.lastVersionNumber ?? configResp?.version_number ?? null;
+  const versionBadge =
+    displayVersionNumber && displayVersionNumber > 0
+      ? `v${displayVersionNumber}`
+      : null;
 
   const saveIndicator = (() => {
     if (isPublic || !effectiveCanEdit) {
@@ -380,6 +457,14 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         >
           <AlertCircle className="w-3 h-3" />
           Error al guardar
+        </span>
+      );
+    }
+    if (isDirty) {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 font-medium">
+          <Check className="w-3 h-3" />
+          Cambios sin guardar
         </span>
       );
     }
@@ -413,7 +498,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleBack}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-accent text-xs font-medium shrink-0"
             title="Volver"
           >

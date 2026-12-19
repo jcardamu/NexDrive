@@ -2468,6 +2468,8 @@ export interface components {
             /** @example /office/web-apps/apps/api/documents/api.js */
             api_js_url: string;
             document_key: string;
+            /** @description Sequential integer version number of the current file version */
+            version_number?: number;
             can_edit: boolean;
             /** @description HS256-signed ONLYOFFICE config JWT */
             token?: string;
@@ -5300,6 +5302,8 @@ export interface operations {
         parameters: {
             query?: {
                 mode?: "view" | "edit";
+                theme?: "light" | "dark";
+                type?: "desktop" | "mobile";
             };
             header?: never;
             path: {
@@ -5338,6 +5342,8 @@ export interface operations {
         parameters: {
             query?: {
                 node_id?: string;
+                theme?: "light" | "dark";
+                type?: "desktop" | "mobile";
             };
             header?: never;
             path: {

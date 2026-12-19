@@ -46,6 +46,7 @@ import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { useEventStream } from '@/hooks/useEventStream';
 import { SearchModal } from '@/components/modals/SearchModal';
 import { ProfileModal } from '@/components/modals/ProfileModal';
+import { ShareModal } from '@/components/modals/ShareModal';
 import {
   NewDocumentModal,
   type NewDocType,
@@ -97,6 +98,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [newDocType, setNewDocType] = useState<NewDocType | null>(null);
   const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
+  const [shareModalNode, setShareModalNode] = useState<DriveNode | null>(null);
   const [previewInitialMode, setPreviewInitialMode] = useState<'view' | 'edit'>('view');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -255,6 +257,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             >
               <DropdownMenu.Item
                 onSelect={() => {
+                  setMobileMenuOpen(false);
                   if (!targetSpaceId) {
                     toast.info('Abre una unidad o espacio para crear una carpeta');
                     return;
@@ -268,14 +271,20 @@ export const AppShell: React.FC<AppShellProps> = ({
               </DropdownMenu.Item>
               <DropdownMenu.Separator className="my-1 h-px bg-border" />
               <DropdownMenu.Item
-                onSelect={() => fileInputRef.current?.click()}
+                onSelect={() => {
+                  setMobileMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
                 className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
               >
                 <Upload className="w-4 h-4 text-primary" />
                 <span>Subir archivo</span>
               </DropdownMenu.Item>
               <DropdownMenu.Item
-                onSelect={() => folderInputRef.current?.click()}
+                onSelect={() => {
+                  setMobileMenuOpen(false);
+                  folderInputRef.current?.click();
+                }}
                 className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
               >
                 <UploadCloud className="w-4 h-4 text-indigo-500" />
@@ -286,6 +295,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
               <DropdownMenu.Item
                 onSelect={() => {
+                  setMobileMenuOpen(false);
                   if (!targetSpaceId) {
                     toast.info('Abre una unidad o espacio para crear una nota');
                     return;
@@ -302,6 +312,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <>
                   <DropdownMenu.Item
                     onSelect={() => {
+                      setMobileMenuOpen(false);
                       if (!targetSpaceId) {
                         toast.info('Abre una unidad o espacio para crear un documento');
                         return;
@@ -315,6 +326,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     onSelect={() => {
+                      setMobileMenuOpen(false);
                       if (!targetSpaceId) {
                         toast.info('Abre una unidad o espacio para crear una hoja');
                         return;
@@ -328,6 +340,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     onSelect={() => {
+                      setMobileMenuOpen(false);
                       if (!targetSpaceId) {
                         toast.info('Abre una unidad o espacio para crear una presentación');
                         return;
@@ -342,6 +355,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <DropdownMenu.Separator className="my-1 h-px bg-border" />
                   <DropdownMenu.Item
                     onSelect={() => {
+                      setMobileMenuOpen(false);
                       if (!targetSpaceId) {
                         toast.info('Abre una unidad o espacio para usar una plantilla');
                         return;
@@ -666,12 +680,19 @@ export const AppShell: React.FC<AppShellProps> = ({
           setJobPreviewNode(created);
         }}
       />
+      <ShareModal
+        node={shareModalNode}
+        onOpenChange={(open) => {
+          if (!open) setShareModalNode(null);
+        }}
+      />
       <UploadManager />
       <LightboxModal
         node={jobPreviewNode}
         files={jobPreviewNode ? [jobPreviewNode] : []}
         initialMode={previewInitialMode}
         onSelectNode={(n) => setJobPreviewNode(n)}
+        onShareNode={(n) => setShareModalNode(n)}
         onClose={() => {
           setJobPreviewNode(null);
           setPreviewInitialMode('view');

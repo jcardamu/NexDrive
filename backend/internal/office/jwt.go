@@ -12,8 +12,10 @@ import (
 const (
 	// ScopedTokenIssuer identifies HS256 scoped JWTs minted by NexDrive Office integration.
 	ScopedTokenIssuer = "nexdrive-office"
-	// DefaultScopedTokenTTL is the lifetime for content, callback, and config tokens.
+	// DefaultScopedTokenTTL is the lifetime for content and config tokens.
 	DefaultScopedTokenTTL = 10 * time.Minute
+	// DefaultCallbackTokenTTL is the lifetime for ONLYOFFICE callback tokens during long edit sessions.
+	DefaultCallbackTokenTTL = 24 * time.Hour
 )
 
 var (
@@ -31,6 +33,7 @@ type ScopedClaims struct {
 	Action       string `json:"action"` // "content" | "callback" | "config"
 	CanEdit      bool   `json:"can_edit"`
 	PublicLinkID string `json:"public_link_id,omitempty"`
+	PublicHost   string `json:"pub_host,omitempty"`
 	jwt.RegisteredClaims
 }
 

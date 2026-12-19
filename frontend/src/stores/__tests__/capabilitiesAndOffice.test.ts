@@ -179,13 +179,21 @@ describe('capabilitiesStore & dynamic Office plugin routing', () => {
     expect(useOfficeStore.getState().activeEditorsByNode['node-1']).toHaveLength(1);
     expect(useOfficeStore.getState().saveStateByNode['node-1']?.status).toBe('editing');
 
-    store.markSaved('node-1', 'ver-2', '2026-12-19T12:00:00Z');
+    store.markSaved('node-1', 'ver-2', '2026-12-19T12:00:00Z', 2);
     expect(useOfficeStore.getState().saveStateByNode['node-1']?.status).toBe('saved');
     expect(useOfficeStore.getState().saveStateByNode['node-1']?.lastVersionId).toBe('ver-2');
+    expect(useOfficeStore.getState().saveStateByNode['node-1']?.lastVersionNumber).toBe(2);
+
+    store.setSaveStatus('node-1', 'saving');
+    store.resetTransientSaveState('node-1');
+    expect(useOfficeStore.getState().saveStateByNode['node-1']?.status).toBe('idle');
+    expect(useOfficeStore.getState().saveStateByNode['node-1']?.lastVersionNumber).toBe(2);
 
     store.markSaveError('node-1', 'Fallo de red');
     expect(useOfficeStore.getState().saveStateByNode['node-1']?.status).toBe('error');
     expect(useOfficeStore.getState().saveStateByNode['node-1']?.error).toBe('Fallo de red');
+    store.resetTransientSaveState('node-1');
+    expect(useOfficeStore.getState().saveStateByNode['node-1']?.status).toBe('idle');
 
     store.clearNode('node-1');
     expect(useOfficeStore.getState().activeEditorsByNode['node-1']).toBeUndefined();

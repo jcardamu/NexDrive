@@ -67,10 +67,36 @@ type createOfficeDocumentReq struct {
 type officeEditorConfigResp struct {
 	APIJSURL      string                        `json:"api_js_url"`
 	DocumentKey   string                        `json:"document_key"`
+	VersionNumber int                           `json:"version_number,omitempty"`
 	CanEdit       bool                          `json:"can_edit"`
 	Token         string                        `json:"token,omitempty"`
 	ActiveEditors []events.OfficeEditorPresence `json:"active_editors,omitempty"`
 	Config        map[string]any                `json:"config"`
+}
+
+func (h *Handler) lookupVersionNumber(ctx context.Context, versionID *uuid.UUID) int {
+	if versionID == nil {
+		return 0
+	}
+	var verNum int
+	if err := h.Pool.QueryRow(ctx, `SELECT version_number FROM node_versions WHERE id = $1`, *versionID).Scan(&verNum); err != nil {
+		return 0
+	}
+	return verNum
+}
+
+func parseOfficeUIThemeAndType(r *http.Request) (uiTheme, editorType string) {
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("theme")), "dark") {
+		uiTheme = "theme-dark"
+	} else {
+		uiTheme = "theme-classic-light"
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("type")), "mobile") {
+		editorType = "mobile"
+	} else {
+		editorType = "desktop"
+	}
+	return uiTheme, editorType
 }
 
 type officeCallbackAction struct {
@@ -590,8 +616,20 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 		reqMode = "edit"
 	}
 	canEdit := capab.CanWrite && office.CanEditDirectly(ext) && reqMode != "view"
+	uiTheme, editorType := parseOfficeUIThemeAndType(r)
+	verNum := h.lookupVersionNumber(r.Context(), node.CurrentVersionID)
 
-	docKey := office.DocumentKey(node.ID, *node.CurrentVersionID, node.UpdatedAt)
+	var docKey string
+	if canEdit && h.Office.HasActiveEditors(r.Context(), node.ID) {
+		docKey = h.Office.GetActiveDocKey(r.Context(), node.ID)
+	}
+	if docKey == "" {
+		docKey = office.DocumentKey(node.ID, *node.CurrentVersionID, node.UpdatedAt)
+		if canEdit {
+			h.Office.SetActiveDocKey(r.Context(), node.ID, docKey)
+		}
+	}
+
 	contentTok, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
 		NodeID:  node.ID.String(),
 		UserID:  u.ID.String(),
@@ -603,12 +641,17 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cbTTL := time.Duration(h.Cfg.SessionMaxAgeHours) * time.Hour
+	if cbTTL <= 0 {
+		cbTTL = office.DefaultCallbackTokenTTL
+	}
 	callbackTok, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
-		NodeID:  node.ID.String(),
-		UserID:  u.ID.String(),
-		Action:  "callback",
-		CanEdit: canEdit,
-	}, office.DefaultScopedTokenTTL)
+		NodeID:     node.ID.String(),
+		UserID:     u.ID.String(),
+		Action:     "callback",
+		CanEdit:    canEdit,
+		PublicHost: office.HostnameFromHostPort(r.Host),
+	}, cbTTL)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign callback token")
 		return
@@ -634,6 +677,7 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 		h.Cfg.InternalBackendURL, node.ID.String(), url.QueryEscape(callbackTok))
 
 	cfg := map[string]any{
+		"type":         editorType,
 		"documentType": docType,
 		"document": map[string]any{
 			"fileType": ext,
@@ -662,9 +706,11 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 				"change": true,
 			},
 			"customization": map[string]any{
-				"autosave":  true,
-				"forcesave": true,
-				"compactHeader": false,
+				"autosave":      true,
+				"forcesave":     true,
+				"compactHeader": true,
+				"hideRightMenu": false,
+				"uiTheme":       uiTheme,
 			},
 		},
 	}
@@ -680,6 +726,7 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 	models.WriteJSON(w, http.StatusOK, officeEditorConfigResp{
 		APIJSURL:      officeAPIJSURL,
 		DocumentKey:   docKey,
+		VersionNumber: verNum,
 		CanEdit:       canEdit,
 		Token:         cfgToken,
 		ActiveEditors: editors,
@@ -755,7 +802,10 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	docKey := office.DocumentKey(targetNode.ID, *targetNode.CurrentVersionID, targetNode.UpdatedAt)
+	uiTheme, editorType := parseOfficeUIThemeAndType(r)
+	verNum := h.lookupVersionNumber(r.Context(), targetNode.CurrentVersionID)
+	// Prefix read-only public key so anonymous viewers never load uncommitted drafts from an active edit session's Editor.bin cache.
+	docKey := "ro" + office.DocumentKey(targetNode.ID, *targetNode.CurrentVersionID, targetNode.UpdatedAt)[:38]
 	contentTok, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
 		NodeID:       targetNode.ID.String(),
 		Action:       "content",
@@ -771,6 +821,7 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 		h.Cfg.InternalBackendURL, targetNode.ID.String(), url.QueryEscape(contentTok))
 
 	cfg := map[string]any{
+		"type":         editorType,
 		"documentType": docType,
 		"document": map[string]any{
 			"fileType": ext,
@@ -794,8 +845,11 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 				"name": "Invitado",
 			},
 			"customization": map[string]any{
-				"autosave":  false,
-				"forcesave": false,
+				"autosave":      false,
+				"forcesave":     false,
+				"compactHeader": true,
+				"hideRightMenu": false,
+				"uiTheme":       uiTheme,
 			},
 		},
 	}
@@ -808,11 +862,12 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 	cfg["token"] = cfgToken
 
 	models.WriteJSON(w, http.StatusOK, officeEditorConfigResp{
-		APIJSURL:    officeAPIJSURL,
-		DocumentKey: docKey,
-		CanEdit:     false,
-		Token:       cfgToken,
-		Config:      cfg,
+		APIJSURL:      officeAPIJSURL,
+		DocumentKey:   docKey,
+		VersionNumber: verNum,
+		CanEdit:       false,
+		Token:         cfgToken,
+		Config:        cfg,
 	})
 }
 
@@ -970,6 +1025,9 @@ func (h *Handler) PostOfficeCallback(w http.ResponseWriter, r *http.Request) {
 
 	switch cb.Status {
 	case 1: // Document is being edited
+		if cb.Key != "" {
+			h.Office.SetActiveDocKey(r.Context(), nodeID, cb.Key)
+		}
 		editors := h.syncCallbackPresence(r.Context(), nodeID, cb)
 		if h.Events != nil {
 			h.Events.PublishToSpace(r.Context(), spaceID, events.Envelope{
@@ -992,6 +1050,9 @@ func (h *Handler) PostOfficeCallback(w http.ResponseWriter, r *http.Request) {
 			h.Office.ClearEditors(r.Context(), nodeID)
 		}
 		editors, _ := h.Office.ListEditors(r.Context(), nodeID)
+		if len(editors) == 0 {
+			h.Office.ClearActiveDocKey(r.Context(), nodeID)
+		}
 		if h.Events != nil {
 			h.Events.PublishToSpace(r.Context(), spaceID, events.Envelope{
 				Event:         "office.editing",
@@ -1029,13 +1090,15 @@ func (h *Handler) PostOfficeCallback(w http.ResponseWriter, r *http.Request) {
 			reject(http.StatusForbidden, "permission_revoked_on_save", nodeIDStr, actorPtr, map[string]any{"status": cb.Status})
 			return
 		}
-		if _, sErr := office.ValidateAllowedURL(cb.URL, h.Office.AllowedHosts); sErr != nil {
+		trustedPublicHosts := []string{claims.PublicHost, office.HostnameFromURL(h.Cfg.PublicURL)}
+		downloadURL, sErr := office.ResolveOnlyOfficeDownloadURL(cb.URL, h.Cfg.OnlyOfficeInternalURL, h.Office.AllowedHosts, trustedPublicHosts)
+		if sErr != nil {
 			reject(http.StatusForbidden, "ssrf_blocked", nodeIDStr, actorPtr, map[string]any{"url": cb.URL, "err": sErr.Error()})
 			return
 		}
 
 		// Stream saved file into a temp file with strict Anti-SSRF client & size cap (O(1) RAM).
-		tmpPath, size, shaHex, dErr := h.downloadSafeToTempFile(r.Context(), cb.URL, office.MaxDownloadBytes)
+		tmpPath, size, shaHex, dErr := h.downloadSafeToTempFile(r.Context(), downloadURL, office.MaxDownloadBytes)
 		if dErr != nil {
 			if errors.Is(dErr, office.ErrSSRFBlocked) {
 				reject(http.StatusForbidden, "ssrf_redirect_blocked", nodeIDStr, actorPtr, map[string]any{"url": cb.URL, "err": dErr.Error()})
@@ -1047,7 +1110,7 @@ func (h *Handler) PostOfficeCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		defer os.Remove(tmpPath)
 
-		updated, newVerID, status, code, msg := h.saveNewVersionFromTempFile(r.Context(), *actorPtr, node, tmpPath, size, shaHex, nil)
+		updated, newVerID, newVerNum, status, code, msg := h.saveNewVersionFromTempFile(r.Context(), *actorPtr, node, tmpPath, size, shaHex, nil)
 		if code != "" {
 			slog.Warn("office callback save failed", "node_id", nodeID, "code", code, "msg", msg, "http_status", status)
 			models.WriteJSON(w, status, map[string]int{"error": 1})
@@ -1056,20 +1119,25 @@ func (h *Handler) PostOfficeCallback(w http.ResponseWriter, r *http.Request) {
 
 		if cb.Status == 2 {
 			h.Office.ClearEditors(r.Context(), nodeID)
+			h.Office.ClearActiveDocKey(r.Context(), nodeID)
+		} else if cb.Status == 6 && cb.Key != "" {
+			h.Office.SetActiveDocKey(r.Context(), nodeID, cb.Key)
 		}
 
 		h.emitAudit(r.Context(), r, security.SeverityInfo, security.EventOfficeDocSaved, actorPtr, "node:"+nodeID.String(), map[string]any{
-			"status":     cb.Status,
-			"version_id": newVerID.String(),
-			"size_bytes": size,
+			"status":         cb.Status,
+			"version_id":     newVerID.String(),
+			"version_number": newVerNum,
+			"size_bytes":     size,
 		})
 		if h.Events != nil {
 			h.Events.PublishToSpace(r.Context(), updated.SpaceID, events.Envelope{
-				Event:     "office.saved",
-				SpaceID:   updated.SpaceID.String(),
-				NodeID:    updated.ID.String(),
-				VersionID: newVerID.String(),
-				Name:      updated.Name,
+				Event:         "office.saved",
+				SpaceID:       updated.SpaceID.String(),
+				NodeID:        updated.ID.String(),
+				VersionID:     newVerID.String(),
+				VersionNumber: newVerNum,
+				Name:          updated.Name,
 			})
 		}
 		h.publishNodeEvent(r.Context(), "node.updated", updated.SpaceID, updated.ID, updated.ParentID, &updated.IsFolder, updated.Name, nil)
@@ -1412,12 +1480,12 @@ func (h *Handler) createNewFileNodeFromBytes(ctx context.Context, actorID, space
 // saveNewVersionFromTempFile atomically archives the previous version into .versions/,
 // writes the new blob to the node's POSIX active key, checks quotas with strict users -> spaces
 // lock order, inserts a new node_versions row, and updates nodes.
-func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.UUID, node permissions.NodeRecord, tmpPath string, newSize int64, shaHex string, expectedVersionID *uuid.UUID) (permissions.NodeRecord, uuid.UUID, int, string, string) {
+func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.UUID, node permissions.NodeRecord, tmpPath string, newSize int64, shaHex string, expectedVersionID *uuid.UUID) (permissions.NodeRecord, uuid.UUID, int, int, string, string) {
 	var empty permissions.NodeRecord
 
 	tx2, err := h.Pool.Begin(ctx)
 	if err != nil {
-		return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction"
 	}
 	defer tx2.Rollback(ctx)
 
@@ -1425,13 +1493,13 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 	var uQuota *int64
 	var uUsed int64
 	if err := tx2.QueryRow(ctx, `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE`, actorID).Scan(&uQuota, &uUsed); err != nil {
-		return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to lock user quota"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to lock user quota"
 	}
 
 	var sQuota *int64
 	var sUsed int64
 	if err := tx2.QueryRow(ctx, `SELECT storage_quota_bytes, storage_used_bytes FROM spaces WHERE id = $1 FOR UPDATE`, node.SpaceID).Scan(&sQuota, &sUsed); err != nil {
-		return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to lock space quota"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to lock space quota"
 	}
 
 	var prevSize int64
@@ -1443,31 +1511,31 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 		FROM nodes WHERE id = $1 FOR UPDATE
 	`, node.ID).Scan(&prevSize, &curVerID, &scanStatusCur, &trashedAt)
 	if err != nil {
-		return empty, uuid.Nil, http.StatusNotFound, "NOT_FOUND", "Node not found"
+		return empty, uuid.Nil, 0, http.StatusNotFound, "NOT_FOUND", "Node not found"
 	}
 	if trashedAt != nil {
-		return empty, uuid.Nil, http.StatusNotFound, "NOT_FOUND", "Node is in trash"
+		return empty, uuid.Nil, 0, http.StatusNotFound, "NOT_FOUND", "Node is in trash"
 	}
 	if scanStatusCur == "infected" {
-		return empty, uuid.Nil, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection"
+		return empty, uuid.Nil, 0, http.StatusLocked, "FILE_QUARANTINED", "File is quarantined due to malware detection"
 	}
 	if expectedVersionID != nil && (curVerID == nil || *curVerID != *expectedVersionID) {
-		return empty, uuid.Nil, http.StatusConflict, "VERSION_CONFLICT", "Document has been modified by another session"
+		return empty, uuid.Nil, 0, http.StatusConflict, "VERSION_CONFLICT", "Document has been modified by another session"
 	}
 
 	delta := newSize - prevSize
 	if delta > 0 {
 		if uQuota != nil && *uQuota > 0 && uUsed+delta > *uQuota {
-			return empty, uuid.Nil, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded"
+			return empty, uuid.Nil, 0, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded"
 		}
 		if sQuota != nil && *sQuota > 0 && sUsed+delta > *sQuota {
-			return empty, uuid.Nil, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded"
+			return empty, uuid.Nil, 0, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded"
 		}
 	}
 
 	activeKey, err := storage.ResolveNodeActiveKey(ctx, tx2, node.SpaceID, node.ParentID, node.Name)
 	if err != nil {
-		return empty, uuid.Nil, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to resolve active node path"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to resolve active node path"
 	}
 
 	// Archive previous current version into .versions/ before overwriting activeKey.
@@ -1482,7 +1550,7 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 				archivedTo = archKey
 				if _, uErr := tx2.Exec(ctx, `UPDATE node_versions SET storage_key = $2 WHERE id = $1`, *curVerID, archKey); uErr != nil {
 					_ = h.Storage.MoveBlob(archKey, prevKey)
-					return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to archive previous version"
+					return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to archive previous version"
 				}
 			}
 		}
@@ -1498,13 +1566,13 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 	srcFile, err := os.Open(tmpPath)
 	if err != nil {
 		revertArchived()
-		return empty, uuid.Nil, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to open staged content"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to open staged content"
 	}
 	written, computedSha, saveErr := h.Storage.SaveStreamToKey(activeKey, srcFile)
 	_ = srcFile.Close()
 	if saveErr != nil {
 		revertArchived()
-		return empty, uuid.Nil, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to save updated file content"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to save updated file content"
 	}
 	if shaHex == "" {
 		shaHex = computedSha
@@ -1512,15 +1580,16 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 
 	var maxVer int
 	_ = tx2.QueryRow(ctx, `SELECT COALESCE(MAX(version_number), 0) FROM node_versions WHERE node_id = $1`, node.ID).Scan(&maxVer)
+	newVerNum := maxVer + 1
 
 	newVerID := uuid.New()
 	if _, err := tx2.Exec(ctx, `
 		INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, newVerID, node.ID, maxVer+1, written, shaHex, activeKey, actorID); err != nil {
+	`, newVerID, node.ID, newVerNum, written, shaHex, activeKey, actorID); err != nil {
 		_ = h.Storage.DeleteBlob(activeKey)
 		revertArchived()
-		return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to create new version record"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to create new version record"
 	}
 
 	thumbStatus := "none"
@@ -1548,7 +1617,7 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 	if err != nil {
 		_ = h.Storage.DeleteBlob(activeKey)
 		revertArchived()
-		return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to update node metadata"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to update node metadata"
 	}
 
 	if delta != 0 {
@@ -1559,7 +1628,7 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 	if err := tx2.Commit(ctx); err != nil {
 		_ = h.Storage.DeleteBlob(activeKey)
 		revertArchived()
-		return empty, uuid.Nil, http.StatusInternalServerError, "DB_ERROR", "Failed to commit new file version"
+		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to commit new file version"
 	}
 
 	if thumbStatus == "pending" {
@@ -1568,7 +1637,7 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 	if scanStatus == "pending" {
 		_ = h.Jobs.EnqueueClamAVScan(ctx, updated.ID, newVerID)
 	}
-	return updated, newVerID, 0, "", ""
+	return updated, newVerID, newVerNum, 0, "", ""
 }
 
 // PutNodeContent serves PUT /api/v1/nodes/{id}/content (fast save <= 10 MiB for Markdown/Text/Code editor).
@@ -1668,7 +1737,7 @@ func (h *Handler) PutNodeContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, newVerID, status, code, msg := h.saveNewVersionFromTempFile(r.Context(), u.ID, node, tmpPath, int64(len(contentBytes)), shaHex, expectedVerID)
+	updated, newVerID, _, status, code, msg := h.saveNewVersionFromTempFile(r.Context(), u.ID, node, tmpPath, int64(len(contentBytes)), shaHex, expectedVerID)
 	if code != "" {
 		models.WriteError(w, status, code, msg)
 		return

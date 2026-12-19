@@ -5,6 +5,7 @@ export interface OfficeSaveState {
   status: 'idle' | 'editing' | 'saving' | 'saved' | 'error';
   lastSavedAt?: string;
   lastVersionId?: string;
+  lastVersionNumber?: number;
   error?: string;
 }
 
@@ -12,9 +13,15 @@ interface OfficeStoreState {
   activeEditorsByNode: Record<string, OfficeEditorPresence[]>;
   saveStateByNode: Record<string, OfficeSaveState>;
   setActiveEditors: (nodeId: string, editors: OfficeEditorPresence[]) => void;
-  markSaved: (nodeId: string, versionId?: string, timestamp?: string) => void;
+  markSaved: (
+    nodeId: string,
+    versionId?: string,
+    timestamp?: string,
+    versionNumber?: number
+  ) => void;
   markSaveError: (nodeId: string, error: string, timestamp?: string) => void;
   setSaveStatus: (nodeId: string, status: OfficeSaveState['status'], error?: string) => void;
+  resetTransientSaveState: (nodeId: string) => void;
   clearNode: (nodeId: string) => void;
 }
 
@@ -38,7 +45,7 @@ export const useOfficeStore = create<OfficeStoreState>((set) => ({
             }
           : state.saveStateByNode,
     })),
-  markSaved: (nodeId, versionId, timestamp) =>
+  markSaved: (nodeId, versionId, timestamp, versionNumber) =>
     set((state) => ({
       saveStateByNode: {
         ...state.saveStateByNode,
@@ -46,6 +53,8 @@ export const useOfficeStore = create<OfficeStoreState>((set) => ({
           status: 'saved',
           lastSavedAt: timestamp ?? new Date().toISOString(),
           lastVersionId: versionId,
+          lastVersionNumber:
+            versionNumber ?? state.saveStateByNode[nodeId]?.lastVersionNumber,
           error: undefined,
         },
       },
@@ -72,6 +81,23 @@ export const useOfficeStore = create<OfficeStoreState>((set) => ({
         },
       },
     })),
+  resetTransientSaveState: (nodeId) =>
+    set((state) => {
+      const cur = state.saveStateByNode[nodeId];
+      if (!cur || (cur.status !== 'saving' && cur.status !== 'error')) {
+        return state;
+      }
+      return {
+        saveStateByNode: {
+          ...state.saveStateByNode,
+          [nodeId]: {
+            ...cur,
+            status: 'idle',
+            error: undefined,
+          },
+        },
+      };
+    }),
   clearNode: (nodeId) =>
     set((state) => {
       const nextEditors = { ...state.activeEditorsByNode };

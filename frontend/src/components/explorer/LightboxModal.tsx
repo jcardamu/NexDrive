@@ -173,6 +173,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
     closeModal: onClose,
     downloadFile: triggerDownload,
     openEditor: () => setMode('edit'),
+    onNodeUpdated: onSelectNode,
   };
 
   // Render Office Studio directly as a full-screen studio shell (avoids double headers)

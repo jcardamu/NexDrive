@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   FileCode2,
@@ -92,13 +92,15 @@ export function ensureDocExtension(name: string, ext: string): string {
   return `${trimmed}${ext}`;
 }
 
+const EMPTY_NAMES: string[] = [];
+
 export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   open,
   onOpenChange,
   docType,
   spaceId,
   parentId = null,
-  existingNames = [],
+  existingNames = EMPTY_NAMES,
   onCreated,
 }) => {
   const queryClient = useQueryClient();
@@ -107,13 +109,21 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
 
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const existingNamesRef = useRef(existingNames);
+  existingNamesRef.current = existingNames;
 
   useEffect(() => {
     if (open) {
-      setName(makeCollisionSafeFilename(meta.baseName, meta.ext, existingNames));
+      setName(
+        makeCollisionSafeFilename(
+          meta.baseName,
+          meta.ext,
+          existingNamesRef.current
+        )
+      );
       setSubmitting(false);
     }
-  }, [open, meta.baseName, meta.ext, existingNames]);
+  }, [open, docType, meta.baseName, meta.ext]);
 
   const Icon =
     docType === 'word'
@@ -214,6 +224,8 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
               type="text"
               required
               autoFocus
+              data-autofocus="true"
+              data-select-stem="true"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={meta.placeholder}

@@ -323,3 +323,71 @@ func TestTemplatesStorageNamespace(t *testing.T) {
 		t.Fatal("expected traversal rejection in .templates/")
 	}
 }
+
+func TestResolveOnlyOfficeDownloadURLAndHostHelpers(t *testing.T) {
+	if got := HostnameFromURL("http://192.168.1.220:8090/drive"); got != "192.168.1.220" {
+		t.Fatalf("HostnameFromURL IPv4 = %q", got)
+	}
+	if got := HostnameFromURL("https://Drive.Example.com:443"); got != "drive.example.com" {
+		t.Fatalf("HostnameFromURL domain = %q", got)
+	}
+	if got := HostnameFromURL("://bad"); got != "" {
+		t.Fatalf("HostnameFromURL invalid = %q", got)
+	}
+	if got := HostnameFromHostPort("192.168.1.220:8090"); got != "192.168.1.220" {
+		t.Fatalf("HostnameFromHostPort IPv4:port = %q", got)
+	}
+	if got := HostnameFromHostPort("[::1]:8090"); got != "::1" {
+		t.Fatalf("HostnameFromHostPort IPv6:port = %q", got)
+	}
+	if got := HostnameFromHostPort("Drive.Local"); got != "drive.local" {
+		t.Fatalf("HostnameFromHostPort domain = %q", got)
+	}
+
+	internalAllowed := []string{"onlyoffice"}
+	trustedPublic := []string{"192.168.1.220", "drive.example.com"}
+	internalBase := "http://onlyoffice:80"
+
+	// Direct internal host passthrough
+	got, err := ResolveOnlyOfficeDownloadURL(
+		"http://onlyoffice/cache/files/data/abc/output.xlsx?md5=xyz",
+		internalBase, internalAllowed, trustedPublic,
+	)
+	if err != nil || got != "http://onlyoffice/cache/files/data/abc/output.xlsx?md5=xyz" {
+		t.Fatalf("internal passthrough failed: got=%q err=%v", got, err)
+	}
+
+	// Trusted public host + /office/ prefix rewrite to internalBaseURL
+	got, err = ResolveOnlyOfficeDownloadURL(
+		"http://192.168.1.220:8090/office/cache/files/data/abc/output.xlsx?md5=xyz",
+		internalBase, internalAllowed, trustedPublic,
+	)
+	want := "http://onlyoffice:80/cache/files/data/abc/output.xlsx?md5=xyz"
+	if err != nil || got != want {
+		t.Fatalf("trusted public rewrite failed: got=%q want=%q err=%v", got, want, err)
+	}
+
+	// Case-insensitive host match
+	got, err = ResolveOnlyOfficeDownloadURL(
+		"https://DRIVE.EXAMPLE.COM/office/cache/files/doc.docx",
+		internalBase, internalAllowed, trustedPublic,
+	)
+	if err != nil || got != "http://onlyoffice:80/cache/files/doc.docx" {
+		t.Fatalf("case-insensitive rewrite failed: got=%q err=%v", got, err)
+	}
+
+	// Blocked cases
+	for _, bad := range []string{
+		"http://169.254.169.254/office/latest/meta-data/",
+		"http://evil.com/office/cache/files/doc.docx",
+		"http://192.168.1.220:8090/api/v1/health",
+		"http://192.168.1.220:8090/office/../api/v1/health",
+		"http://192.168.1.220:8090/office/%2e%2e/api/v1/health",
+		"file:///office/etc/passwd",
+		"http://user:pass@192.168.1.220:8090/office/cache/files/doc.docx",
+	} {
+		if res, err := ResolveOnlyOfficeDownloadURL(bad, internalBase, internalAllowed, trustedPublic); err == nil {
+			t.Fatalf("expected SSRF rejection for %q, got %q", bad, res)
+		}
+	}
+}

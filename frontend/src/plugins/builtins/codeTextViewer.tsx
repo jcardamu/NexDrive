@@ -54,11 +54,11 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const ext = getFileExtension(node.name);
+  const ext = getFileExtension(node.name).toLowerCase();
   const isMarkdown =
-    node.mime_type.toLowerCase().includes('markdown') ||
     ext === '.md' ||
-    ext === '.markdown';
+    ext === '.markdown' ||
+    (!ext && node.mime_type.toLowerCase().includes('markdown'));
   const [mdMode, setMdMode] = useState<'rendered' | 'raw'>('rendered');
 
   useEffect(() => {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -674,16 +675,22 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	newMimeType := node.MimeType
+	if !node.IsFolder && newName != node.Name &&
+		!strings.EqualFold(filepath.Ext(newName), filepath.Ext(node.Name)) {
+		newMimeType = inferMimeTypeFromFilename(newName, node.MimeType)
+	}
+
 	var updated permissions.NodeRecord
 	err = tx.QueryRow(r.Context(), `
 		UPDATE nodes
-		SET name = $2, parent_id = $3, space_id = $4, updated_at = NOW()
+		SET name = $2, parent_id = $3, space_id = $4, mime_type = $5, updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, space_id, parent_id, name, is_folder, mime_type, size_bytes,
 		          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 		          trashed_at, trashed_by, original_parent_id, original_path,
 		          created_at, updated_at
-	`, node.ID, newName, targetParentID, targetSpaceID).Scan(
+	`, node.ID, newName, targetParentID, targetSpaceID, newMimeType).Scan(
 		&updated.ID, &updated.SpaceID, &updated.ParentID, &updated.Name, &updated.IsFolder, &updated.MimeType, &updated.SizeBytes,
 		&updated.Sha256, &updated.CurrentVersionID, &updated.ThumbnailStatus, &updated.ScanStatus, &updated.QuarantinedAt, &updated.CreatedBy,
 		&updated.TrashedAt, &updated.TrashedBy, &updated.OriginalParentID, &updated.OriginalPath,
@@ -718,6 +725,71 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 	h.publishNodeEvent(r.Context(), "node.updated", updated.SpaceID, updated.ID, updated.ParentID, &updated.IsFolder, updated.Name, updated.TrashedAt)
 	starred := h.isNodeStarred(r.Context(), u.ID, updated.ID)
 	models.WriteJSON(w, http.StatusOK, nodeRecordToModel(updated, starred, capab.EffectiveRole, nil))
+}
+
+func inferMimeTypeFromFilename(filename, fallback string) string {
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(filename)))
+	switch ext {
+	case ".md", ".markdown":
+		return "text/markdown; charset=utf-8"
+	case ".json":
+		return "application/json"
+	case ".yaml", ".yml":
+		return "application/yaml"
+	case ".txt", ".log", ".env", ".ini":
+		return "text/plain; charset=utf-8"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	case ".tsv":
+		return "text/tab-separated-values; charset=utf-8"
+	case ".xml":
+		return "application/xml"
+	case ".svg":
+		return "image/svg+xml"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".css", ".scss":
+		return "text/css; charset=utf-8"
+	case ".js", ".mjs", ".cjs", ".jsx":
+		return "application/javascript"
+	case ".ts", ".tsx":
+		return "application/typescript"
+	case ".py":
+		return "text/x-python"
+	case ".go":
+		return "text/x-go"
+	case ".sql":
+		return "application/sql"
+	case ".sh":
+		return "application/x-sh"
+	case ".toml":
+		return "application/toml"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".pptx":
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	case ".odt":
+		return "application/vnd.oasis.opendocument.text"
+	case ".ods":
+		return "application/vnd.oasis.opendocument.spreadsheet"
+	case ".odp":
+		return "application/vnd.oasis.opendocument.presentation"
+	case ".rtf":
+		return "application/rtf"
+	case ".pdf":
+		return "application/pdf"
+	}
+	if ext != "" {
+		if detected := mime.TypeByExtension(ext); detected != "" {
+			return detected
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "application/octet-stream"
 }
 
 func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {

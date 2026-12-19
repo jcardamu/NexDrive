@@ -41,6 +41,7 @@ type Envelope struct {
 	NodeID        string                 `json:"node_id,omitempty"`
 	ParentID      *string                `json:"parent_id,omitempty"`
 	VersionID     string                 `json:"version_id,omitempty"`
+	VersionNumber int                    `json:"version_number,omitempty"`
 	IsFolder      *bool                  `json:"is_folder,omitempty"`
 	Name          string                 `json:"name,omitempty"`
 	TrashedAt     *string                `json:"trashed_at,omitempty"`

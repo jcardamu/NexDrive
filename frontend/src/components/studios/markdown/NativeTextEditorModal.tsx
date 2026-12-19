@@ -181,7 +181,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
   const isMarkdown =
     ext === '.md' ||
     ext === '.markdown' ||
-    node.mime_type.toLowerCase().includes('markdown');
+    (!ext && node.mime_type.toLowerCase().includes('markdown'));
 
   const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(
     isMarkdown ? (canEdit ? 'split' : 'preview') : 'edit'
@@ -193,6 +193,11 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
 
+  // Inline rename state
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(node.name);
+  const [savingName, setSavingName] = useState(false);
+
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const themeCompartmentRef = useRef(new Compartment());
@@ -201,6 +206,13 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
   const currentVersionIdRef = useRef<string | null>(node.current_version_id ?? null);
   const autosaveTimerRef = useRef<number | null>(null);
   const contentRef = useRef('');
+  const savingRef = useRef(false);
+  const exportingRef = useRef(false);
+
+  useEffect(() => {
+    setNameDraft(node.name);
+    setEditingName(false);
+  }, [node.id, node.name]);
 
   useEffect(() => {
     currentVersionIdRef.current = node.current_version_id ?? null;
@@ -251,7 +263,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
 
   const performSave = useCallback(
     async (textToSave: string, silent = false) => {
-      if (!canEdit) return;
+      if (!canEdit || savingRef.current) return;
       if (textToSave === lastSavedContentRef.current) {
         setSaveState('saved');
         return;
@@ -262,6 +274,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
         autosaveTimerRef.current = null;
       }
 
+      savingRef.current = true;
       setSaveState('saving');
       setSaveError(null);
 
@@ -291,6 +304,8 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
         setSaveState('error');
         setSaveError(msg);
         toast.error(msg);
+      } finally {
+        savingRef.current = false;
       }
     },
     [canEdit, node.id, onNodeUpdated, queryClient]
@@ -325,9 +340,10 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
     };
   }, []);
 
-  // Global Ctrl+S / Cmd+S shortcut
+  // Global Ctrl+S / Cmd+S shortcut (ignore if CodeMirror already handled it)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (canEdit && !loading && !loadError) {
@@ -460,14 +476,38 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
     view.focus();
   };
 
-  const handleExportPdf = async () => {
-    if (exportingPdf) return;
-    // Save dirty changes first so exported PDF reflects latest Markdown
-    if (canEdit && contentRef.current !== lastSavedContentRef.current) {
-      await performSave(contentRef.current, true);
+  const handleRenameSubmit = async () => {
+    const trimmed = nameDraft.trim();
+    if (!trimmed || trimmed === node.name) {
+      setNameDraft(node.name);
+      setEditingName(false);
+      return;
     }
+    setSavingName(true);
+    try {
+      const updated = await api.updateNode(node.id, { name: trimmed });
+      onNodeUpdated?.(updated);
+      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+      toast.success('Nombre actualizado');
+      setEditingName(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo renombrar');
+      setNameDraft(node.name);
+      setEditingName(false);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setExportingPdf(true);
     try {
+      // Save dirty changes first so exported PDF reflects latest Markdown
+      if (canEdit && contentRef.current !== lastSavedContentRef.current) {
+        await performSave(contentRef.current, true);
+      }
       await api.convertFiles({
         node_id: node.id,
         target_format: 'pdf',
@@ -479,6 +519,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Error al exportar a PDF');
     } finally {
+      exportingRef.current = false;
       setExportingPdf(false);
     }
   };
@@ -511,7 +552,42 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
 
           <div className="h-5 w-px bg-border shrink-0 hidden sm:block" />
 
-          <span className="text-xs sm:text-sm font-semibold truncate">{node.name}</span>
+          {editingName && canEdit ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRenameSubmit();
+              }}
+              className="flex items-center gap-1 min-w-0 flex-1 max-w-sm"
+            >
+              <input
+                autoFocus
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onBlur={() => void handleRenameSubmit()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setNameDraft(node.name);
+                    setEditingName(false);
+                  }
+                }}
+                disabled={savingName}
+                className="w-full px-2 py-1 rounded-md border bg-background text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+            </form>
+          ) : (
+            <button
+              type="button"
+              disabled={!canEdit}
+              onClick={() => canEdit && setEditingName(true)}
+              className={`text-xs sm:text-sm font-semibold truncate text-left ${
+                canEdit ? 'hover:bg-accent px-1.5 py-1 rounded-md cursor-text' : 'cursor-default'
+              }`}
+              title={canEdit ? 'Haz clic para renombrar' : node.name}
+            >
+              {node.name}
+            </button>
+          )}
 
           <span className="hidden md:inline-flex px-1.5 py-0.5 rounded bg-muted text-muted-foreground text-[10px] font-mono shrink-0">
             {languageLabel(node.name, node.mime_type)}

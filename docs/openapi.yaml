@@ -1995,6 +1995,9 @@ components:
           type: string
           minLength: 40
           maxLength: 128
+        version_number:
+          type: integer
+          description: Sequential integer version number of the current file version
         can_edit:
           type: boolean
         token:
@@ -4852,6 +4855,20 @@ paths:
             type: string
             enum: [view, edit]
             default: edit
+        - name: theme
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [light, dark]
+            default: light
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [desktop, mobile]
+            default: desktop
       responses:
         "200":
           description: Signed ONLYOFFICE editor configuration
@@ -4897,6 +4914,20 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: theme
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [light, dark]
+            default: light
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [desktop, mobile]
+            default: desktop
       responses:
         "200":
           description: Signed read-only ONLYOFFICE viewer configuration

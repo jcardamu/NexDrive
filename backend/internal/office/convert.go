@@ -81,8 +81,14 @@ func (s *Service) ConvertToEditable(ctx context.Context, sourceURL, srcExt, dstE
 	if strings.TrimSpace(parsed.FileURL) == "" {
 		return "", fmt.Errorf("ONLYOFFICE ConvertService returned empty fileUrl")
 	}
-	if _, err := ValidateAllowedURL(parsed.FileURL, s.AllowedHosts); err != nil {
+	resolvedURL, err := ResolveOnlyOfficeDownloadURL(
+		parsed.FileURL,
+		s.Cfg.OnlyOfficeInternalURL,
+		s.AllowedHosts,
+		[]string{HostnameFromURL(s.Cfg.PublicURL)},
+	)
+	if err != nil {
 		return "", err
 	}
-	return parsed.FileURL, nil
+	return resolvedURL, nil
 }

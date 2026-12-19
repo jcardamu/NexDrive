@@ -105,7 +105,12 @@ export function useEventStream(enabled: boolean) {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as SseOfficeSavedEvent;
           if (data.node_id) {
-            markOfficeSaved(data.node_id, data.version_id, data.timestamp);
+            markOfficeSaved(
+              data.node_id,
+              data.version_id,
+              data.timestamp,
+              data.version_number
+            );
             invalidateDrive(data.node_id);
             void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
           }

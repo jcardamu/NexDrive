@@ -12,11 +12,48 @@ import (
 
 const (
 	presenceKeyPrefix = "office:editing:"
+	docKeyPrefix      = "office:dockey:"
 	presenceTTL       = 30 * time.Minute
 )
 
 func presenceKey(nodeID uuid.UUID) string {
 	return presenceKeyPrefix + strings.ToLower(nodeID.String())
+}
+
+func activeDocKeyRedisKey(nodeID uuid.UUID) string {
+	return docKeyPrefix + strings.ToLower(nodeID.String())
+}
+
+// SetActiveDocKey records the live ONLYOFFICE document.key for nodeID in Redis.
+func (s *Service) SetActiveDocKey(ctx context.Context, nodeID uuid.UUID, docKey string) {
+	if s == nil || s.RDB == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(docKey)
+	if trimmed == "" {
+		return
+	}
+	_ = s.RDB.Set(ctx, activeDocKeyRedisKey(nodeID), trimmed, presenceTTL).Err()
+}
+
+// GetActiveDocKey retrieves the live ONLYOFFICE document.key for nodeID from Redis (empty if absent).
+func (s *Service) GetActiveDocKey(ctx context.Context, nodeID uuid.UUID) string {
+	if s == nil || s.RDB == nil {
+		return ""
+	}
+	val, err := s.RDB.Get(ctx, activeDocKeyRedisKey(nodeID)).Result()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+// ClearActiveDocKey removes the live ONLYOFFICE document.key for nodeID from Redis.
+func (s *Service) ClearActiveDocKey(ctx context.Context, nodeID uuid.UUID) {
+	if s == nil || s.RDB == nil {
+		return
+	}
+	_ = s.RDB.Del(ctx, activeDocKeyRedisKey(nodeID)).Err()
 }
 
 // MarkEditing records or refreshes a user's active editing presence on nodeID in Redis.

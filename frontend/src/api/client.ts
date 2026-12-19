@@ -537,6 +537,7 @@ export const api = {
   postLogout: () =>
     apiRequest<void>('/auth/logout', {
       method: 'POST',
+      keepalive: true,
       skipAuthRefresh: true,
     }),
   getMe: () => apiRequest<User>('/auth/me'),
@@ -974,13 +975,30 @@ export const api = {
       `/office/files/${encodeURIComponent(nodeId)}/convert-editable`,
       { method: 'POST' }
     ),
-  getOfficeConfig: (nodeId: string, mode: 'view' | 'edit' = 'edit') =>
+  getOfficeConfig: (
+    nodeId: string,
+    mode: 'view' | 'edit' = 'edit',
+    opts?: { theme?: 'light' | 'dark'; type?: 'desktop' | 'mobile' }
+  ) =>
     apiRequest<OfficeEditorConfigResponse>(
-      `/office/files/${encodeURIComponent(nodeId)}/config${buildQuery({ mode })}`
+      `/office/files/${encodeURIComponent(nodeId)}/config${buildQuery({
+        mode,
+        theme: opts?.theme,
+        type: opts?.type,
+      })}`
     ),
-  getPublicOfficeConfig: (token: string, nodeId?: string, publicToken?: string) =>
+  getPublicOfficeConfig: (
+    token: string,
+    nodeId?: string,
+    publicToken?: string,
+    opts?: { theme?: 'light' | 'dark'; type?: 'desktop' | 'mobile' }
+  ) =>
     apiRequest<OfficeEditorConfigResponse>(
-      `/office/public/${encodeURIComponent(token)}/config${buildQuery({ node_id: nodeId })}`,
+      `/office/public/${encodeURIComponent(token)}/config${buildQuery({
+        node_id: nodeId,
+        theme: opts?.theme,
+        type: opts?.type,
+      })}`,
       { publicToken, skipAuthRefresh: true }
     ),
   forceSaveOfficeDocument: (nodeId: string) =>
