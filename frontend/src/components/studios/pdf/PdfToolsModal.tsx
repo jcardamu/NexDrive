@@ -90,10 +90,13 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
 
   const ocrEnabled = Boolean(formatsQuery.data?.ocr_enabled);
 
+  const defaultSaveModeFor = (t: PdfToolTab): PdfSaveMode =>
+    canEdit && (t === 'protect' || t === 'unlock') ? 'new_version' : 'copy';
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
-    setSaveMode('copy');
+    setSaveMode(canEdit && (initialTab === 'protect' || initialTab === 'unlock') ? 'new_version' : 'copy');
     setOutputName('');
     setUserPassword('');
     setOwnerPassword('');
@@ -101,7 +104,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
     setShowUserPw(false);
     setShowOwnerPw(false);
     setShowUnlockPw(false);
-  }, [open, initialTab, node?.id]);
+  }, [open, initialTab, node?.id, canEdit]);
 
   if (!node) return null;
 
@@ -109,7 +112,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
     e.preventDefault();
     setSubmitting(true);
     const effectiveSaveMode: PdfSaveMode = canEdit ? saveMode : 'copy';
-    const cleanOut = outputName.trim() || null;
+    const cleanOut = effectiveSaveMode === 'new_version' ? null : outputName.trim() || null;
 
     try {
       if (tab === 'compress') {
@@ -214,7 +217,10 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => {
+                setTab(t.id);
+                setSaveMode(defaultSaveModeFor(t.id));
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition-colors ${
                 tab === t.id
                   ? 'bg-primary text-primary-foreground border-primary'
@@ -526,21 +532,28 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
                   onChange={(e) => setSaveMode(e.target.value as PdfSaveMode)}
                   className="w-full rounded-xl border bg-background px-3 py-2"
                 >
+                  <option value="new_version">Reemplazar archivo actual (nueva versión)</option>
                   <option value="copy">Guardar como nuevo archivo</option>
-                  <option value="new_version">Reemplazar (nueva versión)</option>
                 </select>
+                {saveMode === 'new_version' && (
+                  <p className="text-[11px] text-muted-foreground">
+                    La versión anterior se conserva en el historial de versiones del archivo.
+                  </p>
+                )}
               </div>
             )}
-            <div className="space-y-1">
-              <label className="font-medium">Nombre de salida (opcional)</label>
-              <input
-                type="text"
-                value={outputName}
-                onChange={(e) => setOutputName(e.target.value)}
-                placeholder="Automático"
-                className="w-full rounded-xl border bg-background px-3 py-2"
-              />
-            </div>
+            {(tab === 'extract' || !canEdit || saveMode === 'copy') && (
+              <div className="space-y-1">
+                <label className="font-medium">Nombre de salida (opcional)</label>
+                <input
+                  type="text"
+                  value={outputName}
+                  onChange={(e) => setOutputName(e.target.value)}
+                  placeholder="Automático"
+                  className="w-full rounded-xl border bg-background px-3 py-2"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
