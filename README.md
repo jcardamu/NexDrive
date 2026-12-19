@@ -167,11 +167,13 @@ ONLYOFFICE es un módulo **totalmente opcional** que viene **desactivado por def
 
 #### Cómo volver a desactivar ONLYOFFICE (liberar RAM en Proxmox)
 1. En `.env`, cambia `ENABLE_OFFICE_SUITE=false` y deja `COMPOSE_PROFILES=` vacío (o quita `office`), o revierte la edición en `docker-compose.yml`.
-2. Ejecuta **sin `--build`**:
+2. Recrea `backend` en modo OFF y detén/elimina `onlyoffice` explícitamente **sin `--build`** *(Docker Compose no trata un servicio con `profiles:` como huérfano, por lo que `--remove-orphans` por sí solo no detiene `onlyoffice`)*:
    ```bash
-   docker compose up -d --remove-orphans
+   docker compose up -d
+   docker compose rm -sf onlyoffice
    ```
-El contenedor `onlyoffice` se detendrá y eliminará automáticamente, liberando los ~2 GB de RAM reservados sin afectar tus archivos ni la base de datos.
+   *(También puedes usar `make down-office` para ejecutar `docker compose --profile office rm -sf onlyoffice`.)*
+El contenedor `onlyoffice` se detendrá y eliminará automáticamente, liberando los ~2 GB de RAM reservados sin afectar tus archivos ni la base de datos. Nginx resuelve el DNS cada 10s (`valid=10s`), así que `/office/` pasará a devolver `503 OFFICE_UNAVAILABLE` sin necesidad de reiniciar `app-proxy`.
 
 #### Variables de entorno Fase 4 (ONLYOFFICE)
 
@@ -193,6 +195,7 @@ El contenedor `onlyoffice` se detendrá y eliminará automáticamente, liberando
 |---|---|
 | `make up` | Start core containers in detached mode (without Office, fast/light) |
 | `make up-office` | Start containers with ONLYOFFICE suite enabled (no `--build`) |
+| `make down-office` | Stop and remove only the `onlyoffice` container (`--profile office rm -sf onlyoffice`) |
 | `make build` | Build/rebuild `backend`, `media-worker`, and `app-proxy` Docker images |
 | `make build-ocr` | Rebuild `media-worker` with `INSTALL_OCR=true` (`ocrmypdf` + `tesseract-ocr`) |
 | `make down` | Stop and remove containers (including `office` and `antivirus` profiles) |

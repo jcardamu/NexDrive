@@ -1,11 +1,12 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up up-office down restart logs logs-worker ps build build-ocr test clean
+.PHONY: help up up-office down-office down restart logs logs-worker ps build build-ocr test clean
 
 help:
 	@echo "NexDrive Operations"
 	@echo "  make up          - Start core services in background (no Office, fast/light)"
 	@echo "  make up-office   - Start services with ONLYOFFICE suite enabled (no rebuild)"
+	@echo "  make down-office - Stop and remove ONLYOFFICE container only"
 	@echo "  make build       - Build or rebuild Docker images (backend, media-worker, app-proxy)"
 	@echo "  make build-ocr   - Rebuild media-worker with OCRmyPDF + Tesseract OCR enabled"
 	@echo "  make down        - Stop and remove containers (including optional profiles)"
@@ -21,6 +22,9 @@ up:
 
 up-office:
 	COMPOSE_PROFILES=office ENABLE_OFFICE_SUITE=true $(COMPOSE) up -d
+
+down-office:
+	$(COMPOSE) --profile office rm -sf onlyoffice
 
 down:
 	$(COMPOSE) --profile office --profile antivirus down

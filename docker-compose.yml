@@ -317,8 +317,11 @@ services:
   #   2. Aplica el cambio SIN recompilar:
   #        docker compose up -d --remove-orphans
   #   3. Para desactivar: cambia ENABLE_OFFICE_SUITE=false, vacía COMPOSE_PROFILES=
-  #      (o quita "office") y ejecuta:
-  #        docker compose up -d --remove-orphans
+  #      (o quita "office") y ejecuta (NOTA: Docker Compose no trata un servicio
+  #      con `profiles:` como huérfano, por lo que hay que detenerlo explícitamente):
+  #        docker compose up -d
+  #        docker compose rm -sf onlyoffice
+  #      (o usando Makefile: `make down-office` tras actualizar .env)
   #
   # OPCIÓN B (Directamente en este docker-compose.yml):
   #   1. En el servicio `backend` cambia:
@@ -327,7 +330,9 @@ services:
   #   3. Configura `OFFICE_JWT_SECRET` si `APP_ENV=production`.
   #   4. Aplica el cambio SIN recompilar:
   #        docker compose up -d --remove-orphans
-  #   5. Para desactivar: revierte ambos cambios y ejecuta el mismo comando.
+  #   5. Para desactivar: revierte ambos cambios y ejecuta:
+  #        docker compose up -d
+  #        docker compose rm -sf onlyoffice
   # ============================================================================
   onlyoffice:
     image: ${ONLYOFFICE_IMAGE:-onlyoffice/documentserver:latest}
