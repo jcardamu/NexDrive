@@ -26,26 +26,36 @@ const (
 	heartbeatInterval  = 25 * time.Second
 )
 
+// OfficeEditorPresence describes a user actively editing an Office document.
+type OfficeEditorPresence struct {
+	UserID string `json:"user_id"`
+	Name   string `json:"name"`
+	Email  string `json:"email,omitempty"`
+	Since  string `json:"since,omitempty"`
+}
+
 // Envelope is the JSON structure sent over Redis Pub/Sub and SSE data frames.
 type Envelope struct {
-	Event      string         `json:"event"`
-	SpaceID    string         `json:"space_id,omitempty"`
-	NodeID     string         `json:"node_id,omitempty"`
-	ParentID   *string        `json:"parent_id,omitempty"`
-	VersionID  string         `json:"version_id,omitempty"`
-	IsFolder   *bool          `json:"is_folder,omitempty"`
-	Name       string         `json:"name,omitempty"`
-	TrashedAt  *string        `json:"trashed_at,omitempty"`
-	ThumbStat  string         `json:"thumbnail_status,omitempty"`
-	JobID      string         `json:"job_id,omitempty"`
-	JobType    string         `json:"type,omitempty"`
-	Status     string         `json:"status,omitempty"`
-	Progress   *int           `json:"progress,omitempty"`
-	InputID    *string        `json:"input_node_id,omitempty"`
-	OutputID   *string        `json:"output_node_id,omitempty"`
-	ResultJSON map[string]any `json:"result_json,omitempty"`
-	Error      *string        `json:"error,omitempty"`
-	Timestamp  time.Time      `json:"timestamp"`
+	Event         string                 `json:"event"`
+	SpaceID       string                 `json:"space_id,omitempty"`
+	NodeID        string                 `json:"node_id,omitempty"`
+	ParentID      *string                `json:"parent_id,omitempty"`
+	VersionID     string                 `json:"version_id,omitempty"`
+	IsFolder      *bool                  `json:"is_folder,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	TrashedAt     *string                `json:"trashed_at,omitempty"`
+	ThumbStat     string                 `json:"thumbnail_status,omitempty"`
+	JobID         string                 `json:"job_id,omitempty"`
+	JobType       string                 `json:"type,omitempty"`
+	Status        string                 `json:"status,omitempty"`
+	Progress      *int                   `json:"progress,omitempty"`
+	InputID       *string                `json:"input_node_id,omitempty"`
+	OutputID      *string                `json:"output_node_id,omitempty"`
+	ResultJSON    map[string]any         `json:"result_json,omitempty"`
+	ActiveEditors []OfficeEditorPresence `json:"active_editors,omitempty"`
+	Reason        string                 `json:"reason,omitempty"`
+	Error         *string                `json:"error,omitempty"`
+	Timestamp     time.Time              `json:"timestamp"`
 }
 
 // Publisher publishes real-time events to Redis Pub/Sub channels.

@@ -1,25 +1,29 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up down restart logs logs-worker ps build build-ocr test clean
+.PHONY: help up up-office down restart logs logs-worker ps build build-ocr test clean
 
 help:
 	@echo "NexDrive Operations"
-	@echo "  make up          - Build (if needed) and start all services in background"
+	@echo "  make up          - Start core services in background (no Office, fast/light)"
+	@echo "  make up-office   - Start services with ONLYOFFICE suite enabled (no rebuild)"
 	@echo "  make build       - Build or rebuild Docker images (backend, media-worker, app-proxy)"
 	@echo "  make build-ocr   - Rebuild media-worker with OCRmyPDF + Tesseract OCR enabled"
-	@echo "  make down        - Stop and remove containers and network"
+	@echo "  make down        - Stop and remove containers (including optional profiles)"
 	@echo "  make restart     - Restart running services"
 	@echo "  make logs        - Follow container logs"
 	@echo "  make logs-worker - Follow media-worker and gotenberg logs"
 	@echo "  make ps          - Show service status"
-	@echo "  make test        - Validate compose config and run backend/frontend checks"
+	@echo "  make test        - Validate compose configs (default/office/antivirus) and checks"
 	@echo "  make clean       - Stop containers, remove orphans/volumes (preserves ./data/)"
 
 up:
-	$(COMPOSE) up -d --build
+	$(COMPOSE) up -d
+
+up-office:
+	COMPOSE_PROFILES=office ENABLE_OFFICE_SUITE=true $(COMPOSE) up -d
 
 down:
-	$(COMPOSE) down
+	$(COMPOSE) --profile office --profile antivirus down
 
 restart:
 	$(COMPOSE) restart
@@ -41,8 +45,10 @@ build-ocr:
 
 test:
 	$(COMPOSE) config -q
+	$(COMPOSE) --profile office config -q
+	$(COMPOSE) --profile antivirus config -q
 	@if [ -f backend/go.mod ]; then (cd backend && go test -v ./...); fi
 	@if [ -f frontend/package.json ]; then (cd frontend && npm run build); fi
 
 clean:
-	$(COMPOSE) down --volumes --remove-orphans
+	$(COMPOSE) --profile office --profile antivirus down --volumes --remove-orphans

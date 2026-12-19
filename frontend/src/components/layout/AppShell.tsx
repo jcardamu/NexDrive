@@ -6,8 +6,12 @@ import {
   AlertTriangle,
   Clock,
   Cloud,
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
   FolderPlus,
   HardDrive,
+  LayoutTemplate,
   Lock,
   LogOut,
   Menu,
@@ -16,6 +20,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Presentation,
   Search,
   Settings,
   Shield,
@@ -33,6 +38,7 @@ import { api } from '@/api/client';
 import { formatBytes } from '@/lib/format';
 import { extractFilesFromInputList } from '@/lib/uploadTraversal';
 import { useAuthStore } from '@/stores/authStore';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { useUploadStore } from '@/stores/uploadStore';
 import { useJobStore } from '@/stores/jobStore';
@@ -40,6 +46,11 @@ import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { useEventStream } from '@/hooks/useEventStream';
 import { SearchModal } from '@/components/modals/SearchModal';
 import { ProfileModal } from '@/components/modals/ProfileModal';
+import {
+  NewDocumentModal,
+  type NewDocType,
+} from '@/components/modals/NewDocumentModal';
+import { TemplateGalleryModal } from '@/components/modals/TemplateGalleryModal';
 import { UploadManager } from '@/components/upload/UploadManager';
 import { JobCenter } from '@/components/layout/JobCenter';
 import { LightboxModal } from '@/components/explorer/LightboxModal';
@@ -75,6 +86,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const clearAuth = useAuthStore((s) => s.clearAuth);
 
   const { mode: themeMode, cycleMode } = useThemeStore();
+  const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
   const enqueue = useUploadStore((s) => s.enqueue);
   const { setJobs, previewNode: jobPreviewNode, setPreviewNode: setJobPreviewNode } = useJobStore();
 
@@ -83,6 +95,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
+  const [newDocType, setNewDocType] = useState<NewDocType | null>(null);
+  const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
+  const [previewInitialMode, setPreviewInitialMode] = useState<'view' | 'edit'>('view');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -236,7 +251,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <DropdownMenu.Content
               sideOffset={6}
               align="start"
-              className="z-50 w-52 rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-xl text-xs"
+              className="z-50 w-60 rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-xl text-xs"
             >
               <DropdownMenu.Item
                 onSelect={() => {
@@ -266,6 +281,80 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <UploadCloud className="w-4 h-4 text-indigo-500" />
                 <span>Subir carpeta</span>
               </DropdownMenu.Item>
+
+              <DropdownMenu.Separator className="my-1 h-px bg-border" />
+
+              <DropdownMenu.Item
+                onSelect={() => {
+                  if (!targetSpaceId) {
+                    toast.info('Abre una unidad o espacio para crear una nota');
+                    return;
+                  }
+                  setNewDocType('markdown');
+                }}
+                className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+              >
+                <FileCode2 className="w-4 h-4 text-sky-500" />
+                <span>Nota Markdown (.md)</span>
+              </DropdownMenu.Item>
+
+              {officeEnabled && (
+                <>
+                  <DropdownMenu.Item
+                    onSelect={() => {
+                      if (!targetSpaceId) {
+                        toast.info('Abre una unidad o espacio para crear un documento');
+                        return;
+                      }
+                      setNewDocType('word');
+                    }}
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+                  >
+                    <FileText className="w-4 h-4 text-blue-500" />
+                    <span>Documento de Word (.docx)</span>
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={() => {
+                      if (!targetSpaceId) {
+                        toast.info('Abre una unidad o espacio para crear una hoja');
+                        return;
+                      }
+                      setNewDocType('cell');
+                    }}
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
+                    <span>Hoja de cálculo Excel (.xlsx)</span>
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={() => {
+                      if (!targetSpaceId) {
+                        toast.info('Abre una unidad o espacio para crear una presentación');
+                        return;
+                      }
+                      setNewDocType('slide');
+                    }}
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+                  >
+                    <Presentation className="w-4 h-4 text-orange-500" />
+                    <span>Presentación PowerPoint (.pptx)</span>
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                  <DropdownMenu.Item
+                    onSelect={() => {
+                      if (!targetSpaceId) {
+                        toast.info('Abre una unidad o espacio para usar una plantilla');
+                        return;
+                      }
+                      setTemplateGalleryOpen(true);
+                    }}
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+                  >
+                    <LayoutTemplate className="w-4 h-4 text-violet-500" />
+                    <span>Crear desde plantilla...</span>
+                  </DropdownMenu.Item>
+                </>
+              )}
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
@@ -554,12 +643,39 @@ export const AppShell: React.FC<AppShellProps> = ({
         onSelectNode={handleSearchSelectNode}
       />
       <ProfileModal open={profileOpen} onOpenChange={setProfileOpen} />
+      <NewDocumentModal
+        open={newDocType !== null}
+        onOpenChange={(o) => {
+          if (!o) setNewDocType(null);
+        }}
+        docType={newDocType ?? 'markdown'}
+        spaceId={targetSpaceId}
+        parentId={targetParentId ?? null}
+        onCreated={(created) => {
+          setPreviewInitialMode('edit');
+          setJobPreviewNode(created);
+        }}
+      />
+      <TemplateGalleryModal
+        open={templateGalleryOpen}
+        onOpenChange={setTemplateGalleryOpen}
+        spaceId={targetSpaceId}
+        parentId={targetParentId ?? null}
+        onCreated={(created) => {
+          setPreviewInitialMode('edit');
+          setJobPreviewNode(created);
+        }}
+      />
       <UploadManager />
       <LightboxModal
         node={jobPreviewNode}
         files={jobPreviewNode ? [jobPreviewNode] : []}
+        initialMode={previewInitialMode}
         onSelectNode={(n) => setJobPreviewNode(n)}
-        onClose={() => setJobPreviewNode(null)}
+        onClose={() => {
+          setJobPreviewNode(null);
+          setPreviewInitialMode('view');
+        }}
       />
     </div>
   );

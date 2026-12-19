@@ -123,6 +123,11 @@ services:
       SECURITY_WEBHOOK_CHAT_ID: ${SECURITY_WEBHOOK_CHAT_ID:-}
       ENABLE_ANTIVIRUS: ${ENABLE_ANTIVIRUS:-false}
       CLAMAV_ADDR: ${CLAMAV_ADDR:-clamav:3310}
+      ENABLE_OFFICE_SUITE: ${ENABLE_OFFICE_SUITE:-false}
+      OFFICE_JWT_SECRET: ${OFFICE_JWT_SECRET:-}
+      ONLYOFFICE_INTERNAL_URL: ${ONLYOFFICE_INTERNAL_URL:-http://onlyoffice:80}
+      ONLYOFFICE_INTERNAL_HOST: ${ONLYOFFICE_INTERNAL_HOST:-onlyoffice}
+      INTERNAL_BACKEND_URL: ${INTERNAL_BACKEND_URL:-http://backend:8080}
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_USER: ${POSTGRES_USER:-nexdrive}
@@ -296,6 +301,64 @@ services:
       - SETGID
       - DAC_OVERRIDE
       - FOWNER
+
+  # ============================================================================
+  # SUITE OFIMÁTICA OPCIONAL (ONLYOFFICE Document Server) — ACTIVAR/DESACTIVAR
+  # ============================================================================
+  # Por defecto está DESACTIVADA (0 MB RAM / 0% CPU). No requiere recompilar
+  # imágenes (--build) para encenderla o apagarla.
+  #
+  # OPCIÓN A (Recomendada — usando .env):
+  #   1. En tu archivo .env establece:
+  #        ENABLE_OFFICE_SUITE=true
+  #        COMPOSE_PROFILES=office
+  #        OFFICE_JWT_SECRET=<cadena_aleatoria_segura_de_al_menos_32_caracteres>
+  #      (En producción OFFICE_JWT_SECRET es obligatorio y distinto a JWT_SECRET)
+  #   2. Aplica el cambio SIN recompilar:
+  #        docker compose up -d --remove-orphans
+  #   3. Para desactivar: cambia ENABLE_OFFICE_SUITE=false, vacía COMPOSE_PROFILES=
+  #      (o quita "office") y ejecuta:
+  #        docker compose up -d --remove-orphans
+  #
+  # OPCIÓN B (Directamente en este docker-compose.yml):
+  #   1. En el servicio `backend` cambia:
+  #        ENABLE_OFFICE_SUITE: "true"
+  #   2. Comenta la línea `profiles: ["office"]` de abajo (`# profiles: ["office"]`).
+  #   3. Configura `OFFICE_JWT_SECRET` si `APP_ENV=production`.
+  #   4. Aplica el cambio SIN recompilar:
+  #        docker compose up -d --remove-orphans
+  #   5. Para desactivar: revierte ambos cambios y ejecuta el mismo comando.
+  # ============================================================================
+  onlyoffice:
+    image: ${ONLYOFFICE_IMAGE:-onlyoffice/documentserver:latest}
+    profiles: ["office"]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Madrid}
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${OFFICE_JWT_SECRET:-nexdrive_dev_only_office_jwt_secret_change_me_32c}
+      JWT_HEADER: Authorization
+      JWT_IN_BODY: "true"
+      WOPI_ENABLED: "false"
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
+    volumes:
+      - ./data/onlyoffice/data:/var/www/onlyoffice/Data
+      - ./data/onlyoffice/logs:/var/log/onlyoffice
+      - ./data/onlyoffice/fonts:/usr/share/fonts/truetype/custom
+    networks:
+      - nexdrive_net
+    shm_size: "1gb"
+    mem_limit: ${ONLYOFFICE_MEM_LIMIT:-2g}
+    cpus: ${ONLYOFFICE_CPUS:-2}
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/healthcheck | grep -q true || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
 
 networks:
   nexdrive_net:

@@ -12,6 +12,7 @@ import type {
   BackgroundJob,
   BatchNodesRequest,
   BatchNodesResponse,
+  CapabilitiesResponse,
   ChangePasswordRequest,
   ConvertFormatsResponse,
   ConvertRequest,
@@ -20,6 +21,8 @@ import type {
   CreateFolderRequest,
   CreateJobRequest,
   CreateNodeShareRequest,
+  CreateOfficeDocumentRequest,
+  CreateOfficeTemplateFromNodeRequest,
   CreatePublicLinkRequest,
   CreatePublicUploadRequest,
   CreateSignatureRequest,
@@ -36,6 +39,11 @@ import type {
   NodeListResponse,
   NodeShare,
   NodeVersion,
+  OfficeEditorConfigResponse,
+  OfficeForceSaveResponse,
+  OfficeStatusResponse,
+  OfficeTemplate,
+  OfficeTemplatesResponse,
   PaginationMeta,
   PdfCompressRequest,
   PdfExtractRequest,
@@ -260,6 +268,8 @@ const SKIP_REFRESH_PATHS = [
   '/setup',
   '/system/status',
   '/health',
+  '/capabilities',
+  '/office/public/',
 ];
 
 function shouldAttemptRefresh(path: string, skipAuthRefresh?: boolean): boolean {
@@ -936,4 +946,57 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  // Phase 4: Capabilities, Office Suite & Fast Content Save
+  getCapabilities: () =>
+    apiRequest<CapabilitiesResponse>('/capabilities', { skipAuthRefresh: true }),
+  getOfficeStatus: () => apiRequest<OfficeStatusResponse>('/office/status'),
+  listOfficeTemplates: () => apiRequest<OfficeTemplatesResponse>('/office/templates'),
+  createTemplateFromNode: (nodeId: string, body: CreateOfficeTemplateFromNodeRequest) =>
+    apiRequest<OfficeTemplate>(
+      `/office/templates/from-node/${encodeURIComponent(nodeId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  deleteOfficeTemplate: (id: string) =>
+    apiRequest<void>(`/office/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  createOfficeDocument: (body: CreateOfficeDocumentRequest) =>
+    apiRequest<DriveNode>('/office/documents', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  convertOfficeEditable: (nodeId: string) =>
+    apiRequest<DriveNode>(
+      `/office/files/${encodeURIComponent(nodeId)}/convert-editable`,
+      { method: 'POST' }
+    ),
+  getOfficeConfig: (nodeId: string, mode: 'view' | 'edit' = 'edit') =>
+    apiRequest<OfficeEditorConfigResponse>(
+      `/office/files/${encodeURIComponent(nodeId)}/config${buildQuery({ mode })}`
+    ),
+  getPublicOfficeConfig: (token: string, nodeId?: string, publicToken?: string) =>
+    apiRequest<OfficeEditorConfigResponse>(
+      `/office/public/${encodeURIComponent(token)}/config${buildQuery({ node_id: nodeId })}`,
+      { publicToken, skipAuthRefresh: true }
+    ),
+  forceSaveOfficeDocument: (nodeId: string) =>
+    apiRequest<OfficeForceSaveResponse>(
+      `/office/files/${encodeURIComponent(nodeId)}/forcesave`,
+      { method: 'POST' }
+    ),
+  saveNodeContent: (id: string, content: string, expectedVersionId?: string | null) =>
+    apiRequest<DriveNode>(
+      `/nodes/${encodeURIComponent(id)}/content${buildQuery({
+        expected_version_id: expectedVersionId ?? undefined,
+      })}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: content,
+      }
+    ),
 };

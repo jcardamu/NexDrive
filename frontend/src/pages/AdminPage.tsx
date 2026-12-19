@@ -2,15 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Cpu,
   Database,
+  FileCode2,
   Files,
+  FileText,
   Folder,
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Shield,
+  ShieldCheck,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -18,7 +23,7 @@ import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { formatBytes } from '@/lib/format';
 import { useAuthStore } from '@/stores/authStore';
-import { ShieldCheck } from 'lucide-react';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { AppShell } from '@/components/layout/AppShell';
 import { Dialog } from '@/components/ui/Dialog';
 import { AdminSecurityTab } from '@/components/admin/AdminSecurityTab';
@@ -63,6 +68,15 @@ export const AdminPage: React.FC = () => {
     queryFn: () => api.getAdminStats(),
     refetchInterval: 15_000,
   });
+
+  const officeStatusQuery = useQuery({
+    queryKey: ['office', 'status'],
+    queryFn: () => api.getOfficeStatus(),
+    refetchInterval: (query) =>
+      query.state.data?.status === 'starting' ? 5_000 : 30_000,
+  });
+
+  const capabilities = useCapabilitiesStore();
 
   const usersQuery = useQuery({
     queryKey: ['admin', 'users', userSearch],
@@ -241,7 +255,38 @@ export const AdminPage: React.FC = () => {
   };
 
   const stats = statsQuery.data;
+  const officeStatus = officeStatusQuery.data;
   const users = usersQuery.data?.items ?? [];
+
+  const officeBadge = (() => {
+    const st = officeStatus?.status ?? (capabilities.officeEnabled ? (capabilities.officeReady ? 'ready' : 'starting') : 'disabled');
+    if (st === 'ready') {
+      return {
+        label: 'Activa y lista',
+        cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+        dot: 'bg-emerald-500',
+      };
+    }
+    if (st === 'starting') {
+      return {
+        label: 'Iniciando...',
+        cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+        dot: 'bg-amber-500 animate-pulse',
+      };
+    }
+    if (st === 'unavailable') {
+      return {
+        label: 'No disponible',
+        cls: 'bg-destructive/15 text-destructive',
+        dot: 'bg-destructive',
+      };
+    }
+    return {
+      label: 'Desactivada en docker-compose.yml',
+      cls: 'bg-muted text-muted-foreground',
+      dot: 'bg-muted-foreground',
+    };
+  })();
 
   return (
     <AppShell>
@@ -338,6 +383,126 @@ export const AdminPage: React.FC = () => {
               <p className="text-2xl font-bold">{stats?.active_jobs ?? '—'}</p>
             </div>
           </div>
+
+          {/* Módulos y Estado del Sistema */}
+          <section className="rounded-2xl border bg-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-base flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-primary" /> Módulos y Estado del Sistema
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  void officeStatusQuery.refetch();
+                  void capabilities.fetchCapabilities();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    officeStatusQuery.isFetching ? 'animate-spin' : ''
+                  }`}
+                />
+                Comprobar estado
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {/* ONLYOFFICE Suite */}
+              <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                    <FileText className="w-4 h-4 text-blue-500" />
+                    Suite Ofimática (ONLYOFFICE)
+                  </span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${officeBadge.cls}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${officeBadge.dot}`} />
+                  {officeBadge.label}
+                </span>
+                {officeStatus?.message && (
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    {officeStatus.message}
+                  </p>
+                )}
+              </div>
+
+              {/* Native Markdown Editor */}
+              <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <FileCode2 className="w-4 h-4 text-sky-500" />
+                  Editor Markdown / Código
+                </span>
+                <div>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    Siempre activo
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  CodeMirror 6 integrado con vista previa GFM segura. Sin dependencia de contenedores extra.
+                </p>
+              </div>
+
+              {/* Converter */}
+              <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <RefreshCw className="w-4 h-4 text-indigo-500" />
+                  Conversor de archivos
+                </span>
+                <div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                      capabilities.converterEnabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-muted text-muted-foreground'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        capabilities.converterEnabled ? 'bg-emerald-500' : 'bg-muted-foreground'
+                      }`}
+                    />
+                    {capabilities.converterEnabled ? 'Activo' : 'Desactivado'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Exportación a PDF y conversión universal (Gotenberg / Pandoc).
+                </p>
+              </div>
+
+              {/* Antivirus */}
+              <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                  Antivirus (ClamAV)
+                </span>
+                <div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                      capabilities.antivirusEnabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-muted text-muted-foreground'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        capabilities.antivirusEnabled ? 'bg-emerald-500' : 'bg-muted-foreground'
+                      }`}
+                    />
+                    {capabilities.antivirusEnabled
+                      ? 'Activo'
+                      : 'Desactivado en docker-compose.yml'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Escaneo automático y cuarentena de archivos infectados.
+                </p>
+              </div>
+            </div>
+          </section>
 
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
             {/* Users Table */}

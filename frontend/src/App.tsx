@@ -10,6 +10,7 @@ import { Toaster } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { api, refreshAccessToken } from '@/api/client';
 import { useAuthStore } from '@/stores/authStore';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { applyThemeToDom, useThemeStore } from '@/stores/themeStore';
 import '@/plugins'; // Register built-in FilePlugins
 import { SetupPage } from '@/pages/SetupPage';
@@ -34,6 +35,9 @@ const queryClient = new QueryClient({
 
 const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { initialized, setSystemStatus, clearAuth } = useAuthStore();
+  const fetchCapabilities = useCapabilitiesStore((s) => s.fetchCapabilities);
+  const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
+  const officeStarting = useCapabilitiesStore((s) => s.officeStarting);
   const themeMode = useThemeStore((s) => s.mode);
 
   useEffect(() => {
@@ -49,7 +53,11 @@ const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     let cancelled = false;
     (async () => {
       try {
-        const status = await api.getSystemStatus();
+        // Fetch public runtime capabilities in parallel (works for /s/:token too)
+        const [status] = await Promise.all([
+          api.getSystemStatus(),
+          fetchCapabilities(),
+        ]);
         if (cancelled) return;
         setSystemStatus(status);
         if (status.needs_setup) {
@@ -67,7 +75,16 @@ const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     return () => {
       cancelled = true;
     };
-  }, [setSystemStatus, clearAuth]);
+  }, [setSystemStatus, clearAuth, fetchCapabilities]);
+
+  // Poll capabilities every 5s while ONLYOFFICE container is warming up
+  useEffect(() => {
+    if (!officeEnabled || !officeStarting) return;
+    const timer = window.setInterval(() => {
+      void fetchCapabilities();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [officeEnabled, officeStarting, fetchCapabilities]);
 
   if (!initialized) {
     return (

@@ -10,7 +10,10 @@ import {
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { pluginRegistry, type PluginContext } from '@/plugins';
+import { OFFICE_STUDIO_PLUGIN_ID } from '@/plugins/builtins/officeStudio';
+import { OfficeStudioModal } from '@/components/studios/office/OfficeStudioModal';
 import { useAuthStore } from '@/stores/authStore';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import type { DriveNode } from '@/types/api';
 
 interface LightboxModalProps {
@@ -22,6 +25,11 @@ interface LightboxModalProps {
   getDownloadUrl?: (node: DriveNode, inline: boolean) => string;
   readOnly?: boolean;
   initialMode?: 'view' | 'edit';
+  /** Optional public share credentials for anonymous read-only Office preview */
+  publicShareToken?: string;
+  publicAccessToken?: string;
+  /** Optional share handler surfaced in Office Studio header */
+  onShareNode?: (node: DriveNode) => void;
 }
 
 export const LightboxModal: React.FC<LightboxModalProps> = ({
@@ -32,9 +40,15 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   getDownloadUrl,
   readOnly = false,
   initialMode = 'view',
+  publicShareToken,
+  publicAccessToken,
+  onShareNode,
 }) => {
   const queryClient = useQueryClient();
   const systemStatus = useAuthStore((s) => s.systemStatus);
+  // Subscribe to capabilities changes so plugin selection stays live
+  useCapabilitiesStore((s) => s.officeEnabled);
+  useCapabilitiesStore((s) => s.officeReady);
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
   const [mode, setMode] = useState<'view' | 'edit'>(initialMode);
 
@@ -160,6 +174,25 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
     downloadFile: triggerDownload,
     openEditor: () => setMode('edit'),
   };
+
+  // Render Office Studio directly as a full-screen studio shell (avoids double headers)
+  if (
+    activePlugin?.id === OFFICE_STUDIO_PLUGIN_ID &&
+    (mode === 'edit' || !selectedPluginId || selectedPluginId === OFFICE_STUDIO_PLUGIN_ID)
+  ) {
+    return (
+      <OfficeStudioModal
+        node={node}
+        canEdit={canEdit}
+        onClose={onClose}
+        onNodeUpdated={(updated) => onSelectNode(updated)}
+        onShare={onShareNode && !readOnly ? onShareNode : undefined}
+        onDownload={triggerDownload}
+        publicShareToken={publicShareToken}
+        publicAccessToken={publicAccessToken}
+      />
+    );
+  }
 
   if (mode === 'edit' && EditorComponent && canEdit) {
     return (

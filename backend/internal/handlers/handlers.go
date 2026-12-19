@@ -25,6 +25,7 @@ import (
 	"github.com/nexdrive/backend/internal/events"
 	"github.com/nexdrive/backend/internal/jobs"
 	"github.com/nexdrive/backend/internal/models"
+	"github.com/nexdrive/backend/internal/office"
 	"github.com/nexdrive/backend/internal/permissions"
 	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
@@ -48,6 +49,7 @@ type Handler struct {
 	Audit       *security.AuditLogger
 	TOTP        *security.TOTPService
 	Passwords   *security.PasswordPolicy
+	Office      *office.Service
 }
 
 // Router builds the Chi v5 HTTP router implementing docs/openapi.yaml.
@@ -79,6 +81,7 @@ func (h *Handler) Router() http.Handler {
 		// Public / bootstrap endpoints
 		r.Get("/health", h.GetHealth)
 		r.Get("/system/status", h.GetSystemStatus)
+		r.Get("/capabilities", h.GetCapabilities)
 		r.With(h.rateLimit("system_setup", 10, 15*time.Minute, ipRateLimitKey)).Post("/setup", h.PostSetup)
 
 		// Auth endpoints
@@ -101,6 +104,11 @@ func (h *Handler) Router() http.Handler {
 		r.Delete("/uploads/{id}", h.AbortUploadSession)
 		r.Put("/uploads/{id}/chunks/{chunk_index}", h.UploadChunk)
 		r.Post("/uploads/{id}/complete", h.CompleteUploadSession)
+
+		// Scoped-JWT / server-to-server / public Office endpoints (503 when disabled)
+		r.With(h.requireOfficeEnabled).Get("/office/files/{nodeId}/content", h.GetOfficeFileContent)
+		r.With(h.requireOfficeEnabled).Post("/office/callback", h.PostOfficeCallback)
+		r.With(h.requireOfficeEnabled).Get("/office/public/{token}/config", h.GetPublicOfficeConfig)
 
 		// Authenticated endpoints
 		r.Group(func(r chi.Router) {
@@ -163,6 +171,7 @@ func (h *Handler) Router() http.Handler {
 			r.Get("/nodes/{id}/versions/{version_id}/download", h.DownloadNodeVersion)
 			r.Get("/nodes/{id}/download", h.DownloadNode)
 			r.Get("/nodes/{id}/thumbnail", h.GetNodeThumbnail)
+			r.Put("/nodes/{id}/content", h.PutNodeContent)
 
 			r.Post("/trash/{id}/restore", h.RestoreTrashedNode)
 			r.Delete("/trash", h.EmptyTrash)
@@ -217,6 +226,19 @@ func (h *Handler) Router() http.Handler {
 				r.Use(h.rateLimit("heavy_archives", 15, 1*time.Minute, userRateLimitKey))
 				r.Post("/compress", h.ArchiveCompress)
 				r.Post("/extract", h.ArchiveExtract)
+			})
+
+			// Phase 4: Modular Office Suite
+			r.Get("/office/status", h.GetOfficeStatus)
+			r.Group(func(r chi.Router) {
+				r.Use(h.requireOfficeEnabled)
+				r.Get("/office/templates", h.ListOfficeTemplates)
+				r.Post("/office/templates/from-node/{nodeId}", h.CreateOfficeTemplateFromNode)
+				r.Delete("/office/templates/{id}", h.DeleteOfficeTemplate)
+				r.Post("/office/documents", h.CreateOfficeDocument)
+				r.Post("/office/files/{nodeId}/convert-editable", h.ConvertOfficeEditable)
+				r.Get("/office/files/{nodeId}/config", h.GetOfficeConfig)
+				r.Post("/office/files/{nodeId}/forcesave", h.ForceSaveOfficeFile)
 			})
 
 			// SSE stream

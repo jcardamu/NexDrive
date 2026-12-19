@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import hljs from 'highlight.js';
 import 'highlight.js/styles/github-dark.css';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { Check, Code2, Copy, Download, Eye, Loader2 } from 'lucide-react';
+import { MarkdownPreview } from '@/components/studios/markdown/MarkdownPreview';
 import { useAuthStore } from '@/stores/authStore';
 import { formatBytes, getFileExtension } from '@/lib/format';
 import type { FilePlugin, PluginViewerProps } from '../types';
@@ -206,9 +205,7 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
             </button>
           </div>
         ) : isMarkdown && mdMode === 'rendered' ? (
-          <article className="max-w-4xl mx-auto p-8 space-y-4 text-sm leading-7 [&_h1]:text-2xl [&_h1]:font-bold [&_h1]:border-b [&_h1]:pb-2 [&_h2]:text-xl [&_h2]:font-semibold [&_h2]:mt-6 [&_h3]:text-lg [&_h3]:font-semibold [&_p]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:font-mono [&_code]:text-xs [&_pre]:bg-[#0d1117] [&_pre]:text-zinc-100 [&_pre]:p-4 [&_pre]:rounded-lg [&_pre]:overflow-x-auto [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_blockquote]:border-l-4 [&_blockquote]:border-primary/40 [&_blockquote]:pl-4 [&_blockquote]:italic [&_a]:text-primary [&_a]:underline [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:px-3 [&_th]:py-1.5 [&_th]:bg-muted [&_td]:border [&_td]:px-3 [&_td]:py-1.5">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
-          </article>
+          <MarkdownPreview content={content} />
         ) : (
           <div className="min-h-full bg-[#0d1117] text-zinc-100 p-5 font-mono text-xs sm:text-sm leading-6 overflow-x-auto">
             <pre>

@@ -7,7 +7,15 @@ import { getJobOutputNodeId, getJobTypeLabel, parseJobResult } from '@/lib/jobHe
 import { showJobCompletedToast } from '@/components/layout/JobCenter';
 import { useAuthStore } from '@/stores/authStore';
 import { useJobStore } from '@/stores/jobStore';
-import type { SseJobEvent, SseNodeEvent, SseThumbnailEvent } from '@/types/api';
+import { useOfficeStore } from '@/stores/officeStore';
+import type {
+  SseJobEvent,
+  SseNodeEvent,
+  SseOfficeEditingEvent,
+  SseOfficeSavedEvent,
+  SseOfficeSaveErrorEvent,
+  SseThumbnailEvent,
+} from '@/types/api';
 
 const SILENT_JOB_TYPES = new Set(['thumbnail.generate', 'trash.purge']);
 
@@ -17,6 +25,9 @@ export function useEventStream(enabled: boolean) {
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const upsertFromEvent = useJobStore((s) => s.upsertFromEvent);
   const setPreviewNode = useJobStore((s) => s.setPreviewNode);
+  const setActiveEditors = useOfficeStore((s) => s.setActiveEditors);
+  const markOfficeSaved = useOfficeStore((s) => s.markSaved);
+  const markOfficeSaveError = useOfficeStore((s) => s.markSaveError);
   const toastedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -76,6 +87,43 @@ export function useEventStream(enabled: boolean) {
           invalidateDrive(data.node_id);
         } catch {
           invalidateDrive();
+        }
+      });
+
+      es.addEventListener('office.editing', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as SseOfficeEditingEvent;
+          if (data.node_id) {
+            setActiveEditors(data.node_id, data.active_editors ?? []);
+          }
+        } catch {
+          // ignore malformed payload
+        }
+      });
+
+      es.addEventListener('office.saved', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as SseOfficeSavedEvent;
+          if (data.node_id) {
+            markOfficeSaved(data.node_id, data.version_id, data.timestamp);
+            invalidateDrive(data.node_id);
+            void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+          }
+        } catch {
+          invalidateDrive();
+        }
+      });
+
+      es.addEventListener('office.save_error', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as SseOfficeSaveErrorEvent;
+          const message = data.error || data.reason || 'Error al guardar el documento en Office Studio';
+          if (data.node_id) {
+            markOfficeSaveError(data.node_id, message, data.timestamp);
+          }
+          toast.error(message);
+        } catch {
+          // ignore malformed payload
         }
       });
 
@@ -155,5 +203,15 @@ export function useEventStream(enabled: boolean) {
         es.close();
       }
     };
-  }, [enabled, userId, queryClient, upsertFromEvent, setPreviewNode, navigate]);
+  }, [
+    enabled,
+    userId,
+    queryClient,
+    upsertFromEvent,
+    setPreviewNode,
+    setActiveEditors,
+    markOfficeSaved,
+    markOfficeSaveError,
+    navigate,
+  ]);
 }

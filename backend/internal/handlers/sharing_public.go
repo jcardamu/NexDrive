@@ -219,6 +219,9 @@ func (h *Handler) UpdateNodeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	share.SharedWithUser = &us
+	if req.Permission == "viewer" && h.Office != nil {
+		h.Office.ForceSaveNodeIfEditingAsync(nodeID)
+	}
 	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "node:"+nodeID.String(), map[string]any{
 		"action":     "node_share_updated",
 		"share_id":   share.ID.String(),
@@ -255,6 +258,9 @@ func (h *Handler) DeleteNodeShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _ = h.Pool.Exec(r.Context(), `DELETE FROM node_shares WHERE id = $1`, shareID)
+	if h.Office != nil {
+		h.Office.ForceSaveNodeIfEditingAsync(nodeID)
+	}
 	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "node:"+nodeID.String(), map[string]any{
 		"action":   "node_share_deleted",
 		"share_id": shareID.String(),
@@ -540,6 +546,9 @@ func (h *Handler) DeletePublicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _ = h.Pool.Exec(r.Context(), `DELETE FROM public_links WHERE id = $1`, linkID)
+	if h.Office != nil {
+		h.Office.ForceSaveNodeIfEditingAsync(nodeID)
+	}
 	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "public_link:"+linkID.String(), map[string]any{
 		"action":  "public_link_deleted",
 		"node_id": nodeID.String(),

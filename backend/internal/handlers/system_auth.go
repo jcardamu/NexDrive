@@ -531,6 +531,9 @@ func (h *Handler) PostAuthLogout(w http.ResponseWriter, r *http.Request) {
 			"reason": "logout",
 		})
 	}
+	if actorID != nil && h.Office != nil {
+		h.Office.ForceSaveForUserAsync(*actorID)
+	}
 
 	auth.ClearAuthCookies(w, h.Cfg.CookieSecure)
 	w.WriteHeader(http.StatusNoContent)

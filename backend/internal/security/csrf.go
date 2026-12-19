@@ -160,7 +160,8 @@ func isCSRFBootstrapPath(reqPath string) bool {
 	case "/api/v1/setup",
 		"/api/v1/auth/login",
 		"/api/v1/auth/register",
-		"/api/v1/auth/2fa/verify":
+		"/api/v1/auth/2fa/verify",
+		"/api/v1/office/callback":
 		return true
 	}
 	// Match /api/v1/public/{token}/verify

@@ -33,8 +33,11 @@ const (
 	EventPublicShareCreated = "PUBLIC_SHARE_CREATED"
 	EventPublicShareLocked  = "PUBLIC_SHARE_LOCKED"
 	EventPermissionChanged  = "PERMISSION_CHANGED"
-	EventAdminAction        = "ADMIN_ACTION"
-	EventMassDelete         = "MASS_DELETE"
+	EventAdminAction            = "ADMIN_ACTION"
+	EventMassDelete             = "MASS_DELETE"
+	EventOfficeCallbackRejected = "OFFICE_CALLBACK_REJECTED"
+	EventOfficeDocSaved         = "OFFICE_DOC_SAVED"
+	EventOfficeTemplateCreated  = "OFFICE_TEMPLATE_CREATED"
 )
 
 // AuditEvent represents a single immutable security audit log entry.
@@ -114,7 +117,7 @@ func defaultSeverityForEvent(eventType string) Severity {
 	switch eventType {
 	case EventTokenReuseDetected:
 		return SeverityCritical
-	case EventAccountLocked, EventPublicShareLocked, Event2FADisabled, EventMassDelete:
+	case EventAccountLocked, EventPublicShareLocked, Event2FADisabled, EventMassDelete, EventOfficeCallbackRejected:
 		return SeverityHigh
 	case EventLoginFailed, Event2FAEnabled, EventPasswordChanged, EventPermissionChanged, EventAdminAction:
 		return SeverityMedium

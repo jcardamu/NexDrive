@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	devFallbackJWTSecret     = "nexdrive-dev-jwt-secret-please-set-in-production-2026"
-	devFallbackEncryptionKey = "nexdrive-dev-encryption-key-please-set-in-production-2026"
+	devFallbackJWTSecret       = "nexdrive-dev-jwt-secret-please-set-in-production-2026"
+	devFallbackEncryptionKey   = "nexdrive-dev-encryption-key-please-set-in-production-2026"
+	devFallbackOfficeJWTSecret = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
 )
 
 // Config holds all runtime configuration parsed from environment variables.
@@ -66,6 +67,11 @@ type Config struct {
 	TempJobsDir             string
 	EnableOCR               bool
 	WorkerHealthPort        string
+	EnableOfficeSuite       bool
+	OfficeJWTSecret         string
+	OnlyOfficeInternalHost  string
+	OnlyOfficeInternalURL   string
+	InternalBackendURL      string
 	Version                 string
 	IsProduction            bool
 }
@@ -185,6 +191,42 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	enableOfficeSuite, err := parseBoolEnv("ENABLE_OFFICE_SUITE", false)
+	if err != nil {
+		return nil, err
+	}
+
+	officeJWTSecret := strings.TrimSpace(os.Getenv("OFFICE_JWT_SECRET"))
+	if enableOfficeSuite {
+		if officeJWTSecret == "" {
+			if isProd {
+				return nil, fmt.Errorf("OFFICE_JWT_SECRET is required in production when ENABLE_OFFICE_SUITE=true")
+			}
+			slog.Warn("OFFICE_JWT_SECRET is not set; using development fallback secret (do NOT use in production)")
+			officeJWTSecret = devFallbackOfficeJWTSecret
+		} else {
+			if isProd && isPlaceholderSecret(officeJWTSecret) {
+				return nil, fmt.Errorf("OFFICE_JWT_SECRET must not use a placeholder or dev secret in production")
+			}
+			if len(officeJWTSecret) < 32 {
+				if isProd {
+					return nil, fmt.Errorf("OFFICE_JWT_SECRET must be at least 32 characters in production")
+				}
+				slog.Warn("OFFICE_JWT_SECRET is shorter than 32 characters; consider using a stronger secret")
+			}
+			if officeJWTSecret == jwtSecret {
+				if isProd {
+					return nil, fmt.Errorf("OFFICE_JWT_SECRET must be distinct from JWT_SECRET in production")
+				}
+				slog.Warn("OFFICE_JWT_SECRET matches JWT_SECRET; use a distinct secret in production")
+			}
+		}
+	}
+
+	onlyOfficeInternalHost := strings.ToLower(strings.TrimSpace(getEnv("ONLYOFFICE_INTERNAL_HOST", "onlyoffice")))
+	onlyOfficeInternalURL := strings.TrimRight(getEnv("ONLYOFFICE_INTERNAL_URL", "http://onlyoffice:80"), "/")
+	internalBackendURL := strings.TrimRight(getEnv("INTERNAL_BACKEND_URL", "http://backend:8080"), "/")
+
 	redisDB := 0
 	if raw := strings.TrimSpace(os.Getenv("REDIS_DB")); raw != "" {
 		v, err := strconv.Atoi(raw)
@@ -285,6 +327,11 @@ func Load() (*Config, error) {
 		TempJobsDir:             getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
 		EnableOCR:               enableOCR,
 		WorkerHealthPort:        getEnv("WORKER_HEALTH_PORT", "8081"),
+		EnableOfficeSuite:       enableOfficeSuite,
+		OfficeJWTSecret:         officeJWTSecret,
+		OnlyOfficeInternalHost:  onlyOfficeInternalHost,
+		OnlyOfficeInternalURL:   onlyOfficeInternalURL,
+		InternalBackendURL:      internalBackendURL,
 		Version:                 getEnv("NEXDRIVE_VERSION", "1.0.0"),
 		IsProduction:            isProd,
 	}
@@ -359,7 +406,8 @@ func isPlaceholderSecret(val string) bool {
 	return strings.Contains(lower, "change_me") ||
 		strings.Contains(lower, "dev_only") ||
 		val == devFallbackJWTSecret ||
-		val == devFallbackEncryptionKey
+		val == devFallbackEncryptionKey ||
+		val == devFallbackOfficeJWTSecret
 }
 
 func isValidEncryptionKey(secret string) bool {

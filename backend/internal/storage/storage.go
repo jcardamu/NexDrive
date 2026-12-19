@@ -185,6 +185,15 @@ func TrashedBlobStorageKey(spaceID, nodeID, versionID uuid.UUID, filename string
 		spaceID.String(), nodeID.String(), versionID.String(), SanitizeArchiveFilename(filename))
 }
 
+// TemplateStorageKey returns ".templates/{user_id}/{template_id}.{ext}".
+func TemplateStorageKey(userID, templateID uuid.UUID, ext string) string {
+	cleanExt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
+	if cleanExt == "" {
+		cleanExt = "docx"
+	}
+	return fmt.Sprintf(".templates/%s/%s.%s", userID.String(), templateID.String(), cleanExt)
+}
+
 // BlobStorageKey returns the legacy UUID-derived storage key "{space_id}/{node_uuid}/{version_uuid}".
 func BlobStorageKey(spaceID, nodeID, versionID uuid.UUID) string {
 	return fmt.Sprintf("%s/%s/%s", spaceID.String(), nodeID.String(), versionID.String())
@@ -204,11 +213,11 @@ func IsLegacyUUIDKey(storageKey string) bool {
 	return true
 }
 
-// IsManagedInternalKey reports whether storageKey resides in .versions/, .trash/, or legacy UUID trees
+// IsManagedInternalKey reports whether storageKey resides in .versions/, .trash/, .templates/, or legacy UUID trees
 // where empty parent directories should be pruned automatically when blobs are moved/deleted.
 func IsManagedInternalKey(storageKey string) bool {
 	k := strings.TrimSpace(storageKey)
-	return strings.HasPrefix(k, ".versions/") || strings.HasPrefix(k, ".trash/") || IsLegacyUUIDKey(k)
+	return strings.HasPrefix(k, ".versions/") || strings.HasPrefix(k, ".trash/") || strings.HasPrefix(k, ".templates/") || IsLegacyUUIDKey(k)
 }
 
 func isSafePathSegment(seg string) bool {
@@ -258,7 +267,7 @@ func (s *LocalStorage) ResolveStorageKey(storageKey string) (string, error) {
 	}
 
 	switch parts[0] {
-	case "users", "spaces", ".versions", ".trash":
+	case "users", "spaces", ".versions", ".trash", ".templates":
 		// Valid managed root namespace.
 	default:
 		if !IsLegacyUUIDKey(storageKey) {
@@ -278,7 +287,7 @@ func (s *LocalStorage) ResolveDirKey(relKey string) (string, error) {
 		return "", ErrInvalidKey
 	}
 	switch parts[0] {
-	case "users", "spaces", ".versions", ".trash":
+	case "users", "spaces", ".versions", ".trash", ".templates":
 	default:
 		return "", ErrInvalidKey
 	}

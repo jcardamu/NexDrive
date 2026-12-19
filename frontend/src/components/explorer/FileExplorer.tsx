@@ -15,6 +15,7 @@ import {
   ImagePlus,
   Info,
   LayoutGrid,
+  LayoutTemplate,
   List,
   Loader2,
   MoreVertical,
@@ -43,12 +44,17 @@ import {
 import { extractFilesFromDataTransfer, type TraversedFile } from '@/lib/uploadTraversal';
 import { pluginRegistry, type PluginContext } from '@/plugins';
 import { useAuthStore } from '@/stores/authStore';
+import {
+  isTemplateEligibleFile,
+  useCapabilitiesStore,
+} from '@/stores/capabilitiesStore';
 import { useUploadStore } from '@/stores/uploadStore';
 import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
 import { CreateFolderModal } from '@/components/modals/CreateFolderModal';
 import { RenameModal } from '@/components/modals/RenameModal';
 import { DestinationModal } from '@/components/modals/DestinationModal';
 import { ShareModal } from '@/components/modals/ShareModal';
+import { SaveAsTemplateModal } from '@/components/modals/SaveAsTemplateModal';
 import { ConvertModal } from '@/components/modals/ConvertModal';
 import {
   CompressArchiveModal,
@@ -108,6 +114,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 }) => {
   const queryClient = useQueryClient();
   const systemStatus = useAuthStore((s) => s.systemStatus);
+  const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
+  useCapabilitiesStore((s) => s.officeReady);
   const enqueue = useUploadStore((s) => s.enqueue);
 
   const [layout, setLayout] = useState<'grid' | 'list'>(() => {
@@ -137,6 +145,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
   const [renameNode, setRenameNode] = useState<DriveNode | null>(null);
   const [shareNode, setShareNode] = useState<DriveNode | null>(null);
+  const [templateNode, setTemplateNode] = useState<DriveNode | null>(null);
   const [destModal, setDestModal] = useState<{
     open: boolean;
     mode: 'move' | 'copy';
@@ -1434,6 +1443,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
                   {(pluginActions.length > 0 ||
                     matchingProcessors.length > 0 ||
+                    (officeEnabled && !target.is_folder && isTemplateEligibleFile(target.name)) ||
                     canConvertNode(target, formatsQuery.data) ||
                     isSupportedArchive(target) ||
                     (!target.is_folder &&
@@ -1457,6 +1467,19 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           <span className="truncate">{pa.action.label}</span>
                         </button>
                       ))}
+                      {officeEnabled && !target.is_folder && isTemplateEligibleFile(target.name) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            setTemplateNode(target);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                        >
+                          <LayoutTemplate className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                          <span className="truncate">Guardar como plantilla</span>
+                        </button>
+                      )}
                       {!target.is_folder &&
                         (target.mime_type === 'application/pdf' ||
                           target.name.toLowerCase().endsWith('.pdf')) && (
@@ -1772,6 +1795,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         }}
       />
 
+      <SaveAsTemplateModal
+        node={templateNode}
+        onOpenChange={(o) => {
+          if (!o) setTemplateNode(null);
+        }}
+      />
+
       <DestinationModal
         open={destModal.open}
         onOpenChange={(o) => setDestModal((prev) => ({ ...prev, open: o }))}
@@ -1809,6 +1839,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         node={previewNode}
         files={items}
         initialMode={previewMode}
+        onShareNode={(n) => setShareNode(n)}
         onSelectNode={(n) => {
           if (n.id !== previewNode?.id) {
             setPreviewMode('view');

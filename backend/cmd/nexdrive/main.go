@@ -23,6 +23,7 @@ import (
 	"github.com/nexdrive/backend/internal/events"
 	"github.com/nexdrive/backend/internal/handlers"
 	"github.com/nexdrive/backend/internal/jobs"
+	"github.com/nexdrive/backend/internal/office"
 	"github.com/nexdrive/backend/internal/permissions"
 	"github.com/nexdrive/backend/internal/security"
 	"github.com/nexdrive/backend/internal/storage"
@@ -185,6 +186,7 @@ func main() {
 		go hub.Run(rootCtx)
 
 		jwtMgr := auth.NewJWTManager(cfg.JWTSecret)
+		officeSvc := office.NewService(cfg, pool, rdb, store, permEval, evtPub, auditLogger)
 		h := &handlers.Handler{
 			Cfg:         cfg,
 			Pool:        pool,
@@ -202,6 +204,7 @@ func main() {
 			Audit:       auditLogger,
 			TOTP:        totpSvc,
 			Passwords:   passwordPolicy,
+			Office:      officeSvc,
 		}
 
 		httpServer = &http.Server{

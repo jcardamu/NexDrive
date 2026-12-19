@@ -20,32 +20,31 @@ Internet / LAN
 │  │   app-proxy    │ ─────────────► │           backend            │  │
 │  │ (Nginx 1.27 +  │   (buffering   │  (Go 1.23 + Chi, MODE=api)   │  │
 │  │  React SPA,    │      off)      │   UID 1000, read-only rootfs │  │
-│  │  read-only)    │                └──────────────┬───────────────┘  │
-│  └────────────────┘                               │                  │
-│                             ┌─────────────────────┴──────┐           │
-│                             ▼                            ▼           │
-│                    ┌────────────────┐           ┌────────────────┐   │
-│                    │   postgres     │           │     redis      │   │
-│                    │ (PostgreSQL 16)│           │   (Redis 7)    │   │
-│                    │  no host port  │           │  no host port  │   │
-│                    └────────▲───────┘           └────────▲───────┘   │
-│                             │                            │           │
-│                             └──────────────┬─────────────┘           │
-│                                            │                         │
-│                                   ┌────────┴─────────┐               │
-│                                   │   media-worker   │               │
-│                                   │ (Bookworm + Go,  │               │
-│                                   │  MODE=worker,    │               │
-│                                   │  UID 1000, RO)   │               │
-│                                   └────┬────────┬────┘               │
-│                                        │        │                    │
-│                        HTTP :3000      │        │ TCP :3310          │
-│                                        ▼        ▼ (optional profile) │
-│                           ┌──────────────┐  ┌──────────────┐         │
-│                           │  gotenberg   │  │    clamav    │         │
-│                           │ (no host     │  │ (antivirus   │         │
-│                           │    port)     │  │   profile)   │         │
-│                           └──────────────┘  └──────────────┘         │
+│  │  read-only)    │   /office/*                   │                  │
+│  └───────┬────────┘ ─────────┐     ┌──────────────┴──────┐           │
+│          │ (dynamic DNS,     ▼     ▼                     ▼           │
+│          │  optional)  ┌──────────────┐  ┌────────────────┐ ┌────────┴───────┐
+│          └───────────► │  onlyoffice  │  │   postgres     │ │     redis      │
+│                        │   (office    │  │ (PostgreSQL 16)│ │   (Redis 7)    │
+│                        │   profile)   │  │  no host port  │ │  no host port  │
+│                        └──────────────┘  └────────▲───────┘ └────────▲───────┘
+│                                                   │                  │
+│                                                   └────────┬─────────┘
+│                                                            │
+│                                                   ┌────────┴─────────┐
+│                                                   │   media-worker   │
+│                                                   │ (Bookworm + Go,  │
+│                                                   │  MODE=worker,    │
+│                                                   │  UID 1000, RO)   │
+│                                                   └────┬────────┬────┘
+│                                                        │        │
+│                                        HTTP :3000      │        │ TCP :3310
+│                                                        ▼        ▼ (optional profile)
+│                                           ┌──────────────┐  ┌──────────────┐
+│                                           │  gotenberg   │  │    clamav    │
+│                                           │ (no host     │  │ (antivirus   │
+│                                           │    port)     │  │   profile)   │
+│                                           └──────────────┘  └──────────────┘
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -55,6 +54,7 @@ Internet / LAN
 - **Media Worker (`media-worker`, `MODE=worker`)**: Dedicated `debian:bookworm-slim` worker running directly as non-root `USER 1000:1000` (`read_only: true`, `cap_drop: ["ALL"]`), executing durable Asynq background jobs with isolated per-job UUID workspaces (`TEMP_JOBS_DIR`), hardened ImageMagick `policy.xml`, zero shell interpolation (`exec.CommandContext`), optional ClamAV virus scanning, and internal `/healthz` probe on `WORKER_HEALTH_PORT` (`8081`).
 - **Gotenberg (`gotenberg`)**: Isolated `gotenberg/gotenberg:8` internal service (no host ports, `cap_drop: ["ALL"]`) handling Office/ODF/RTF/HTML/Markdown-to-PDF conversions.
 - **Optional ClamAV (`clamav`, `--profile antivirus`)**: Isolated `clamav/clamav:stable` daemon on `nexdrive_net` (no host ports) for automatic upload malware scanning and quarantine when `ENABLE_ANTIVIRUS=true`.
+- **Optional ONLYOFFICE (`onlyoffice`, `--profile office`)**: Isolated `onlyoffice/documentserver` container on `nexdrive_net` (no host ports) proxied dynamically by Nginx under `/office/` with `X-Frame-Options: SAMEORIGIN` so NexDrive boots cleanly and uses 0 MB RAM when disabled.
 - **Phase 2 Studios & Processing Pipelines**:
   - **PDF Studio**: Client-side visual editor (`pdfjs-dist` + `fabric` + `pdf-lib`) for annotations, redaction/whiteout, stamps, saved user signatures, AcroForm filling/flattening, and page management, paired with heavy backend tools (`pdf.compress`, `pdf.protect`, `pdf.unlock`, `pdf.extract`, `pdf.merge`, `pdf.watermark`, `pdf.page_numbers`, optional `pdf.ocr`).
   - **Universal Converter & Archives**: Images, Office/Markup/Tabular, PDF exports, Video & Audio transcoding with live progress/cancellation, and `.zip`/`.tar.gz`/`.tar`/`.7z` archive compression & extraction with Zip Slip and Zip Bomb guards.
@@ -64,6 +64,7 @@ Internet / LAN
   - [System Architecture](docs/architecture.md)
   - [Phase 2 Architecture & Specification](docs/phase2-spec.md)
   - [Phase 3 Security Audit Plan & Contracts](docs/security-audit-plan.md)
+  - [Phase 4 Modular Office Suite Specification](docs/phase4-office-spec.md)
   - [Database Schema](docs/db-schema.sql)
   - [OpenAPI 3.1 Contract](docs/openapi.yaml)
   - [Phase 2 Plugin & Processor Guide](docs/plugins.md)
@@ -135,19 +136,71 @@ OCR packages are excluded by default to keep `media-worker` lean. To enable `pdf
    docker compose up -d
    ```
 
+### 5. Activar / Desactivar la Suite Ofimática ONLYOFFICE en Proxmox (sin `--build`)
+ONLYOFFICE es un módulo **totalmente opcional** que viene **desactivado por defecto** (`0 MB RAM / 0% CPU`). Nginx resuelve `onlyoffice` de forma dinámica (`127.0.0.11`), así que puedes encenderlo o apagarlo cuando quieras **sin recompilar imágenes (`--build`)** ni romper el arranque de NexDrive. El editor nativo de Markdown/Código y el conversor de PDF siguen funcionando siempre, incluso con ONLYOFFICE apagado.
+
+#### Opción A (Recomendada — usando `.env`)
+1. Edita `.env` y añade/actualiza:
+   ```env
+   ENABLE_OFFICE_SUITE=true
+   COMPOSE_PROFILES=office
+   # Obligatorio en producción (APP_ENV=production), distinto de JWT_SECRET (>= 32 chars):
+   # Genera uno con: openssl rand -base64 48
+   OFFICE_JWT_SECRET=<tu_secreto_aleatorio_de_32+_caracteres>
+   ```
+   *(Si también usas ClamAV, pon `COMPOSE_PROFILES=office,antivirus`.)*
+2. Aplica los cambios **sin `--build`**:
+   ```bash
+   docker compose up -d --remove-orphans
+   ```
+   *(O en Linux/macOS con Make: `make up-office`.)*
+3. Espera entre 30 y 90 segundos mientras ONLYOFFICE inicia (puedes comprobarlo en el panel de administración o en `docker compose ps`).
+
+#### Opción B (Directamente en `docker-compose.yml`)
+1. En el servicio `backend`, cambia `ENABLE_OFFICE_SUITE: "true"`.
+2. En el servicio `onlyoffice`, comenta la línea `# profiles: ["office"]`.
+3. Si `APP_ENV=production`, asegúrate de definir `OFFICE_JWT_SECRET` (mín. 32 caracteres, distinto a `JWT_SECRET`).
+4. Aplica los cambios **sin `--build`**:
+   ```bash
+   docker compose up -d --remove-orphans
+   ```
+
+#### Cómo volver a desactivar ONLYOFFICE (liberar RAM en Proxmox)
+1. En `.env`, cambia `ENABLE_OFFICE_SUITE=false` y deja `COMPOSE_PROFILES=` vacío (o quita `office`), o revierte la edición en `docker-compose.yml`.
+2. Ejecuta **sin `--build`**:
+   ```bash
+   docker compose up -d --remove-orphans
+   ```
+El contenedor `onlyoffice` se detendrá y eliminará automáticamente, liberando los ~2 GB de RAM reservados sin afectar tus archivos ni la base de datos.
+
+#### Variables de entorno Fase 4 (ONLYOFFICE)
+
+| Variable | Default | Propósito |
+|---|---|---|
+| `ENABLE_OFFICE_SUITE` | `false` | Activa o desactiva la integración ONLYOFFICE en runtime |
+| `COMPOSE_PROFILES` | *(vacío)* | Perfiles activos de Docker Compose (`office`, `antivirus` o `office,antivirus`) |
+| `OFFICE_JWT_SECRET` | *(vacío)* | Secreto HS256 (>= 32 chars, distinto de `JWT_SECRET`). Requerido en producción **solo** si `ENABLE_OFFICE_SUITE=true` |
+| `ONLYOFFICE_IMAGE` | `onlyoffice/documentserver:latest` | Imagen del contenedor ONLYOFFICE |
+| `ONLYOFFICE_MEM_LIMIT` | `2g` | Límite máximo de RAM del contenedor `onlyoffice` |
+| `ONLYOFFICE_CPUS` | `2` | Límite de CPUs del contenedor `onlyoffice` |
+| `ONLYOFFICE_INTERNAL_URL` | `http://onlyoffice:80` | URL interna usada por el backend para `/healthcheck` y ForceSave |
+| `ONLYOFFICE_INTERNAL_HOST` | `onlyoffice` | Host permitido por el filtro Anti-SSRF del backend |
+| `INTERNAL_BACKEND_URL` | `http://backend:8080` | URL interna que ONLYOFFICE usa para descargar/guardar documentos en `nexdrive_net` |
+
 ### Useful `Makefile` Commands
 
 | Command | Action |
 |---|---|
-| `make up` | Build (if needed) and start all containers in detached mode |
+| `make up` | Start core containers in detached mode (without Office, fast/light) |
+| `make up-office` | Start containers with ONLYOFFICE suite enabled (no `--build`) |
 | `make build` | Build/rebuild `backend`, `media-worker`, and `app-proxy` Docker images |
 | `make build-ocr` | Rebuild `media-worker` with `INSTALL_OCR=true` (`ocrmypdf` + `tesseract-ocr`) |
-| `make down` | Stop and remove containers and the bridge network |
+| `make down` | Stop and remove containers (including `office` and `antivirus` profiles) |
 | `make restart` | Restart all running containers |
 | `make logs` | Stream recent logs from all services |
 | `make logs-worker` | Stream recent logs from `media-worker` and `gotenberg` |
 | `make ps` | Display container status and healthchecks |
-| `make test` | Validate `docker compose config` and run backend/frontend checks |
+| `make test` | Validate `docker compose config` (default, `office`, `antivirus`) and run checks |
 | `make clean` | Tear down containers/volumes (keeps `./data/` intact) |
 
 ---
@@ -253,6 +306,9 @@ All persistent state is stored in four local bind mounts relative to `docker-com
 | `./data/postgres` | `/var/lib/postgresql/data` | `postgres` | PostgreSQL 16 database files |
 | `nexdrive_worker_tmp` | `/tmp/nexdrive-jobs` | `media-worker` | Ephemeral per-job conversion/archive scratch directories |
 | `nexdrive_clamav_db` | `/var/lib/clamav` | `clamav` | ClamAV signature database (only when `--profile antivirus` is active) |
+| `./data/onlyoffice/data` | `/var/www/onlyoffice/Data` | `onlyoffice` | ONLYOFFICE cached data (only when `--profile office` is active) |
+| `./data/onlyoffice/logs` | `/var/log/onlyoffice` | `onlyoffice` | ONLYOFFICE runtime logs (only when `--profile office` is active) |
+| `./data/onlyoffice/fonts` | `/usr/share/fonts/truetype/custom` | `onlyoffice` | Custom fonts mounted into ONLYOFFICE (only when `--profile office` is active) |
 
 ---
 

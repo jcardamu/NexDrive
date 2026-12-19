@@ -83,6 +83,20 @@ export type PdfOcrRequest = components['schemas']['PdfOcrRequest'];
 export type ArchiveCompressRequest = components['schemas']['ArchiveCompressRequest'];
 export type ArchiveExtractRequest = components['schemas']['ArchiveExtractRequest'];
 
+// Phase 4: Capabilities, Office Suite & Fast Content Save
+export type CapabilitiesResponse = components['schemas']['CapabilitiesResponse'];
+export type OfficeStatusResponse = components['schemas']['OfficeStatusResponse'];
+export type OfficeTemplate = components['schemas']['OfficeTemplate'];
+export type OfficeTemplatesResponse = components['schemas']['OfficeTemplatesResponse'];
+export type CreateOfficeTemplateFromNodeRequest = components['schemas']['CreateOfficeTemplateFromNodeRequest'];
+export type CreateOfficeDocumentRequest = components['schemas']['CreateOfficeDocumentRequest'];
+export type OfficeEditorPresence = components['schemas']['OfficeEditorPresence'];
+export type OfficeEditorConfigResponse = components['schemas']['OfficeEditorConfigResponse'];
+export type OfficeCallbackRequest = components['schemas']['OfficeCallbackRequest'];
+export type OfficeCallbackResponse = components['schemas']['OfficeCallbackResponse'];
+export type OfficeForceSaveResponse = components['schemas']['OfficeForceSaveResponse'];
+export type PutNodeContentRequest = components['schemas']['PutNodeContentRequest'];
+
 export interface JobResultJson {
   output_node_id?: string;
   output_node_ids?: string[];
@@ -134,5 +148,31 @@ export interface SseJobEvent {
   output_node_id?: string | null;
   result_json?: JobResultJson;
   error?: string | null;
+  timestamp: string;
+}
+
+export interface SseOfficeEditingEvent {
+  event: 'office.editing';
+  space_id: string;
+  node_id: string;
+  active_editors: OfficeEditorPresence[];
+  timestamp: string;
+}
+
+export interface SseOfficeSavedEvent {
+  event: 'office.saved';
+  space_id: string;
+  node_id: string;
+  version_id?: string;
+  name?: string;
+  timestamp: string;
+}
+
+export interface SseOfficeSaveErrorEvent {
+  event: 'office.save_error';
+  space_id: string;
+  node_id: string;
+  error?: string;
+  reason?: string;
   timestamp: string;
 }

@@ -30,6 +30,10 @@ import {
 import { useThemeStore } from '@/stores/themeStore';
 import { useUploadStore } from '@/stores/uploadStore';
 import { useAuthStore } from '@/stores/authStore';
+import {
+  isKnownOfficeExtension,
+  useCapabilitiesStore,
+} from '@/stores/capabilitiesStore';
 import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
 import { LightboxModal } from '@/components/explorer/LightboxModal';
@@ -43,6 +47,8 @@ export const PublicSharePage: React.FC = () => {
 
   const { mode: themeMode, cycleMode } = useThemeStore();
   const systemStatus = useAuthStore((s) => s.systemStatus);
+  const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
+  const officeReady = useCapabilitiesStore((s) => s.officeReady);
   const enqueue = useUploadStore((s) => s.enqueue);
   useUploadQueue();
 
@@ -367,13 +373,15 @@ export const PublicSharePage: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setPreviewNode(info.node!)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent"
-                >
-                  <Eye className="w-4 h-4" /> Vista previa
-                </button>
+                {!(isKnownOfficeExtension(info.node.name) && (!officeEnabled || !officeReady)) ? (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewNode(info.node!)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent"
+                  >
+                    <Eye className="w-4 h-4" /> Vista previa
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() =>
@@ -537,6 +545,8 @@ export const PublicSharePage: React.FC = () => {
         onSelectNode={(n) => setPreviewNode(n)}
         onClose={() => setPreviewNode(null)}
         readOnly
+        publicShareToken={token}
+        publicAccessToken={publicAccessToken}
         getDownloadUrl={(n, inline) => api.getPublicDownloadUrl(token, n.id, inline)}
       />
 

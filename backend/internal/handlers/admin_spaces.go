@@ -1001,6 +1001,9 @@ func (h *Handler) UpdateSpaceMember(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update member")
 		return
 	}
+	if req.Role == "viewer" && h.Office != nil {
+		h.Office.ForceSaveSpaceForUserAsync(spaceID, targetUID)
+	}
 	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "space:"+spaceID.String(), map[string]any{
 		"action":         "space_member_updated",
 		"target_user_id": targetUID.String(),
@@ -1048,6 +1051,9 @@ func (h *Handler) RemoveSpaceMember(w http.ResponseWriter, r *http.Request) {
 	if tag.RowsAffected() == 0 {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Space member not found")
 		return
+	}
+	if h.Office != nil {
+		h.Office.ForceSaveSpaceForUserAsync(spaceID, targetUID)
 	}
 	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "space:"+spaceID.String(), map[string]any{
 		"action":         "space_member_removed",
