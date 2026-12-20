@@ -291,7 +291,17 @@ describe('Phase 6 web auth & platform integration', () => {
       win.Capacitor = {
         isNativePlatform: () => true,
         getPlatform: () => 'android',
-        Plugins: {},
+        Plugins: {
+          // Simulate raw Capacitor 6 Android native-bridge.js returning sync handles (NOT Promises)
+          App: {
+            addListener: () => ({ remove: () => {} }),
+            getLaunchUrl: async () => undefined,
+          },
+          Network: {
+            addListener: () => ({ remove: () => {} }),
+            getStatus: async () => ({ connected: true, connectionType: 'wifi' }),
+          },
+        },
       };
       await act(async () => {
         root.render(React.createElement(App));

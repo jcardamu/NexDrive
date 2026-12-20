@@ -32,7 +32,7 @@ interface CapacitorPluginsMap {
     addListener: (
       eventName: 'appUrlOpen' | 'appStateChange',
       cb: (data: { url?: string; isActive?: boolean }) => void
-    ) => Promise<CapacitorPluginHandle>;
+    ) => CapacitorPluginHandle | Promise<CapacitorPluginHandle>;
     getLaunchUrl?: () => Promise<{ url?: string } | undefined>;
     getInfo?: () => Promise<{ name?: string; id?: string; version?: string; build?: string }>;
   };
@@ -71,7 +71,7 @@ interface CapacitorPluginsMap {
     addListener: (
       eventName: 'networkStatusChange',
       cb: (status: { connected: boolean; connectionType?: string }) => void
-    ) => Promise<CapacitorPluginHandle>;
+    ) => CapacitorPluginHandle | Promise<CapacitorPluginHandle>;
   };
   LocalNotifications?: {
     checkPermissions: () => Promise<{ display: string }>;
@@ -137,7 +137,7 @@ const NATIVE_PLUGIN_TIMEOUT_MS = 2500;
 function withTimeout<T>(promise: Promise<T>, ms = NATIVE_PLUGIN_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Native plugin timeout after ${ms}ms`)), ms);
-    promise.then(
+    Promise.resolve(promise).then(
       (val) => {
         clearTimeout(timer);
         resolve(val);
@@ -292,21 +292,30 @@ function bindNativeDeepLinksOnce(): void {
   if (!appPlugin) return;
   nativeUrlListenerBound = true;
 
-  void appPlugin.addListener('appUrlOpen', (data) => {
-    if (data?.url) {
-      dispatchDeepLink(data.url);
+  if (typeof appPlugin.addListener === 'function') {
+    try {
+      void appPlugin.addListener('appUrlOpen', (data) => {
+        if (data?.url) {
+          dispatchDeepLink(data.url);
+        }
+      });
+    } catch {
+      // ignore unsupported listener errors
     }
-  });
+  }
 
   if (typeof appPlugin.getLaunchUrl === 'function') {
-    void appPlugin
-      .getLaunchUrl()
-      .then((launch) => {
-        if (launch?.url) {
-          dispatchDeepLink(launch.url);
-        }
-      })
-      .catch(() => {});
+    try {
+      void Promise.resolve(appPlugin.getLaunchUrl())
+        .then((launch) => {
+          if (launch?.url) {
+            dispatchDeepLink(launch.url);
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -525,25 +534,30 @@ export function subscribeNetworkStatus(
   let nativeHandle: CapacitorPluginHandle | null = null;
 
   const net = getCapacitorPlugins().Network;
-  if (net) {
-    void net
-      .addListener('networkStatusChange', (s) => {
-        if (disposed) return;
-        const rawType = (s.connectionType ?? 'unknown').toLowerCase();
-        handler({
-          connected: Boolean(s.connected),
-          connectionType:
-            rawType === 'wifi' || rawType === 'cellular' || rawType === 'none'
-              ? rawType
-              : s.connected
-                ? 'unknown'
-                : 'none',
-        });
-      })
-      .then((h) => {
-        nativeHandle = h;
-      })
-      .catch(() => {});
+  if (net && typeof net.addListener === 'function') {
+    try {
+      void Promise.resolve(
+        net.addListener('networkStatusChange', (s) => {
+          if (disposed) return;
+          const rawType = (s.connectionType ?? 'unknown').toLowerCase();
+          handler({
+            connected: Boolean(s.connected),
+            connectionType:
+              rawType === 'wifi' || rawType === 'cellular' || rawType === 'none'
+                ? rawType
+                : s.connected
+                  ? 'unknown'
+                  : 'none',
+          });
+        })
+      )
+        .then((h) => {
+          nativeHandle = h;
+        })
+        .catch(() => {});
+    } catch {
+      // ignore unsupported listener errors
+    }
   }
 
   const onOnline = () => handler({ connected: true, connectionType: 'unknown' });
@@ -555,7 +569,11 @@ export function subscribeNetworkStatus(
 
   return () => {
     disposed = true;
-    void nativeHandle?.remove?.();
+    try {
+      void nativeHandle?.remove?.();
+    } catch {
+      // ignore
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
@@ -568,16 +586,21 @@ export function subscribeAppStateChange(handler: (isActive: boolean) => void): (
   let nativeHandle: CapacitorPluginHandle | null = null;
 
   const appPlugin = getCapacitorPlugins().App;
-  if (appPlugin) {
-    void appPlugin
-      .addListener('appStateChange', (state) => {
-        if (disposed) return;
-        handler(Boolean(state?.isActive));
-      })
-      .then((h) => {
-        nativeHandle = h;
-      })
-      .catch(() => {});
+  if (appPlugin && typeof appPlugin.addListener === 'function') {
+    try {
+      void Promise.resolve(
+        appPlugin.addListener('appStateChange', (state) => {
+          if (disposed) return;
+          handler(Boolean(state?.isActive));
+        })
+      )
+        .then((h) => {
+          nativeHandle = h;
+        })
+        .catch(() => {});
+    } catch {
+      // ignore unsupported listener errors
+    }
   }
 
   const onVisibility = () => {
@@ -591,7 +614,11 @@ export function subscribeAppStateChange(handler: (isActive: boolean) => void): (
 
   return () => {
     disposed = true;
-    void nativeHandle?.remove?.();
+    try {
+      void nativeHandle?.remove?.();
+    } catch {
+      // ignore
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibility);
     }
