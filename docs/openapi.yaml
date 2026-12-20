@@ -29,6 +29,7 @@ tags:
   - name: Archives
   - name: Security
   - name: Office
+  - name: Mobile
 
 components:
   securitySchemes:
@@ -238,6 +239,12 @@ components:
           format: int64
         totp_enabled:
           type: boolean
+        has_password:
+          type: boolean
+          description: True when the user has a local Argon2id password set (false for OAuth-only accounts)
+        has_security_pin:
+          type: boolean
+          description: True when the user has configured a 6-digit Security PIN for QR login approval
         created_at:
           type: string
           format: date-time
@@ -284,6 +291,384 @@ components:
         idle_timeout_at:
           type: string
           format: date-time
+        refresh_token:
+          type: string
+          description: Opaque refresh token returned in JSON body ONLY for mobile clients (client_type=mobile). Web clients receive an HttpOnly cookie instead.
+        mfa_verified:
+          type: boolean
+          description: True when the session completed a verified second factor (TOTP/recovery code).
+        client_type:
+          type: string
+          enum: [web, mobile]
+        auth_method:
+          type: string
+          example: password
+
+    Mandatory2FASetupResponse:
+      type: object
+      required: [mfa_setup_required, setup_token, expires_in]
+      properties:
+        mfa_setup_required:
+          type: boolean
+          enum: [true]
+        setup_token:
+          type: string
+          description: Short-lived scoped JWT (typ=2fa_setup_only, 10m TTL). Accepted ONLY by /auth/2fa/setup and /auth/2fa/confirm.
+        expires_in:
+          type: integer
+          example: 600
+        user:
+          $ref: "#/components/schemas/UserSummary"
+
+    TwoFactorRotateStartResponse:
+      type: object
+      required: [secret, otpauth_url]
+      properties:
+        secret:
+          type: string
+        otpauth_url:
+          type: string
+
+    TwoFactorRotateConfirmRequest:
+      type: object
+      required: [current_code, new_code]
+      properties:
+        current_code:
+          type: string
+          minLength: 6
+          maxLength: 6
+          description: Valid 6-digit TOTP code from the currently active authenticator
+        new_code:
+          type: string
+          minLength: 6
+          maxLength: 6
+          description: Valid 6-digit TOTP code from the new pending authenticator
+
+    TwoFactorRotateConfirmResponse:
+      type: object
+      required: [rotated, recovery_codes]
+      properties:
+        rotated:
+          type: boolean
+          enum: [true]
+        recovery_codes:
+          type: array
+          items:
+            type: string
+
+    BrowserSessionSlot:
+      type: object
+      required:
+        - slot_id
+        - user
+        - is_active
+        - created_at
+        - last_used_at
+        - absolute_expires_at
+        - expires_in_seconds
+      properties:
+        slot_id:
+          type: string
+          format: uuid
+        user:
+          $ref: "#/components/schemas/UserSummary"
+        is_active:
+          type: boolean
+        mfa_verified:
+          type: boolean
+        auth_method:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        absolute_expires_at:
+          type: string
+          format: date-time
+        expires_in_seconds:
+          type: integer
+
+    BrowserSessionsResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BrowserSessionSlot"
+
+    SwitchBrowserSessionRequest:
+      type: object
+      required: [slot_id]
+      properties:
+        slot_id:
+          type: string
+          format: uuid
+
+    OAuthProvider:
+      type: string
+      enum: [google, github, oidc]
+
+    OAuthExchangeRequest:
+      type: object
+      required: [exchange_code]
+      properties:
+        exchange_code:
+          type: string
+          description: One-time 30s exchange code issued by GET /auth/oauth/{provider}/callback
+        client_type:
+          type: string
+          enum: [web, mobile]
+          default: web
+
+    OAuthAccount:
+      type: object
+      required: [id, provider, provider_email, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider:
+          $ref: "#/components/schemas/OAuthProvider"
+        provider_email:
+          type: string
+        avatar_url:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    OAuthAccountsResponse:
+      type: object
+      required: [items, has_password]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OAuthAccount"
+        has_password:
+          type: boolean
+
+    QRInitResponse:
+      type: object
+      required: [challenge_id, qr_payload, expires_in]
+      properties:
+        challenge_id:
+          type: string
+        qr_payload:
+          type: string
+          description: Opaque URI payload encoded into the QR code (e.g. nexdrive-qr://login?c=<challenge_id>&s=<server_origin>)
+        expires_in:
+          type: integer
+          example: 120
+        expires_at:
+          type: string
+          format: date-time
+
+    QRScanRequest:
+      type: object
+      required: [challenge_id]
+      properties:
+        challenge_id:
+          type: string
+
+    QRScanResponse:
+      type: object
+      required: [challenge_id, status, requester_ip, requester_user_agent, expires_in, has_security_pin]
+      properties:
+        challenge_id:
+          type: string
+        status:
+          type: string
+          enum: [scanned]
+        requester_ip:
+          type: string
+        requester_user_agent:
+          type: string
+        expires_in:
+          type: integer
+        has_security_pin:
+          type: boolean
+
+    QRApproveRequest:
+      type: object
+      required: [challenge_id, pin]
+      properties:
+        challenge_id:
+          type: string
+        pin:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: 6-digit Security PIN verified with Argon2id
+
+    QRRejectRequest:
+      type: object
+      required: [challenge_id]
+      properties:
+        challenge_id:
+          type: string
+
+    QRStatusResponse:
+      type: object
+      required: [challenge_id, status]
+      properties:
+        challenge_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, scanned, approved, rejected, exchanged, expired]
+
+    QRExchangeRequest:
+      type: object
+      required: [challenge_id, exchange_code]
+      properties:
+        challenge_id:
+          type: string
+        exchange_code:
+          type: string
+        client_type:
+          type: string
+          enum: [web, mobile]
+          default: web
+
+    QREventPayload:
+      type: object
+      required: [event, challenge_id, status]
+      properties:
+        event:
+          type: string
+          enum: [qr.scanned, qr.approved, qr.rejected, qr.expired]
+        challenge_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, scanned, approved, rejected, exchanged, expired]
+        exchange_code:
+          type: string
+          description: Present ONLY on qr.approved events; single-use 30s code exchanged via POST /auth/qr/exchange
+        timestamp:
+          type: string
+          format: date-time
+
+    PinStatusResponse:
+      type: object
+      required: [configured, locked]
+      properties:
+        configured:
+          type: boolean
+        locked:
+          type: boolean
+        locked_until:
+          type: ["string", "null"]
+          format: date-time
+        updated_at:
+          type: ["string", "null"]
+          format: date-time
+
+    SetPinRequest:
+      type: object
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: New 6-digit Security PIN
+
+    VerifyPinRequest:
+      type: object
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          pattern: "^[0-9]{6}$"
+
+    VerifyPinResponse:
+      type: object
+      required: [valid]
+      properties:
+        valid:
+          type: boolean
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, new_password]
+      properties:
+        token:
+          type: string
+          minLength: 16
+        new_password:
+          type: string
+          minLength: 12
+          maxLength: 256
+
+    RefreshTokenRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+          description: Optional opaque refresh token for mobile Bearer clients (web uses HttpOnly cookie)
+        client_type:
+          type: string
+          enum: [web, mobile]
+
+    RegisterDeviceRequest:
+      type: object
+      required: [platform]
+      properties:
+        platform:
+          type: string
+          enum: [android, ios]
+        device_name:
+          type: string
+          maxLength: 120
+        app_version:
+          type: string
+          maxLength: 40
+        push_token:
+          type: ["string", "null"]
+          maxLength: 512
+
+    DeviceToken:
+      type: object
+      required: [id, user_id, platform, device_name, app_version, last_seen_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        session_id:
+          type: ["string", "null"]
+          format: uuid
+        platform:
+          type: string
+          enum: [android, ios]
+        device_name:
+          type: string
+        app_version:
+          type: string
+        push_token:
+          type: ["string", "null"]
+        last_seen_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
 
     TwoFactorChallengeResponse:
       type: object
@@ -312,6 +697,10 @@ components:
           type: string
           minLength: 6
           maxLength: 32
+        client_type:
+          type: string
+          enum: [web, mobile]
+          default: web
 
     TwoFactorSetupResponse:
       type: object
@@ -330,6 +719,10 @@ components:
           type: string
           minLength: 6
           maxLength: 6
+        client_type:
+          type: string
+          enum: [web, mobile]
+          default: web
 
     TwoFactorConfirmResponse:
       type: object
@@ -341,6 +734,9 @@ components:
           type: array
           items:
             type: string
+        auth:
+          $ref: "#/components/schemas/AuthResponse"
+          description: Returned when confirming 2FA with a scoped 2fa_setup_only Bearer token; promotes the user directly into a full MFA-verified session.
 
     TwoFactorDisableRequest:
       type: object
@@ -456,6 +852,10 @@ components:
           format: email
         password:
           type: string
+        client_type:
+          type: string
+          enum: [web, mobile]
+          default: web
 
     UpdateMeRequest:
       type: object
@@ -1869,6 +2269,24 @@ components:
           items:
             type: string
           example: ["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "doc", "xls", "ppt", "csv"]
+        oauth_providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/OAuthProvider"
+          description: Enabled OAuth2 providers configured on the server
+          example: ["google", "github"]
+        require_2fa_all_users:
+          type: boolean
+          description: True when mandatory 2FA (TOTP) is enforced for all users (REQUIRE_2FA_ALL_USERS or DB setting)
+        qr_login_enabled:
+          type: boolean
+          description: True when mobile QR login with 6-digit Security PIN is enabled
+        smtp_configured:
+          type: boolean
+          description: True when SMTP is configured for password reset emails
+        mobile_api_enabled:
+          type: boolean
+          description: True when mobile Bearer API and Capacitor CORS origins are enabled
 
     OfficeStatusResponse:
       type: object
@@ -2119,11 +2537,13 @@ paths:
               $ref: "#/components/schemas/SetupRequest"
       responses:
         "201":
-          description: Admin user created and authenticated
+          description: Admin user created (returns AuthResponse when 2FA is optional, or Mandatory2FASetupResponse when REQUIRE_2FA_ALL_USERS=true)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/Mandatory2FASetupResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "409":
@@ -2142,11 +2562,13 @@ paths:
               $ref: "#/components/schemas/RegisterRequest"
       responses:
         "201":
-          description: Registered and authenticated
+          description: Registered (returns AuthResponse when 2FA is optional, or Mandatory2FASetupResponse when mandatory 2FA applies)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/Mandatory2FASetupResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -2167,13 +2589,14 @@ paths:
               $ref: "#/components/schemas/LoginRequest"
       responses:
         "200":
-          description: Authenticated successfully or 2FA challenge required
+          description: Authenticated successfully, 2FA challenge required, or mandatory 2FA setup required
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: "#/components/schemas/AuthResponse"
                   - $ref: "#/components/schemas/TwoFactorChallengeResponse"
+                  - $ref: "#/components/schemas/Mandatory2FASetupResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
@@ -2207,7 +2630,7 @@ paths:
   /auth/2fa/setup:
     post:
       tags: [Auth]
-      summary: Generate pending TOTP secret and otpauth provisioning URI
+      summary: Generate pending TOTP secret and otpauth provisioning URI (accepts full session or 2fa_setup_only Bearer token)
       operationId: postAuth2FASetup
       security:
         - bearerAuth: []
@@ -2227,7 +2650,7 @@ paths:
   /auth/2fa/confirm:
     post:
       tags: [Auth]
-      summary: Confirm TOTP setup with a valid 6-digit code and issue 10 recovery codes
+      summary: Confirm TOTP setup with a valid 6-digit code, issue 10 recovery codes, and promote 2fa_setup_only flow to a full MFA-verified session
       operationId: postAuth2FAConfirm
       security:
         - bearerAuth: []
@@ -2253,7 +2676,7 @@ paths:
   /auth/2fa/disable:
     post:
       tags: [Auth]
-      summary: Disable 2FA for the current user (requires Sudo Mode)
+      summary: Disable 2FA for the current user (requires Sudo Mode; returns 403 MFA_MANDATORY when REQUIRE_2FA_ALL_USERS or policy enforces 2FA)
       operationId: postAuth2FADisable
       security:
         - bearerAuth: []
@@ -2407,11 +2830,535 @@ paths:
               schema:
                 $ref: "#/components/schemas/CSRFTokenResponse"
 
+  /auth/2fa/rotate/start:
+    post:
+      tags: [Auth]
+      summary: Start TOTP secret rotation for an account with 2FA enabled (requires Sudo Mode)
+      operationId: postAuth2FARotateStart
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: New pending TOTP secret generated for rotation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TwoFactorRotateStartResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/2fa/rotate/confirm:
+    post:
+      tags: [Auth]
+      summary: Confirm TOTP rotation using both current and new 6-digit codes, regenerating recovery codes
+      operationId: postAuth2FARotateConfirm
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TwoFactorRotateConfirmRequest"
+      responses:
+        "200":
+          description: TOTP secret rotated and new recovery codes issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TwoFactorRotateConfirmResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/browser-sessions:
+    get:
+      tags: [Auth]
+      summary: List all active account slots linked to the current browser's HttpOnly nexdrive_browser_id cookie
+      operationId: listBrowserSessions
+      responses:
+        "200":
+          description: Active browser account slots
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrowserSessionsResponse"
+
+  /auth/browser-sessions/switch:
+    post:
+      tags: [Auth]
+      summary: Switch the active web session to another authenticated slot in this browser
+      operationId: switchBrowserSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwitchBrowserSessionRequest"
+      responses:
+        "200":
+          description: Active session switched; cookies rotated preserving slot absolute TTL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/browser-sessions/{slot_id}:
+    delete:
+      tags: [Auth]
+      summary: Log out and remove a specific account slot from this browser
+      operationId: deleteBrowserSession
+      parameters:
+        - name: slot_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Slot session revoked and removed
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/oauth/{provider}/start:
+    get:
+      tags: [Auth]
+      summary: Start OAuth2 Authorization Code + PKCE (S256) flow with state & nonce
+      operationId: startOAuthFlow
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/OAuthProvider"
+        - name: client_type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [web, mobile]
+            default: web
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [login, link]
+            default: login
+          description: Use mode=link (authenticated) to link a provider to the current account
+        - name: redirect_uri
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Optional mobile callback deep link (strictly allowlisted, e.g. nexdrive://auth/oauth-callback)
+      responses:
+        "302":
+          description: Redirect to external OAuth2 provider authorization URL
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/oauth/{provider}/callback:
+    get:
+      tags: [Auth]
+      summary: OAuth2 provider callback (validates state/PKCE/nonce and redirects with 30s one-time exchange_code)
+      operationId: handleOAuthCallback
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/OAuthProvider"
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect back to web /login/oauth-callback or mobile nexdrive://auth/oauth-callback with exchange_code or error
+
+  /auth/oauth/exchange:
+    post:
+      tags: [Auth]
+      summary: Exchange a 30s one-time OAuth code for a mandatory 2FA challenge or 2FA setup token
+      operationId: postOAuthExchange
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OAuthExchangeRequest"
+      responses:
+        "200":
+          description: OAuth exchange succeeded (always enforces 2FA when REQUIRE_2FA_ALL_USERS=true)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/TwoFactorChallengeResponse"
+                  - $ref: "#/components/schemas/Mandatory2FASetupResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/oauth/accounts:
+    get:
+      tags: [Auth]
+      summary: List linked OAuth accounts for the current authenticated user
+      operationId: listOAuthAccounts
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Linked OAuth providers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthAccountsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/oauth/accounts/{provider}:
+    delete:
+      tags: [Auth]
+      summary: Unlink an OAuth provider (requires Sudo Mode; prevents unlinking last authentication method)
+      operationId: unlinkOAuthAccount
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/OAuthProvider"
+      responses:
+        "204":
+          description: Provider unlinked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /auth/qr/init:
+    post:
+      tags: [Auth]
+      summary: Initialize a 120s ephemeral QR login challenge and set HttpOnly nexdrive_qr_init anti-QRLJacking cookie
+      operationId: postQRInit
+      responses:
+        "200":
+          description: QR login challenge created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QRInitResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /auth/qr/{challenge_id}/events:
+    get:
+      tags: [Auth]
+      summary: Subscribe to SSE lifecycle events for a QR login challenge (closes automatically at expiry)
+      operationId: streamQREvents
+      parameters:
+        - name: challenge_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: text/event-stream emitting qr.scanned, qr.approved, qr.rejected, and qr.expired
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/qr/scan:
+    post:
+      tags: [Auth]
+      summary: Mark a QR login challenge as scanned from an authenticated mobile session
+      operationId: postQRScan
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QRScanRequest"
+      responses:
+        "200":
+          description: Challenge details returned for mobile approval prompt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QRScanResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/qr/approve:
+    post:
+      tags: [Auth]
+      summary: Approve a scanned QR login challenge after verifying the user's 6-digit Security PIN (Argon2id)
+      operationId: postQRApprove
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QRApproveRequest"
+      responses:
+        "200":
+          description: Challenge approved and one-time exchange code published to requester SSE stream
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QRStatusResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/qr/reject:
+    post:
+      tags: [Auth]
+      summary: Reject a scanned QR login challenge from an authenticated mobile session
+      operationId: postQRReject
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QRRejectRequest"
+      responses:
+        "200":
+          description: Challenge rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QRStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/qr/exchange:
+    post:
+      tags: [Auth]
+      summary: Exchange an approved QR challenge code for a session (requires matching nexdrive_qr_init cookie on web)
+      operationId: postQRExchange
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QRExchangeRequest"
+      responses:
+        "200":
+          description: QR login completed and session issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/pin/status:
+    get:
+      tags: [Auth]
+      summary: Get current user's 6-digit Security PIN configuration and lockout status
+      operationId: getPinStatus
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Security PIN status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PinStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/pin:
+    post:
+      tags: [Auth]
+      summary: Create or update the user's 6-digit Security PIN (requires Sudo Mode)
+      operationId: setSecurityPin
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetPinRequest"
+      responses:
+        "200":
+          description: Security PIN saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PinStatusResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/pin/verify:
+    post:
+      tags: [Auth]
+      summary: Verify the current user's 6-digit Security PIN (shares 5-attempt lockout)
+      operationId: verifySecurityPin
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyPinRequest"
+      responses:
+        "200":
+          description: PIN verified
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyPinResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/password/forgot:
+    post:
+      tags: [Auth]
+      summary: Request a password reset email (always returns 200 anti-enumeration response)
+      operationId: postForgotPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "200":
+          description: Accepted (generic anti-enumeration response regardless of account existence)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok:
+                    type: boolean
+                    enum: [true]
+                  message:
+                    type: string
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /auth/password/reset:
+    post:
+      tags: [Auth]
+      summary: Reset password with a single-use token, revoking all sessions (never disables 2FA)
+      operationId: postResetPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "204":
+          description: Password reset and all sessions revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /auth/refresh:
     post:
       tags: [Auth]
-      summary: Rotate refresh cookie and issue a fresh access token
+      summary: Rotate refresh cookie (web) or JSON refresh_token (mobile) and issue a fresh access token
       operationId: postAuthRefresh
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
       responses:
         "200":
           description: Access token refreshed
@@ -2421,6 +3368,50 @@ paths:
                 $ref: "#/components/schemas/AuthResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+
+  /mobile/devices:
+    post:
+      tags: [Mobile]
+      summary: Register or update a Capacitor mobile device for the current authenticated session
+      operationId: registerMobileDevice
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterDeviceRequest"
+      responses:
+        "201":
+          description: Device registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceToken"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /mobile/devices/{id}:
+    delete:
+      tags: [Mobile]
+      summary: Unregister a mobile device owned by the current user
+      operationId: deleteMobileDevice
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Device removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /auth/logout:
     post:
