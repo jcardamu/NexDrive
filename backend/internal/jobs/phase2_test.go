@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
+
+	"github.com/nexdrive/backend/internal/models"
 )
 
 func TestFormatMatrixAndRouting(t *testing.T) {
@@ -158,6 +161,99 @@ func TestParseFFmpegProgressLine(t *testing.T) {
 	if _, ok := ParseFFmpegProgressLine("out_time_us=5000000", 0); ok {
 		t.Fatal("expected zero duration to return ok=false")
 	}
+}
+
+func TestFFmpegFlagsAndStreamCopy(t *testing.T) {
+	t.Setenv("FFMPEG_THREADS", "")
+	if got := resolveFFmpegThreads(ConverterConfig{}); got != 2 {
+		t.Fatalf("default FFmpeg threads = %d, want 2", got)
+	}
+	t.Setenv("FFMPEG_THREADS", "3")
+	if got := resolveFFmpegThreads(ConverterConfig{}); got != 3 {
+		t.Fatalf("env FFmpeg threads = %d, want 3", got)
+	}
+	if got := resolveFFmpegThreads(ConverterConfig{FFmpegThreads: 4}); got != 4 {
+		t.Fatalf("cfg FFmpeg threads = %d, want 4", got)
+	}
+	t.Setenv("FFMPEG_THREADS", "invalid")
+	if got := resolveFFmpegThreads(ConverterConfig{}); got != 2 {
+		t.Fatalf("invalid env FFmpeg threads = %d, want 2", got)
+	}
+
+	t.Setenv("FFMPEG_X264_PRESET", "")
+	if got := resolveX264Preset(); got != "veryfast" {
+		t.Fatalf("default preset = %q, want veryfast", got)
+	}
+	t.Setenv("FFMPEG_X264_PRESET", "superfast")
+	mp4Args := videoCodecArgs("mp4", nil)
+	if !containsPair(mp4Args, "-preset", "superfast") {
+		t.Fatalf("expected superfast preset in mp4 args, got %v", mp4Args)
+	}
+	t.Setenv("FFMPEG_X264_PRESET", "bogus;rm -rf /")
+	mkvArgs := videoCodecArgs("mkv", nil)
+	if !containsPair(mkvArgs, "-preset", "veryfast") {
+		t.Fatalf("invalid preset must fallback to veryfast, got %v", mkvArgs)
+	}
+
+	webmArgs := videoCodecArgs("webm", nil)
+	for _, pair := range [][2]string{{"-cpu-used", "4"}, {"-row-mt", "1"}, {"-deadline", "good"}} {
+		if !containsPair(webmArgs, pair[0], pair[1]) {
+			t.Fatalf("expected %s %s in webm args, got %v", pair[0], pair[1], webmArgs)
+		}
+	}
+
+	// Video stream copy cases
+	h264AAC := mediaProbeInfo{HasVideo: true, VideoCodec: "h264", PixFmt: "yuv420p", HasAudio: true, AudioCodec: "aac"}
+	if got, ok := canStreamCopyVideo("mp4", h264AAC, nil); !ok || !reflect.DeepEqual(got, []string{"-c", "copy", "-movflags", "+faststart"}) {
+		t.Fatalf("h264+aac -> mp4 copy: got ok=%v args=%v", ok, got)
+	}
+	removeAudio := true
+	if got, ok := canStreamCopyVideo("mp4", h264AAC, &models.ConvertOptions{RemoveAudio: &removeAudio}); !ok || !reflect.DeepEqual(got, []string{"-c:v", "copy", "-an", "-movflags", "+faststart"}) {
+		t.Fatalf("h264+aac -> mp4 strip audio copy: got ok=%v args=%v", ok, got)
+	}
+	res720 := "720p"
+	if _, ok := canStreamCopyVideo("mp4", h264AAC, &models.ConvertOptions{Resolution: &res720}); ok {
+		t.Fatal("resolution change must disable stream copy")
+	}
+	crf := 24
+	if _, ok := canStreamCopyVideo("mp4", h264AAC, &models.ConvertOptions{CRF: &crf}); ok {
+		t.Fatal("CRF override must disable stream copy")
+	}
+	yuv444 := mediaProbeInfo{HasVideo: true, VideoCodec: "h264", PixFmt: "yuv444p", HasAudio: true, AudioCodec: "aac"}
+	if _, ok := canStreamCopyVideo("mp4", yuv444, nil); ok {
+		t.Fatal("yuv444p -> mp4 must transcode for browser compatibility")
+	}
+	vp9Opus := mediaProbeInfo{HasVideo: true, VideoCodec: "vp9", HasAudio: true, AudioCodec: "opus"}
+	if _, ok := canStreamCopyVideo("mp4", vp9Opus, nil); ok {
+		t.Fatal("vp9+opus -> mp4 must transcode")
+	}
+	if got, ok := canStreamCopyVideo("webm", vp9Opus, nil); !ok || !reflect.DeepEqual(got, []string{"-c", "copy"}) {
+		t.Fatalf("vp9+opus -> webm copy: got ok=%v args=%v", ok, got)
+	}
+
+	// Audio extraction stream copy cases
+	if got, ok := canStreamCopyAudio("m4a", h264AAC, nil); !ok || !reflect.DeepEqual(got, []string{"-c:a", "copy", "-f", "mp4"}) {
+		t.Fatalf("aac -> m4a copy: got ok=%v args=%v", ok, got)
+	}
+	if got, ok := canStreamCopyAudio("aac", h264AAC, nil); !ok || !reflect.DeepEqual(got, []string{"-c:a", "copy", "-f", "adts"}) {
+		t.Fatalf("aac -> aac copy: got ok=%v args=%v", ok, got)
+	}
+	if _, ok := canStreamCopyAudio("mp3", h264AAC, nil); ok {
+		t.Fatal("aac -> mp3 must transcode")
+	}
+	br := "128k"
+	if _, ok := canStreamCopyAudio("m4a", h264AAC, &models.ConvertOptions{Bitrate: &br}); ok {
+		t.Fatal("bitrate override must disable audio stream copy")
+	}
+}
+
+func containsPair(args []string, key, val string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == key && args[i+1] == val {
+			return true
+		}
+	}
+	return false
 }
 
 func TestArchiveZipSlipAndBombGuards(t *testing.T) {

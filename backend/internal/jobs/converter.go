@@ -1193,10 +1193,7 @@ func convertWithFFmpeg(ctx context.Context, cfg ConverterConfig, jobDir, srcDisk
 		return "", err
 	}
 
-	threads := cfg.FFmpegThreads
-	if threads < 1 {
-		threads = 2
-	}
+	threads := resolveFFmpegThreads(cfg)
 
 	totalDuration, _ := probeDurationSeconds(ctx, jobDir, inPath)
 	var trimArgs []string
@@ -1219,6 +1216,7 @@ func convertWithFFmpeg(ctx context.Context, cfg ConverterConfig, jobDir, srcDisk
 			endSec = parseTimestampToSeconds(et)
 		}
 	}
+	hasTrim := len(trimArgs) > 0
 	effDuration := totalDuration
 	if endSec > 0 && (effDuration <= 0 || endSec < effDuration) {
 		effDuration = endSec
@@ -1262,11 +1260,30 @@ func convertWithFFmpeg(ctx context.Context, cfg ConverterConfig, jobDir, srcDisk
 	args = append(args, trimArgs...)
 	args = append(args, "-i", inPath)
 
-	if isAudioTarget(targetFmt) {
-		args = append(args, "-vn")
-		args = append(args, audioCodecArgs(targetFmt, opts)...)
-	} else {
-		args = append(args, videoCodecArgs(targetFmt, opts)...)
+	// Prefer zero-transcode stream copy when container remuxing or extracting compatible audio.
+	copied := false
+	if !hasTrim && canAttemptStreamCopy(opts, isAudioTarget(targetFmt)) {
+		if probe, pErr := probeMediaStreams(ctx, jobDir, inPath); pErr == nil {
+			if isAudioTarget(targetFmt) {
+				if copyArgs, ok := canStreamCopyAudio(targetFmt, probe, opts); ok {
+					args = append(args, "-vn")
+					args = append(args, copyArgs...)
+					copied = true
+				}
+			} else if copyArgs, ok := canStreamCopyVideo(targetFmt, probe, opts); ok {
+				args = append(args, copyArgs...)
+				copied = true
+			}
+		}
+	}
+
+	if !copied {
+		if isAudioTarget(targetFmt) {
+			args = append(args, "-vn")
+			args = append(args, audioCodecArgs(targetFmt, opts)...)
+		} else {
+			args = append(args, videoCodecArgs(targetFmt, opts)...)
+		}
 	}
 
 	args = append(args, "-progress", "pipe:1", "-nostats", outPath)
@@ -1274,6 +1291,184 @@ func convertWithFFmpeg(ctx context.Context, cfg ConverterConfig, jobDir, srcDisk
 		return "", err
 	}
 	return outPath, nil
+}
+
+var validX264Presets = map[string]struct{}{
+	"ultrafast": {},
+	"superfast": {},
+	"veryfast":  {},
+	"faster":    {},
+	"fast":      {},
+	"medium":    {},
+	"slow":      {},
+	"slower":    {},
+	"veryslow":  {},
+}
+
+func resolveFFmpegThreads(cfg ConverterConfig) int {
+	if cfg.FFmpegThreads >= 1 {
+		return cfg.FFmpegThreads
+	}
+	if raw := strings.TrimSpace(os.Getenv("FFMPEG_THREADS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 64 {
+			return n
+		}
+	}
+	return 2
+}
+
+func resolveX264Preset() string {
+	cand := strings.ToLower(strings.TrimSpace(os.Getenv("FFMPEG_X264_PRESET")))
+	if _, ok := validX264Presets[cand]; ok {
+		return cand
+	}
+	return "veryfast"
+}
+
+type mediaProbeInfo struct {
+	VideoCodec string
+	AudioCodec string
+	PixFmt     string
+	HasVideo   bool
+	HasAudio   bool
+}
+
+func canAttemptStreamCopy(opts *models.ConvertOptions, audioOnly bool) bool {
+	if opts == nil {
+		return true
+	}
+	if opts.Bitrate != nil && strings.TrimSpace(*opts.Bitrate) != "" {
+		return false
+	}
+	if audioOnly {
+		return true
+	}
+	if opts.Resolution != nil && strings.TrimSpace(*opts.Resolution) != "" {
+		return false
+	}
+	if opts.CRF != nil {
+		return false
+	}
+	return true
+}
+
+func canStreamCopyAudio(targetFmt string, probe mediaProbeInfo, opts *models.ConvertOptions) ([]string, bool) {
+	if !probe.HasAudio || !canAttemptStreamCopy(opts, true) {
+		return nil, false
+	}
+	codec := strings.ToLower(strings.TrimSpace(probe.AudioCodec))
+	switch targetFmt {
+	case "mp3":
+		if codec == "mp3" {
+			return []string{"-c:a", "copy"}, true
+		}
+	case "aac":
+		if codec == "aac" {
+			return []string{"-c:a", "copy", "-f", "adts"}, true
+		}
+	case "m4a":
+		if codec == "aac" {
+			return []string{"-c:a", "copy", "-f", "mp4"}, true
+		}
+	case "flac":
+		if codec == "flac" {
+			return []string{"-c:a", "copy"}, true
+		}
+	case "ogg":
+		if codec == "vorbis" {
+			return []string{"-c:a", "copy"}, true
+		}
+	case "opus":
+		if codec == "opus" {
+			return []string{"-c:a", "copy"}, true
+		}
+	case "wav":
+		if codec == "pcm_s16le" {
+			return []string{"-c:a", "copy"}, true
+		}
+	}
+	return nil, false
+}
+
+func canStreamCopyVideo(targetFmt string, probe mediaProbeInfo, opts *models.ConvertOptions) ([]string, bool) {
+	if !probe.HasVideo || !canAttemptStreamCopy(opts, false) {
+		return nil, false
+	}
+	vCodec := strings.ToLower(strings.TrimSpace(probe.VideoCodec))
+	aCodec := strings.ToLower(strings.TrimSpace(probe.AudioCodec))
+	pixFmt := strings.ToLower(strings.TrimSpace(probe.PixFmt))
+	removeAudio := opts != nil && opts.RemoveAudio != nil && *opts.RemoveAudio
+
+	var videoOK, audioOK bool
+	switch targetFmt {
+	case "mp4", "mov":
+		videoOK = vCodec == "h264" || vCodec == "hevc"
+		if targetFmt == "mp4" && pixFmt != "" && pixFmt != "yuv420p" {
+			videoOK = false
+		}
+		audioOK = !probe.HasAudio || removeAudio || aCodec == "aac" || aCodec == "mp3"
+	case "mkv":
+		videoOK = vCodec == "h264" || vCodec == "hevc" || vCodec == "vp9" || vCodec == "vp8" || vCodec == "av1"
+		audioOK = !probe.HasAudio || removeAudio || aCodec == "aac" || aCodec == "mp3" || aCodec == "opus" || aCodec == "vorbis" || aCodec == "flac" || aCodec == "pcm_s16le"
+	case "webm":
+		videoOK = vCodec == "vp9" || vCodec == "vp8" || vCodec == "av1"
+		audioOK = !probe.HasAudio || removeAudio || aCodec == "opus" || aCodec == "vorbis"
+	default:
+		return nil, false
+	}
+	if !videoOK || !audioOK {
+		return nil, false
+	}
+
+	var args []string
+	if removeAudio {
+		args = []string{"-c:v", "copy", "-an"}
+	} else {
+		args = []string{"-c", "copy"}
+	}
+	if targetFmt == "mp4" {
+		args = append(args, "-movflags", "+faststart")
+	}
+	return args, true
+}
+
+func probeMediaStreams(ctx context.Context, jobDir, inPath string) (mediaProbeInfo, error) {
+	out, err := RunCommand(ctx, jobDir, "ffprobe",
+		"-v", "error",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt",
+		"-of", "json",
+		inPath,
+	)
+	if err != nil {
+		return mediaProbeInfo{}, err
+	}
+	var parsed struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+			PixFmt    string `json:"pix_fmt"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		return mediaProbeInfo{}, err
+	}
+	var info mediaProbeInfo
+	for _, s := range parsed.Streams {
+		switch strings.ToLower(strings.TrimSpace(s.CodecType)) {
+		case "video":
+			if !info.HasVideo {
+				info.HasVideo = true
+				info.VideoCodec = strings.ToLower(strings.TrimSpace(s.CodecName))
+				info.PixFmt = strings.ToLower(strings.TrimSpace(s.PixFmt))
+			}
+		case "audio":
+			if !info.HasAudio {
+				info.HasAudio = true
+				info.AudioCodec = strings.ToLower(strings.TrimSpace(s.CodecName))
+			}
+		}
+	}
+	return info, nil
 }
 
 func isAudioTarget(fmtName string) bool {
@@ -1330,16 +1525,17 @@ func videoCodecArgs(targetFmt string, opts *models.ConvertOptions) []string {
 	if opts != nil && opts.CRF != nil && *opts.CRF >= 0 && *opts.CRF <= 51 {
 		crf = *opts.CRF
 	}
+	preset := resolveX264Preset()
 	switch targetFmt {
 	case "mp4", "mov":
-		args = append(args, "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-crf", strconv.Itoa(crf))
+		args = append(args, "-c:v", "libx264", "-preset", preset, "-pix_fmt", "yuv420p", "-crf", strconv.Itoa(crf))
 		if targetFmt == "mp4" {
 			args = append(args, "-movflags", "+faststart")
 		}
 	case "mkv":
-		args = append(args, "-c:v", "libx264", "-preset", "medium", "-crf", strconv.Itoa(crf))
+		args = append(args, "-c:v", "libx264", "-preset", preset, "-crf", strconv.Itoa(crf))
 	case "webm":
-		args = append(args, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", strconv.Itoa(crf))
+		args = append(args, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", strconv.Itoa(crf), "-cpu-used", "4", "-row-mt", "1", "-deadline", "good")
 	}
 	if opts != nil && opts.Bitrate != nil {
 		cand := strings.TrimSpace(*opts.Bitrate)
@@ -1417,7 +1613,8 @@ func ParseFFmpegProgressLine(line string, totalDurationSec float64) (int, bool) 
 }
 
 func runFFmpegWithProgress(ctx context.Context, jobDir string, totalDurationSec float64, report ProgressReporter, args ...string) error {
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	execBin, execArgs := wrapLowPriority("ffmpeg", args)
+	cmd := exec.CommandContext(ctx, execBin, execArgs...)
 	cmd.Dir = jobDir
 	cmd.WaitDelay = 2 * time.Second
 

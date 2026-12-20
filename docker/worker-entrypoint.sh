@@ -11,4 +11,7 @@ for dir in "${STORAGE_DIR:-/data/storage}" "${THUMBNAILS_DIR:-/data/thumbnails}"
   fi
 done
 
+export OMP_THREAD_LIMIT="${OMP_THREAD_LIMIT:-2}"
+export MAGICK_THREAD_LIMIT="${MAGICK_THREAD_LIMIT:-2}"
+
 exec /usr/local/bin/nexdrive "$@"

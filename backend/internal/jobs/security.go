@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -111,9 +112,82 @@ func sanitizeTempExt(ext string) string {
 	return out
 }
 
+var (
+	lowPrioOnce       sync.Once
+	cachedNicePath    string
+	cachedIonicePath  string
+	heavyExternalBins = map[string]struct{}{
+		"ffmpeg":        {},
+		"gs":            {},
+		"convert":       {},
+		"magick":        {},
+		"qpdf":          {},
+		"7z":            {},
+		"pandoc":        {},
+		"ocrmypdf":      {},
+		"pdftoppm":      {},
+		"cwebp":         {},
+		"heif-convert":  {},
+		"vipsthumbnail": {},
+	}
+)
+
+func initLowPriorityTools() {
+	lowPrioOnce.Do(func() {
+		if p, err := exec.LookPath("nice"); err == nil {
+			cachedNicePath = p
+		}
+		if p, err := exec.LookPath("ionice"); err == nil {
+			cachedIonicePath = p
+		}
+	})
+}
+
+func isHeavyExternalBin(bin string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(bin)))
+	_, ok := heavyExternalBins[base]
+	return ok
+}
+
+// wrapLowPriority prefixes heavy external commands with `nice -n 15` and/or `ionice -c 2 -n 7`
+// using direct argv exec (never sh -c), with clean fallback when either wrapper is unavailable.
+func wrapLowPriority(bin string, args []string) (string, []string) {
+	if !isHeavyExternalBin(bin) {
+		return bin, args
+	}
+	initLowPriorityTools()
+	return wrapLowPriorityWithPaths(bin, args, cachedNicePath, cachedIonicePath)
+}
+
+func wrapLowPriorityWithPaths(bin string, args []string, nicePath, ionicePath string) (string, []string) {
+	if !isHeavyExternalBin(bin) {
+		return bin, args
+	}
+	if nicePath == "" && ionicePath == "" {
+		return bin, args
+	}
+
+	wrapped := make([]string, 0, len(args)+8)
+	outBin := bin
+	if nicePath != "" {
+		outBin = nicePath
+		wrapped = append(wrapped, "-n", "15")
+		if ionicePath != "" {
+			wrapped = append(wrapped, ionicePath, "-c", "2", "-n", "7")
+		}
+	} else {
+		outBin = ionicePath
+		wrapped = append(wrapped, "-c", "2", "-n", "7")
+	}
+	wrapped = append(wrapped, bin)
+	wrapped = append(wrapped, args...)
+	return outBin, wrapped
+}
+
 // RunCommand executes an external binary directly via exec.CommandContext (never sh -c) inside jobDir.
 func RunCommand(ctx context.Context, jobDir, bin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	execBin, execArgs := wrapLowPriority(bin, args)
+	cmd := exec.CommandContext(ctx, execBin, execArgs...)
 	if jobDir != "" {
 		cmd.Dir = jobDir
 	}
