@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
+import type * as PdfjsTypes from 'pdfjs-dist';
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,7 +15,22 @@ import {
 } from 'lucide-react';
 import type { FilePlugin, PluginViewerProps } from '../types';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+type PdfjsModule = typeof PdfjsTypes;
+
+let pdfjsLoadPromise: Promise<PdfjsModule> | null = null;
+
+function loadPdfjs(): Promise<PdfjsModule> {
+  if (!pdfjsLoadPromise) {
+    pdfjsLoadPromise = Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ]).then(([pdfjsLib, workerMod]) => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+      return pdfjsLib;
+    });
+  }
+  return pdfjsLoadPromise;
+}
 
 function isPdfPasswordError(err: unknown): { isPassword: boolean; incorrect: boolean } {
   if (!err || typeof err !== 'object') {
@@ -43,7 +57,7 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   onOpenEditor,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PdfjsTypes.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(1.25);
@@ -72,46 +86,58 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
+    let loadedDoc: PdfjsTypes.PDFDocumentProxy | null = null;
+    let activeTask: PdfjsTypes.PDFDocumentLoadingTask | null = null;
     setLoading(true);
     setError(null);
     setPdfDoc(null);
     setPageNumber(1);
     setSearchMatches([]);
 
-    const task = pdfjsLib.getDocument({
-      url: inlineUrl,
-      withCredentials: true,
-      ...(submittedPassword !== undefined ? { password: submittedPassword } : {}),
-    });
+    loadPdfjs()
+      .then((pdfjsLib) => {
+        if (cancelled) return;
+        const task = pdfjsLib.getDocument({
+          url: inlineUrl,
+          withCredentials: true,
+          ...(submittedPassword !== undefined ? { password: submittedPassword } : {}),
+        });
+        activeTask = task;
 
-    task.promise
-      .then((doc) => {
-        if (cancelled) {
-          void doc.destroy();
-          return;
-        }
-        loadedDoc = doc;
-        setNeedsPassword(false);
-        setPasswordError(null);
-        setPdfDoc(doc);
-        setNumPages(doc.numPages);
-        setLoading(false);
+        return task.promise
+          .then((doc) => {
+            if (cancelled) {
+              void doc.destroy();
+              return;
+            }
+            loadedDoc = doc;
+            setNeedsPassword(false);
+            setPasswordError(null);
+            setPdfDoc(doc);
+            setNumPages(doc.numPages);
+            setLoading(false);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            const pwInfo = isPdfPasswordError(err);
+            if (pwInfo.isPassword) {
+              setNeedsPassword(true);
+              setPasswordError(
+                pwInfo.incorrect ? 'Contraseña incorrecta, inténtalo de nuevo.' : null
+              );
+              setError(null);
+              setLoading(false);
+              return;
+            }
+            setNeedsPassword(false);
+            setError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
+            setLoading(false);
+          });
       })
       .catch((err) => {
         if (cancelled) return;
-        const pwInfo = isPdfPasswordError(err);
-        if (pwInfo.isPassword) {
-          setNeedsPassword(true);
-          setPasswordError(
-            pwInfo.incorrect ? 'Contraseña incorrecta, inténtalo de nuevo.' : null
-          );
-          setError(null);
-          setLoading(false);
-          return;
-        }
         setNeedsPassword(false);
-        setError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
+        setError(err instanceof Error ? err.message : 'No se pudo inicializar el visor PDF');
         setLoading(false);
       });
 
@@ -119,8 +145,8 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
       cancelled = true;
       if (loadedDoc) {
         void loadedDoc.destroy();
-      } else {
-        void task.destroy();
+      } else if (activeTask) {
+        void activeTask.destroy();
       }
     };
   }, [inlineUrl, submittedPassword, unlockSeq]);
@@ -139,7 +165,7 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
+    let renderTask: PdfjsTypes.RenderTask | null = null;
 
     pdfDoc.getPage(pageNumber).then((page) => {
       if (cancelled || !canvasRef.current) return;
@@ -423,6 +449,23 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   );
 };
 
+const LazyPdfViewer = React.lazy(() =>
+  loadPdfjs().then(() => ({ default: PdfViewerComponent }))
+);
+
+const PdfViewerWrapper: React.FC<PluginViewerProps> = (props) => (
+  <Suspense
+    fallback={
+      <div className="flex h-full w-full items-center justify-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="w-5 h-5 animate-spin text-primary" />
+        <span>Cargando visor de PDF...</span>
+      </div>
+    }
+  >
+    <LazyPdfViewer {...props} />
+  </Suspense>
+);
+
 export const pdfViewerPlugin: FilePlugin = {
   id: 'pdf-viewer',
   name: 'Visor de PDF',
@@ -433,6 +476,6 @@ export const pdfViewerPlugin: FilePlugin = {
   mimePatterns: ['application/pdf'],
   extensions: ['.pdf'],
   priority: 80,
-  Viewer: PdfViewerComponent,
-  component: PdfViewerComponent,
+  Viewer: PdfViewerWrapper,
+  component: PdfViewerWrapper,
 };

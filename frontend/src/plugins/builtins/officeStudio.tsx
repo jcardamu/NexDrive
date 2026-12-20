@@ -1,11 +1,37 @@
-import React from 'react';
-import { OfficeStudioModal } from '@/components/studios/office/OfficeStudioModal';
-import { OfficeFallbackViewerComponent } from '@/components/studios/office/OfficeFallbackViewer';
+import React, { Suspense } from 'react';
+import { Loader2 } from 'lucide-react';
 import {
   CANONICAL_OFFICE_EXTENSIONS,
   normalizeExtension,
 } from '@/stores/capabilitiesStore';
 import type { FilePlugin, PluginEditorProps, PluginViewerProps } from '../types';
+
+const LazyOfficeStudioModal = React.lazy(() =>
+  import('@/components/studios/office/OfficeStudioModal').then((m) => ({
+    default: m.OfficeStudioModal,
+  }))
+);
+
+const LazyOfficeFallbackViewer = React.lazy(() =>
+  import('@/components/studios/office/OfficeFallbackViewer').then((m) => ({
+    default: m.OfficeFallbackViewerComponent,
+  }))
+);
+
+const OfficeFallbackSpinner: React.FC<{ label?: string }> = ({
+  label = 'Cargando Office Studio...',
+}) => (
+  <div className="flex h-full w-full items-center justify-center gap-2 text-sm text-muted-foreground">
+    <Loader2 className="w-5 h-5 animate-spin text-primary" />
+    <span>{label}</span>
+  </div>
+);
+
+const OfficeFallbackViewerWrapper: React.FC<PluginViewerProps> = (props) => (
+  <Suspense fallback={<OfficeFallbackSpinner label="Cargando vista previa..." />}>
+    <LazyOfficeFallbackViewer {...props} />
+  </Suspense>
+);
 
 export const OFFICE_STUDIO_PLUGIN_ID = 'office-studio';
 export const OFFICE_FALLBACK_PLUGIN_ID = 'office-fallback-viewer';
@@ -54,13 +80,15 @@ const OfficeStudioViewer: React.FC<PluginViewerProps> = ({
   ctx,
   canEdit,
 }) => (
-  <OfficeStudioModal
-    node={node}
-    canEdit={Boolean(canEdit)}
-    onClose={ctx.closeModal}
-    onNodeUpdated={ctx.onNodeUpdated}
-    onDownload={(n) => ctx.downloadFile(n)}
-  />
+  <Suspense fallback={<OfficeFallbackSpinner />}>
+    <LazyOfficeStudioModal
+      node={node}
+      canEdit={Boolean(canEdit)}
+      onClose={ctx.closeModal}
+      onNodeUpdated={ctx.onNodeUpdated}
+      onDownload={(n) => ctx.downloadFile(n)}
+    />
+  </Suspense>
 );
 
 const OfficeStudioEditor: React.FC<PluginEditorProps> = ({
@@ -68,13 +96,15 @@ const OfficeStudioEditor: React.FC<PluginEditorProps> = ({
   ctx,
   canEdit,
 }) => (
-  <OfficeStudioModal
-    node={node}
-    canEdit={canEdit}
-    onClose={ctx.closeModal}
-    onNodeUpdated={ctx.onNodeUpdated}
-    onDownload={(n) => ctx.downloadFile(n)}
-  />
+  <Suspense fallback={<OfficeFallbackSpinner />}>
+    <LazyOfficeStudioModal
+      node={node}
+      canEdit={canEdit}
+      onClose={ctx.closeModal}
+      onNodeUpdated={ctx.onNodeUpdated}
+      onDownload={(n) => ctx.downloadFile(n)}
+    />
+  </Suspense>
 );
 
 export function createOfficeStudioPlugin(extensions: string[]): FilePlugin {
@@ -122,7 +152,7 @@ export function createOfficeFallbackPlugin(): FilePlugin {
     mimePatterns: mimes,
     extensions: dotExts,
     priority: 75,
-    Viewer: OfficeFallbackViewerComponent,
-    component: OfficeFallbackViewerComponent,
+    Viewer: OfficeFallbackViewerWrapper,
+    component: OfficeFallbackViewerWrapper,
   };
 }

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
   ArrowDown,
@@ -53,16 +53,6 @@ import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
 import { CreateFolderModal } from '@/components/modals/CreateFolderModal';
 import { RenameModal } from '@/components/modals/RenameModal';
 import { DestinationModal } from '@/components/modals/DestinationModal';
-import { ShareModal } from '@/components/modals/ShareModal';
-import { SaveAsTemplateModal } from '@/components/modals/SaveAsTemplateModal';
-import { ConvertModal } from '@/components/modals/ConvertModal';
-import {
-  CompressArchiveModal,
-  ExtractArchiveModal,
-} from '@/components/modals/ArchiveModals';
-import { PdfToolsModal } from '@/components/studios/pdf/PdfToolsModal';
-import { DetailsPanel } from './DetailsPanel';
-import { LightboxModal } from './LightboxModal';
 import type {
   BreadcrumbItem,
   DriveNode,
@@ -71,6 +61,41 @@ import type {
   SortField,
   SortOrder,
 } from '@/types/api';
+
+const ShareModal = React.lazy(() =>
+  import('@/components/modals/ShareModal').then((m) => ({ default: m.ShareModal }))
+);
+const SaveAsTemplateModal = React.lazy(() =>
+  import('@/components/modals/SaveAsTemplateModal').then((m) => ({
+    default: m.SaveAsTemplateModal,
+  }))
+);
+const ConvertModal = React.lazy(() =>
+  import('@/components/modals/ConvertModal').then((m) => ({ default: m.ConvertModal }))
+);
+const CompressArchiveModal = React.lazy(() =>
+  import('@/components/modals/ArchiveModals').then((m) => ({
+    default: m.CompressArchiveModal,
+  }))
+);
+const ExtractArchiveModal = React.lazy(() =>
+  import('@/components/modals/ArchiveModals').then((m) => ({
+    default: m.ExtractArchiveModal,
+  }))
+);
+const PdfToolsModal = React.lazy(() =>
+  import('@/components/studios/pdf/PdfToolsModal').then((m) => ({
+    default: m.PdfToolsModal,
+  }))
+);
+const DetailsPanel = React.lazy(() =>
+  import('./DetailsPanel').then((m) => ({ default: m.DetailsPanel }))
+);
+const LightboxModal = React.lazy(() =>
+  import('./LightboxModal').then((m) => ({ default: m.LightboxModal }))
+);
+
+const NODES_PAGE_SIZE = 200;
 
 interface FileExplorerProps {
   title: string;
@@ -163,17 +188,23 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
 
-  const nodesQuery = useQuery({
+  const nodesQuery = useInfiniteQuery({
     queryKey: ['nodes', view, spaceId ?? '', parentId ?? '', sort, order],
-    queryFn: () =>
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       api.listNodes({
         space_id: spaceId,
         parent_id: parentId ?? undefined,
         view,
         sort,
         order,
-        limit: 200,
+        limit: NODES_PAGE_SIZE,
+        offset: pageParam,
       }),
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce((sum, p) => sum + p.items.length, 0);
+      return loaded < lastPage.pagination.total ? loaded : undefined;
+    },
     enabled: view !== 'files' || Boolean(spaceId),
   });
 
@@ -189,8 +220,27 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     staleTime: 60_000,
   });
 
-  const items = useMemo(() => nodesQuery.data?.items ?? [], [nodesQuery.data]);
-  const breadcrumbs: BreadcrumbItem[] = nodesQuery.data?.breadcrumbs ?? [];
+  const items = useMemo(() => {
+    const pages = nodesQuery.data?.pages ?? [];
+    if (pages.length === 0) return [];
+    if (pages.length === 1) return pages[0].items;
+    const seen = new Set<string>();
+    const merged: DriveNode[] = [];
+    for (const page of pages) {
+      for (const node of page.items) {
+        if (!seen.has(node.id)) {
+          seen.add(node.id);
+          merged.push(node);
+        }
+      }
+    }
+    return merged;
+  }, [nodesQuery.data]);
+  const totalItems =
+    nodesQuery.data?.pages[nodesQuery.data.pages.length - 1]?.pagination.total ??
+    items.length;
+  const breadcrumbs: BreadcrumbItem[] =
+    nodesQuery.data?.pages[0]?.breadcrumbs ?? [];
   const enabledProcessors: ProcessorDescriptor[] = useMemo(
     () =>
       (processorsQuery.data?.items ?? []).filter(
@@ -1328,17 +1378,35 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               </div>
             </div>
           )}
+
+          {totalItems > items.length && nodesQuery.hasNextPage && (
+            <div className="flex flex-col items-center gap-1.5 pt-5 pb-2">
+              <button
+                type="button"
+                disabled={nodesQuery.isFetchingNextPage}
+                onClick={() => void nodesQuery.fetchNextPage()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border bg-card hover:bg-accent text-xs font-medium transition-colors disabled:opacity-60"
+              >
+                {nodesQuery.isFetchingNextPage && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                Cargar más ({items.length} de {totalItems})
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Collapsible Right Details Panel */}
       {detailsOpen && (
-        <DetailsPanel
-          node={activeDetailNode}
-          onClose={() => setDetailsOpen(false)}
-          onOpenShare={(n) => setShareNode(n)}
-          onPreview={(n) => setPreviewNode(n)}
-        />
+        <Suspense fallback={null}>
+          <DetailsPanel
+            node={activeDetailNode}
+            onClose={() => setDetailsOpen(false)}
+            onOpenShare={(n) => setShareNode(n)}
+            onPreview={(n) => setPreviewNode(n)}
+          />
+        </Suspense>
       )}
 
       {/* Right-click Context Menu */}
@@ -1788,19 +1856,25 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         }}
       />
 
-      <ShareModal
-        node={shareNode}
-        onOpenChange={(o) => {
-          if (!o) setShareNode(null);
-        }}
-      />
+      <Suspense fallback={null}>
+        {shareNode && (
+          <ShareModal
+            node={shareNode}
+            onOpenChange={(o) => {
+              if (!o) setShareNode(null);
+            }}
+          />
+        )}
 
-      <SaveAsTemplateModal
-        node={templateNode}
-        onOpenChange={(o) => {
-          if (!o) setTemplateNode(null);
-        }}
-      />
+        {templateNode && (
+          <SaveAsTemplateModal
+            node={templateNode}
+            onOpenChange={(o) => {
+              if (!o) setTemplateNode(null);
+            }}
+          />
+        )}
+      </Suspense>
 
       <DestinationModal
         open={destModal.open}
@@ -1835,60 +1909,72 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         }}
       />
 
-      <LightboxModal
-        node={previewNode}
-        files={items}
-        initialMode={previewMode}
-        onShareNode={(n) => setShareNode(n)}
-        onSelectNode={(n) => {
-          if (n.id !== previewNode?.id) {
-            setPreviewMode('view');
-          }
-          setPreviewNode(n);
-        }}
-        onClose={() => {
-          setPreviewNode(null);
-          setPreviewMode('view');
-        }}
-      />
+      <Suspense fallback={null}>
+        {previewNode && (
+          <LightboxModal
+            node={previewNode}
+            files={items}
+            initialMode={previewMode}
+            onShareNode={(n) => setShareNode(n)}
+            onSelectNode={(n) => {
+              if (n.id !== previewNode?.id) {
+                setPreviewMode('view');
+              }
+              setPreviewNode(n);
+            }}
+            onClose={() => {
+              setPreviewNode(null);
+              setPreviewMode('view');
+            }}
+          />
+        )}
 
-      <PdfToolsModal
-        node={pdfToolsNode}
-        open={Boolean(pdfToolsNode)}
-        onOpenChange={(o) => {
-          if (!o) setPdfToolsNode(null);
-        }}
-        canEdit={
-          pdfToolsNode?.effective_permission === 'manager' ||
-          pdfToolsNode?.effective_permission === 'editor'
-        }
-      />
+        {pdfToolsNode && (
+          <PdfToolsModal
+            node={pdfToolsNode}
+            open={Boolean(pdfToolsNode)}
+            onOpenChange={(o) => {
+              if (!o) setPdfToolsNode(null);
+            }}
+            canEdit={
+              pdfToolsNode?.effective_permission === 'manager' ||
+              pdfToolsNode?.effective_permission === 'editor'
+            }
+          />
+        )}
 
-      <ConvertModal
-        open={convertModal.open}
-        onOpenChange={(o) => setConvertModal((prev) => ({ ...prev, open: o }))}
-        nodes={convertModal.nodes}
-        initialMergeImagesToPdf={convertModal.mergeImages}
-        currentSpaceId={spaceId}
-        currentParentId={parentId}
-      />
+        {convertModal.open && (
+          <ConvertModal
+            open={convertModal.open}
+            onOpenChange={(o) => setConvertModal((prev) => ({ ...prev, open: o }))}
+            nodes={convertModal.nodes}
+            initialMergeImagesToPdf={convertModal.mergeImages}
+            currentSpaceId={spaceId}
+            currentParentId={parentId}
+          />
+        )}
 
-      <CompressArchiveModal
-        open={compressNodes.length > 0}
-        onOpenChange={(o) => {
-          if (!o) setCompressNodes([]);
-        }}
-        nodes={compressNodes}
-        currentSpaceId={spaceId}
-        currentParentId={parentId}
-      />
+        {compressNodes.length > 0 && (
+          <CompressArchiveModal
+            open={compressNodes.length > 0}
+            onOpenChange={(o) => {
+              if (!o) setCompressNodes([]);
+            }}
+            nodes={compressNodes}
+            currentSpaceId={spaceId}
+            currentParentId={parentId}
+          />
+        )}
 
-      <ExtractArchiveModal
-        node={extractNode}
-        onOpenChange={(o) => {
-          if (!o) setExtractNode(null);
-        }}
-      />
+        {extractNode && (
+          <ExtractArchiveModal
+            node={extractNode}
+            onOpenChange={(o) => {
+              if (!o) setExtractNode(null);
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

@@ -18,6 +18,9 @@ import type {
 } from '@/types/api';
 
 const SILENT_JOB_TYPES = new Set(['thumbnail.generate', 'trash.purge']);
+const INVALIDATE_DEBOUNCE_MS = 300;
+const RECONNECT_BASE_MS = 2_000;
+const RECONNECT_MAX_MS = 30_000;
 
 export function useEventStream(enabled: boolean) {
   const queryClient = useQueryClient();
@@ -36,29 +39,95 @@ export function useEventStream(enabled: boolean) {
     let es: EventSource | null = null;
     let closed = false;
     let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let pausedForHidden = false;
 
-    const connect = () => {
+    let invalidateTimer: number | null = null;
+    const pendingNodeIds = new Set<string>();
+    let pendingDriveInvalidate = false;
+    let pendingAuthMe = false;
+    let pendingJobs = false;
+
+    const flushInvalidations = () => {
+      invalidateTimer = null;
       if (closed) return;
-      es = new EventSource(`${API_BASE}/events`, { withCredentials: true });
 
-      const invalidateDrive = (nodeId?: string) => {
+      if (pendingDriveInvalidate) {
+        pendingDriveInvalidate = false;
         void queryClient.invalidateQueries({ queryKey: ['nodes'] });
         void queryClient.invalidateQueries({ queryKey: ['spaces'] });
         void queryClient.invalidateQueries({ queryKey: ['search'] });
         void queryClient.invalidateQueries({ queryKey: ['node-versions'] });
-        if (nodeId) {
-          void queryClient.invalidateQueries({ queryKey: ['node', nodeId] });
-          void queryClient.invalidateQueries({ queryKey: ['node-versions', nodeId] });
+      }
+      if (pendingNodeIds.size > 0) {
+        const ids = Array.from(pendingNodeIds);
+        pendingNodeIds.clear();
+        for (const id of ids) {
+          void queryClient.invalidateQueries({ queryKey: ['node', id] });
+          void queryClient.invalidateQueries({ queryKey: ['node-versions', id] });
         }
+      }
+      if (pendingAuthMe) {
+        pendingAuthMe = false;
+        void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      }
+      if (pendingJobs) {
+        pendingJobs = false;
+        void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      }
+    };
+
+    const scheduleFlush = () => {
+      if (invalidateTimer !== null || closed) return;
+      invalidateTimer = window.setTimeout(flushInvalidations, INVALIDATE_DEBOUNCE_MS);
+    };
+
+    const invalidateDrive = (nodeId?: string, opts?: { authMe?: boolean }) => {
+      pendingDriveInvalidate = true;
+      if (nodeId) pendingNodeIds.add(nodeId);
+      if (opts?.authMe) pendingAuthMe = true;
+      scheduleFlush();
+    };
+
+    const scheduleReconnect = () => {
+      if (closed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        pausedForHidden = true;
+        return;
+      }
+      if (reconnectTimer !== null) return;
+      reconnectAttempt += 1;
+      const exp = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(reconnectAttempt - 1, 5));
+      const jitter = Math.floor(exp * 0.25 * (Math.random() * 2 - 1));
+      const delay = Math.max(RECONNECT_BASE_MS, Math.min(RECONNECT_MAX_MS, exp + jitter));
+
+      reconnectTimer = window.setTimeout(async () => {
+        reconnectTimer = null;
+        if (closed) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          pausedForHidden = true;
+          return;
+        }
+        await refreshAccessToken();
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (closed || es) return;
+      pausedForHidden = false;
+      es = new EventSource(`${API_BASE}/events`, { withCredentials: true });
+
+      es.onopen = () => {
+        reconnectAttempt = 0;
       };
 
       es.addEventListener('node.created', (ev) => {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as SseNodeEvent;
-          invalidateDrive(data.node_id);
-          void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+          invalidateDrive(data.node_id, { authMe: true });
         } catch {
-          invalidateDrive();
+          invalidateDrive(undefined, { authMe: true });
         }
       });
 
@@ -74,10 +143,9 @@ export function useEventStream(enabled: boolean) {
       es.addEventListener('node.deleted', (ev) => {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as SseNodeEvent;
-          invalidateDrive(data.node_id);
-          void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+          invalidateDrive(data.node_id, { authMe: true });
         } catch {
-          invalidateDrive();
+          invalidateDrive(undefined, { authMe: true });
         }
       });
 
@@ -111,8 +179,7 @@ export function useEventStream(enabled: boolean) {
               data.timestamp,
               data.version_number
             );
-            invalidateDrive(data.node_id);
-            void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+            invalidateDrive(data.node_id, { authMe: true });
           }
         } catch {
           invalidateDrive();
@@ -136,7 +203,8 @@ export function useEventStream(enabled: boolean) {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as SseJobEvent;
           upsertFromEvent(data);
-          void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+          pendingJobs = true;
+          scheduleFlush();
 
           if (data.status === 'completed') {
             const result = parseJobResult(data.result_json);
@@ -145,13 +213,10 @@ export function useEventStream(enabled: boolean) {
               result_json: data.result_json,
             });
 
-            invalidateDrive(outputNodeId ?? undefined);
             if (data.input_node_id) {
-              void queryClient.invalidateQueries({
-                queryKey: ['node-versions', data.input_node_id],
-              });
+              pendingNodeIds.add(data.input_node_id);
             }
-            void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+            invalidateDrive(outputNodeId ?? undefined, { authMe: true });
 
             const key = `${data.job_id}:completed`;
             if (!SILENT_JOB_TYPES.has(data.type) && !toastedRef.current.has(key)) {
@@ -188,22 +253,55 @@ export function useEventStream(enabled: boolean) {
           es.close();
           es = null;
         }
-        if (!closed) {
-          reconnectTimer = window.setTimeout(async () => {
-            await refreshAccessToken();
-            connect();
-          }, 3000);
-        }
+        scheduleReconnect();
       };
     };
 
-    connect();
+    const onVisibilityChange = () => {
+      if (closed) return;
+      if (document.visibilityState === 'hidden') {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+          pausedForHidden = true;
+        }
+        return;
+      }
+      if (document.visibilityState === 'visible' && (!es || pausedForHidden)) {
+        pausedForHidden = false;
+        reconnectAttempt = 0;
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        void refreshAccessToken().then(() => {
+          if (!closed && !es) connect();
+        });
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      connect();
+    } else {
+      pausedForHidden = true;
+    }
 
     return () => {
       closed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
+      if (invalidateTimer !== null) {
+        window.clearTimeout(invalidateTimer);
+      }
+      pendingNodeIds.clear();
       if (es) {
         es.close();
       }
