@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import QRCode from 'qrcode';
 import {
   AlertTriangle,
   Check,
@@ -10,17 +9,32 @@ import {
   Download,
   KeyRound,
   Laptop,
+  Link2,
   Loader2,
+  Lock,
   LogOut,
+  QrCode,
   RefreshCw,
   Shield,
   ShieldCheck,
   ShieldOff,
   Smartphone,
   Trash2,
+  Unlink,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
+import { LocalQrCode } from '@/components/auth/LocalQrCode';
+import {
+  GitHubLogo,
+  GoogleLogo,
+  startOAuthRedirect,
+} from '@/components/auth/OAuthButtons';
+import { QrAuthorizeModal } from '@/components/auth/QrAuthorizeModal';
+import { AppShell } from '@/components/layout/AppShell';
+import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
+import { SudoModal } from '@/components/security/SudoModal';
+import { Dialog } from '@/components/ui/Dialog';
 import { formatDateTime, formatRelativeDate } from '@/lib/format';
 import {
   evaluatePasswordStrength,
@@ -28,14 +42,25 @@ import {
   parseUserAgentSummary,
 } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/stores/authStore';
-import { AppShell } from '@/components/layout/AppShell';
-import { Dialog } from '@/components/ui/Dialog';
-import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
-import { SudoModal } from '@/components/security/SudoModal';
-import type { UserSessionInfo } from '@/types/api';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
+import type { OAuthProvider, UserSessionInfo } from '@/types/api';
+
+type PendingSudoAction =
+  | { type: 'disable-2fa' }
+  | { type: 'regenerate-codes' }
+  | { type: 'rotate-2fa' }
+  | { type: 'set-pin' }
+  | { type: 'unlink-oauth'; provider: OAuthProvider }
+  | null;
+
+const PROVIDER_META: Record<'google' | 'github', { label: string }> = {
+  google: { label: 'Google' },
+  github: { label: 'GitHub' },
+};
 
 export const SecuritySettingsPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const setUser = useAuthStore((s) => s.setUser);
@@ -44,6 +69,10 @@ export const SecuritySettingsPage: React.FC = () => {
   const sudoExpiresAt = useAuthStore((s) => s.sudoExpiresAt);
   const setSudoExpiresAt = useAuthStore((s) => s.setSudoExpiresAt);
 
+  const require2faAllUsers = useCapabilitiesStore((s) => s.require2faAllUsers);
+  const oauthProviders = useCapabilitiesStore((s) => s.oauthProviders);
+  const qrLoginEnabled = useCapabilitiesStore((s) => s.qrLoginEnabled);
+
   // Live clock for session countdowns
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -51,27 +80,67 @@ export const SecuritySettingsPage: React.FC = () => {
     return () => window.clearInterval(t);
   }, []);
 
+  // Show feedback after returning from OAuth link flow (`?linked=google`)
+  useEffect(() => {
+    const linked = searchParams.get('linked');
+    const err = searchParams.get('error');
+    if (linked) {
+      toast.success(`Cuenta de ${linked} vinculada correctamente`);
+      const next = new URLSearchParams(searchParams);
+      next.delete('linked');
+      setSearchParams(next, { replace: true });
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'oauth-accounts'] });
+    } else if (err) {
+      toast.error(`No se pudo vincular la cuenta externa (${err})`);
+      const next = new URLSearchParams(searchParams);
+      next.delete('error');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, queryClient]);
+
   // 2FA Setup wizard state
   const [setupSecret, setSetupSecret] = useState<string | null>(null);
-  const [setupQrUrl, setSetupQrUrl] = useState<string | null>(null);
+  const [setupOtpauthUrl, setSetupOtpauthUrl] = useState<string | null>(null);
   const [setupCode, setSetupCode] = useState('');
   const [setupLoading, setSetupLoading] = useState(false);
   const [confirming2FA, setConfirming2FA] = useState(false);
   const [secretCopied, setSecretCopied] = useState(false);
+
+  // 2FA Rotation modal state
+  const [rotateOpen, setRotateOpen] = useState(false);
+  const [rotateLoading, setRotateLoading] = useState(false);
+  const [rotateSecret, setRotateSecret] = useState<string | null>(null);
+  const [rotateOtpauthUrl, setRotateOtpauthUrl] = useState<string | null>(null);
+  const [rotateCurrentCode, setRotateCurrentCode] = useState('');
+  const [rotateNewCode, setRotateNewCode] = useState('');
+  const [rotateSubmitting, setRotateSubmitting] = useState(false);
+  const [rotateError, setRotateError] = useState<string | null>(null);
+  const [rotateSecretCopied, setRotateSecretCopied] = useState(false);
 
   // One-time recovery codes modal
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [recoverySavedAck, setRecoverySavedAck] = useState(false);
   const [recoveryCopied, setRecoveryCopied] = useState(false);
 
-  // Sudo gating for 2FA disable & recovery regenerate
+  // Sudo gating
   const [sudoOpen, setSudoOpen] = useState(false);
-  const [pendingSudoAction, setPendingSudoAction] = useState<
-    'disable-2fa' | 'regenerate-codes' | null
-  >(null);
+  const [pendingSudoAction, setPendingSudoAction] = useState<PendingSudoAction>(null);
   const [disableDialogOpen, setDisableDialogOpen] = useState(false);
   const [disabling2FA, setDisabling2FA] = useState(false);
   const [regeneratingCodes, setRegeneratingCodes] = useState(false);
+
+  // OAuth unlinking state
+  const [unlinkingProvider, setUnlinkingProvider] = useState<OAuthProvider | null>(null);
+
+  // Mobile Security PIN modal state
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  // QR Authorize PC modal
+  const [qrAuthorizeOpen, setQrAuthorizeOpen] = useState(false);
 
   // Sessions state
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -90,9 +159,19 @@ export const SecuritySettingsPage: React.FC = () => {
     refetchInterval: 30_000,
   });
 
-  const isSudoActive = Boolean(
-    sudoExpiresAt && Date.parse(sudoExpiresAt) > nowMs
-  );
+  const oauthAccountsQuery = useQuery({
+    queryKey: ['auth', 'oauth-accounts'],
+    queryFn: () => api.listOAuthAccounts(),
+    enabled: Boolean(user),
+  });
+
+  const pinStatusQuery = useQuery({
+    queryKey: ['auth', 'pin-status'],
+    queryFn: () => api.getPinStatus(),
+    enabled: Boolean(user),
+  });
+
+  const isSudoActive = Boolean(sudoExpiresAt && Date.parse(sudoExpiresAt) > nowMs);
 
   const refreshMe = async () => {
     try {
@@ -107,13 +186,8 @@ export const SecuritySettingsPage: React.FC = () => {
     setSetupLoading(true);
     try {
       const res = await api.post2FASetup();
-      const qrDataUrl = await QRCode.toDataURL(res.otpauth_url, {
-        width: 220,
-        margin: 2,
-        color: { dark: '#0f172a', light: '#ffffff' },
-      });
       setSetupSecret(res.secret);
-      setSetupQrUrl(qrDataUrl);
+      setSetupOtpauthUrl(res.otpauth_url);
       setSetupCode('');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'No se pudo iniciar la configuración 2FA');
@@ -128,7 +202,7 @@ export const SecuritySettingsPage: React.FC = () => {
     try {
       const res = await api.post2FAConfirm({ code: setupCode.trim() });
       setSetupSecret(null);
-      setSetupQrUrl(null);
+      setSetupOtpauthUrl(null);
       setSetupCode('');
       setRecoveryCodes(res.recovery_codes);
       setRecoverySavedAck(false);
@@ -138,6 +212,50 @@ export const SecuritySettingsPage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : 'Código de verificación incorrecto');
     } finally {
       setConfirming2FA(false);
+    }
+  };
+
+  const runStart2FARotate = async () => {
+    setRotateOpen(true);
+    setRotateLoading(true);
+    setRotateError(null);
+    setRotateCurrentCode('');
+    setRotateNewCode('');
+    try {
+      const res = await api.post2FARotateStart();
+      setRotateSecret(res.secret);
+      setRotateOtpauthUrl(res.otpauth_url);
+    } catch (err) {
+      setRotateOpen(false);
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo iniciar la rotación del autenticador'
+      );
+    } finally {
+      setRotateLoading(false);
+    }
+  };
+
+  const handleConfirm2FARotate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRotateError(null);
+    setRotateSubmitting(true);
+    try {
+      const res = await api.post2FARotateConfirm({
+        current_code: rotateCurrentCode.trim(),
+        new_code: rotateNewCode.trim(),
+      });
+      setRotateOpen(false);
+      setRotateSecret(null);
+      setRotateOtpauthUrl(null);
+      setRecoveryCodes(res.recovery_codes);
+      setRecoverySavedAck(false);
+      toast.success('Dispositivo autenticador actualizado. Guarda tus nuevos códigos.');
+    } catch (err) {
+      setRotateError(
+        err instanceof Error ? err.message : 'Uno de los códigos de 6 dígitos es incorrecto.'
+      );
+    } finally {
+      setRotateSubmitting(false);
     }
   };
 
@@ -163,16 +281,82 @@ export const SecuritySettingsPage: React.FC = () => {
       await refreshMe();
       toast.success('Autenticación en dos pasos desactivada');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'No se pudo desactivar el 2FA');
+      if (err instanceof ApiError && err.code === 'MFA_MANDATORY') {
+        toast.error('El 2FA es obligatorio en este servidor y no puede desactivarse.');
+      } else {
+        toast.error(err instanceof Error ? err.message : 'No se pudo desactivar el 2FA');
+      }
     } finally {
       setDisabling2FA(false);
     }
   };
 
-  const requestSudoThen = (action: 'disable-2fa' | 'regenerate-codes') => {
+  const runUnlinkOAuth = async (provider: OAuthProvider) => {
+    setUnlinkingProvider(provider);
+    try {
+      await api.unlinkOAuthAccount(provider);
+      toast.success(`Cuenta de ${provider} desvinculada`);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'oauth-accounts'] });
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 409 || err.code === 'LAST_AUTH_METHOD')) {
+        toast.error(
+          'No puedes desvincular tu único método de inicio de sesión. Configura antes una contraseña o vincula otro proveedor.'
+        );
+      } else {
+        toast.error(err instanceof Error ? err.message : 'No se pudo desvincular la cuenta');
+      }
+    } finally {
+      setUnlinkingProvider(null);
+    }
+  };
+
+  const openSetPinModal = () => {
+    setNewPin('');
+    setConfirmPin('');
+    setPinError(null);
+    setPinModalOpen(true);
+  };
+
+  const handleSavePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    if (!/^[0-9]{6}$/.test(newPin)) {
+      setPinError('El PIN debe tener exactamente 6 dígitos numéricos.');
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinError('Los dos PIN no coinciden.');
+      return;
+    }
+    setSavingPin(true);
+    try {
+      await api.setSecurityPin({ pin: newPin });
+      setPinModalOpen(false);
+      setNewPin('');
+      setConfirmPin('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['auth', 'pin-status'] }),
+        refreshMe(),
+      ]);
+      toast.success('PIN de seguridad guardado correctamente');
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : 'No se pudo guardar el PIN.');
+    } finally {
+      setSavingPin(false);
+    }
+  };
+
+  const executeSudoAction = (action: Exclude<PendingSudoAction, null>) => {
+    if (action.type === 'disable-2fa') setDisableDialogOpen(true);
+    else if (action.type === 'regenerate-codes') void runRegenerateCodes();
+    else if (action.type === 'rotate-2fa') void runStart2FARotate();
+    else if (action.type === 'set-pin') openSetPinModal();
+    else if (action.type === 'unlink-oauth') void runUnlinkOAuth(action.provider);
+  };
+
+  const requestSudoThen = (action: Exclude<PendingSudoAction, null>) => {
     if (isSudoActive) {
-      if (action === 'disable-2fa') setDisableDialogOpen(true);
-      else void runRegenerateCodes();
+      executeSudoAction(action);
       return;
     }
     setPendingSudoAction(action);
@@ -242,6 +426,8 @@ export const SecuritySettingsPage: React.FC = () => {
     }
   };
 
+  const hasPassword = oauthAccountsQuery.data?.has_password ?? user?.has_password ?? true;
+
   const pwStrength = evaluatePasswordStrength(newPassword, {
     email: user?.email,
     name: user?.name,
@@ -272,7 +458,11 @@ export const SecuritySettingsPage: React.FC = () => {
       setNewPassword('');
       setConfirmPassword('');
       toast.success('Contraseña actualizada. Las demás sesiones han sido cerradas.');
-      await queryClient.invalidateQueries({ queryKey: ['auth', 'sessions'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['auth', 'sessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['auth', 'oauth-accounts'] }),
+        refreshMe(),
+      ]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'No se pudo actualizar la contraseña');
     } finally {
@@ -282,6 +472,16 @@ export const SecuritySettingsPage: React.FC = () => {
 
   const sessions = sessionsQuery.data?.items ?? [];
   const otherSessionsCount = sessions.filter((s) => !s.is_current).length;
+
+  const linkedAccounts = oauthAccountsQuery.data?.items ?? [];
+  const linkedByProvider = new Map(linkedAccounts.map((acc) => [acc.provider, acc]));
+  const visibleOAuthProviders: Array<'google' | 'github'> = ['google', 'github'].filter(
+    (p): p is 'google' | 'github' =>
+      oauthProviders.includes(p as OAuthProvider) || linkedByProvider.has(p as OAuthProvider)
+  );
+
+  const pinStatus = pinStatusQuery.data;
+  const isPinConfigured = Boolean(pinStatus?.configured ?? user?.has_security_pin);
 
   return (
     <AppShell>
@@ -296,15 +496,27 @@ export const SecuritySettingsPage: React.FC = () => {
                   Seguridad de la cuenta
                 </h1>
                 <p className="text-sm text-muted-foreground">
-                  Gestiona la autenticación en dos pasos (2FA), tus sesiones activas y tu contraseña.
+                  Gestiona tu 2FA, cuentas vinculadas, PIN móvil, autorizaciones QR y sesiones.
                 </p>
               </div>
-              {isSudoActive && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-medium">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Modo Sudo activo
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {isSudoActive && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-medium">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Modo Sudo activo
+                  </span>
+                )}
+                {qrLoginEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setQrAuthorizeOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold shadow-sm hover:opacity-95"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    Escanear un código
+                  </button>
+                )}
+              </div>
             </div>
 
             {requires2FASetup && !user?.totp_enabled && (
@@ -312,10 +524,11 @@ export const SecuritySettingsPage: React.FC = () => {
                 <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold text-amber-800 dark:text-amber-300">
-                    Configuración de 2FA recomendada u obligatoria
+                    Configuración de 2FA obligatoria
                   </p>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    La política de seguridad requiere que actives la autenticación en dos pasos (TOTP) en esta cuenta.
+                    La política de seguridad requiere que actives la autenticación en dos pasos
+                    (TOTP) en esta cuenta.
                   </p>
                 </div>
               </div>
@@ -325,9 +538,11 @@ export const SecuritySettingsPage: React.FC = () => {
             <section className="rounded-2xl border bg-card p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <Smartphone className="w-5 h-5 text-primary" />
-                    <h2 className="text-base font-semibold">Autenticación en dos pasos (2FA / TOTP)</h2>
+                    <h2 className="text-base font-semibold">
+                      Autenticación en dos pasos (2FA / TOTP)
+                    </h2>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                         user?.totp_enabled
@@ -339,7 +554,8 @@ export const SecuritySettingsPage: React.FC = () => {
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Protege tu cuenta solicitando un código temporal de 6 dígitos (Google Authenticator, Aegis, Bitwarden, etc.) al iniciar sesión.
+                    Protege tu cuenta solicitando un código temporal de 6 dígitos (Google
+                    Authenticator, Aegis, Bitwarden, etc.) al iniciar sesión.
                   </p>
                 </div>
 
@@ -363,7 +579,15 @@ export const SecuritySettingsPage: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => requestSudoThen('regenerate-codes')}
+                      onClick={() => requestSudoThen({ type: 'rotate-2fa' })}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-primary" />
+                      Rotar/Cambiar dispositivo autenticador
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => requestSudoThen({ type: 'regenerate-codes' })}
                       disabled={regeneratingCodes}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50"
                     >
@@ -372,29 +596,43 @@ export const SecuritySettingsPage: React.FC = () => {
                       ) : (
                         <RefreshCw className="w-3.5 h-3.5" />
                       )}
-                      Regenerar códigos de recuperación
+                      Regenerar códigos
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => requestSudoThen('disable-2fa')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10"
-                    >
-                      <ShieldOff className="w-3.5 h-3.5" />
-                      Desactivar 2FA
-                    </button>
+                    {!require2faAllUsers && (
+                      <button
+                        type="button"
+                        onClick={() => requestSudoThen({ type: 'disable-2fa' })}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10"
+                      >
+                        <ShieldOff className="w-3.5 h-3.5" />
+                        Desactivar 2FA
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
 
+              {require2faAllUsers && (
+                <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-primary/10 border border-primary/20 text-xs text-foreground">
+                  <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
+                  <span className="font-medium">
+                    2FA obligatorio activo en este servidor. Puedes rotar tu dispositivo
+                    autenticador, pero no desactivar la protección 2FA.
+                  </span>
+                </div>
+              )}
+
               {/* 2FA Enrollment Wizard */}
-              {!user?.totp_enabled && setupSecret && setupQrUrl && (
+              {!user?.totp_enabled && setupSecret && setupOtpauthUrl && (
                 <div className="border-t pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
                   <div className="flex flex-col items-center p-4 rounded-2xl border bg-muted/20 space-y-3">
-                    <img
-                      src={setupQrUrl}
-                      alt="Código QR para configurar 2FA"
-                      className="w-48 h-48 rounded-xl bg-white p-2 border shadow-sm"
-                    />
+                    <div className="rounded-xl bg-white p-2.5 border border-slate-200 shadow-sm">
+                      <LocalQrCode
+                        value={setupOtpauthUrl}
+                        size={176}
+                        title="Código QR para configurar 2FA"
+                      />
+                    </div>
                     <div className="w-full space-y-1 text-center">
                       <p className="text-[11px] text-muted-foreground">
                         ¿No puedes escanear el código? Introduce esta clave manual:
@@ -427,7 +665,8 @@ export const SecuritySettingsPage: React.FC = () => {
                     <div className="space-y-1">
                       <h3 className="text-sm font-semibold">Paso 2: Verifica tu aplicación</h3>
                       <p className="text-xs text-muted-foreground">
-                        Escanea el código QR con tu app de autenticación e introduce el código de 6 dígitos generado.
+                        Escanea el código QR con tu app de autenticación e introduce el código de 6
+                        dígitos generado.
                       </p>
                     </div>
                     <div>
@@ -452,7 +691,7 @@ export const SecuritySettingsPage: React.FC = () => {
                         type="button"
                         onClick={() => {
                           setSetupSecret(null);
-                          setSetupQrUrl(null);
+                          setSetupOtpauthUrl(null);
                           setSetupCode('');
                         }}
                         className="px-4 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
@@ -469,6 +708,154 @@ export const SecuritySettingsPage: React.FC = () => {
                       </button>
                     </div>
                   </form>
+                </div>
+              )}
+            </section>
+
+            {/* Mobile Security PIN Section */}
+            <section className="rounded-2xl border bg-card p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Lock className="w-5 h-5 text-primary" />
+                    <h2 className="text-base font-semibold">PIN de seguridad móvil (6 dígitos)</h2>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                        pinStatus?.locked
+                          ? 'bg-destructive/15 text-destructive'
+                          : isPinConfigured
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {pinStatus?.locked
+                        ? 'Bloqueado temporalmente'
+                        : isPinConfigured
+                          ? 'Configurado'
+                          : 'Sin configurar'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Protege la aprobación de inicios de sesión por código QR con un PIN de 6 dígitos
+                    cifrado con Argon2id.
+                    {pinStatus?.updated_at && (
+                      <span className="ml-1">
+                        Actualizado {formatRelativeDate(pinStatus.updated_at)}.
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {qrLoginEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setQrAuthorizeOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                    >
+                      <QrCode className="w-3.5 h-3.5 text-primary" />
+                      Autorizar acceso PC
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => requestSudoThen({ type: 'set-pin' })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {isPinConfigured ? 'Cambiar PIN' : 'Configurar PIN'}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Linked OAuth Accounts Section */}
+            <section className="rounded-2xl border bg-card p-6 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <Link2 className="w-5 h-5 text-primary" />
+                  Cuentas externas vinculadas (OAuth)
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Vincula Google o GitHub para acceder más rápido. Siempre se exigirá tu segundo
+                  factor (2FA).
+                </p>
+              </div>
+
+              {visibleOAuthProviders.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed bg-muted/20 text-xs text-muted-foreground">
+                  No hay proveedores OAuth externos configurados en este servidor.
+                </div>
+              ) : (
+                <div className="divide-y rounded-xl border overflow-hidden">
+                  {visibleOAuthProviders.map((provider) => {
+                    const account = linkedByProvider.get(provider);
+                    const isEnabled = oauthProviders.includes(provider);
+                    const meta = PROVIDER_META[provider];
+
+                    return (
+                      <div
+                        key={provider}
+                        className="p-4 flex flex-wrap items-center justify-between gap-4 bg-card"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-xl border bg-background flex items-center justify-center shrink-0">
+                            {provider === 'google' ? (
+                              <GoogleLogo className="w-4 h-4" />
+                            ) : (
+                              <GitHubLogo className="w-4 h-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold">{meta.label}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  account
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {account ? 'Vinculada' : 'No vinculada'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {account
+                                ? `${account.provider_email} · vinculada ${formatRelativeDate(account.created_at)}`
+                                : 'Permite iniciar sesión con esta cuenta.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {account ? (
+                          <button
+                            type="button"
+                            disabled={unlinkingProvider === provider}
+                            onClick={() => requestSudoThen({ type: 'unlink-oauth', provider })}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10 disabled:opacity-50"
+                          >
+                            {unlinkingProvider === provider ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Unlink className="w-3.5 h-3.5" />
+                            )}
+                            Desvincular
+                          </button>
+                        ) : (
+                          isEnabled && (
+                            <button
+                              type="button"
+                              onClick={() => startOAuthRedirect(provider, 'link')}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                              Vincular
+                            </button>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -568,32 +955,36 @@ export const SecuritySettingsPage: React.FC = () => {
               </div>
             </section>
 
-            {/* Change Password Section */}
+            {/* Change / Add Password Section */}
             <section className="rounded-2xl border bg-card p-6 space-y-4">
               <div className="space-y-1">
                 <h2 className="text-base font-semibold flex items-center gap-2">
                   <KeyRound className="w-5 h-5 text-primary" />
-                  Cambiar contraseña
+                  {hasPassword ? 'Cambiar contraseña' : 'Añadir contraseña local'}
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  Al actualizar tu contraseña, todas las demás sesiones activas en otros dispositivos se cerrarán automáticamente.
+                  {hasPassword
+                    ? 'Al actualizar tu contraseña, todas las demás sesiones activas en otros dispositivos se cerrarán automáticamente.'
+                    : 'Tu cuenta se creó mediante OAuth. Puedes añadir una contraseña local para tener un método de acceso adicional.'}
                 </p>
               </div>
 
               <form onSubmit={handleChangePassword} className="space-y-4 max-w-md text-xs">
-                <div>
-                  <label className="block font-medium text-muted-foreground mb-1">
-                    Contraseña actual {isSudoActive ? '(opcional, Modo Sudo activo)' : ''}
-                  </label>
-                  <input
-                    type="password"
-                    required={!isSudoActive && !user?.totp_enabled}
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                  />
-                </div>
+                {hasPassword && (
+                  <div>
+                    <label className="block font-medium text-muted-foreground mb-1">
+                      Contraseña actual {isSudoActive ? '(opcional, Modo Sudo activo)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      required={!isSudoActive && !user?.totp_enabled}
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="••••••••••••"
+                      className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block font-medium text-muted-foreground mb-1">
@@ -637,11 +1028,219 @@ export const SecuritySettingsPage: React.FC = () => {
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-50"
                 >
                   {changingPassword && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Actualizar contraseña
+                  {hasPassword ? 'Actualizar contraseña' : 'Guardar contraseña'}
                 </button>
               </form>
             </section>
           </div>
+
+          {/* Rotate / Change Authenticator Device Modal */}
+          <Dialog
+            open={rotateOpen}
+            onOpenChange={(o) => {
+              if (!o) {
+                setRotateOpen(false);
+                setRotateSecret(null);
+                setRotateOtpauthUrl(null);
+                setRotateError(null);
+              }
+            }}
+            title="Rotar / Cambiar dispositivo autenticador"
+            description="Vincula tu nuevo móvil sin desactivar nunca el 2FA en tu cuenta."
+            maxWidthClass="max-w-lg"
+          >
+            {rotateLoading ? (
+              <div className="py-10 flex flex-col items-center justify-center gap-2 text-muted-foreground text-xs">
+                <Loader2 className="w-6 h-6 animate-spin text-primary" />
+                <span>Generando nuevo secreto TOTP...</span>
+              </div>
+            ) : (
+              <form onSubmit={handleConfirm2FARotate} className="space-y-4">
+                {rotateOtpauthUrl && (
+                  <div className="flex flex-col items-center gap-2.5 p-4 rounded-2xl border bg-muted/20">
+                    <div className="rounded-xl bg-white p-2.5 border border-slate-200">
+                      <LocalQrCode
+                        value={rotateOtpauthUrl}
+                        size={168}
+                        title="Nuevo código QR TOTP"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <code className="px-2 py-1 rounded-lg bg-background border font-mono text-[11px] select-all break-all">
+                        {rotateSecret}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!rotateSecret) return;
+                          await navigator.clipboard.writeText(rotateSecret);
+                          setRotateSecretCopied(true);
+                          setTimeout(() => setRotateSecretCopied(false), 1800);
+                        }}
+                        className="p-1.5 rounded-lg border bg-background hover:bg-accent"
+                        aria-label="Copiar nueva clave"
+                      >
+                        {rotateSecretCopied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {rotateError && (
+                  <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium">
+                    {rotateError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-muted-foreground mb-1">
+                      Código actual (dispositivo antiguo)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      required
+                      value={rotateCurrentCode}
+                      onChange={(e) =>
+                        setRotateCurrentCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                      }
+                      placeholder="000000"
+                      className="w-full rounded-xl border bg-background px-3 py-2 text-center font-mono text-base tracking-[0.3em] focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-muted-foreground mb-1">
+                      Código nuevo (dispositivo nuevo)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      required
+                      value={rotateNewCode}
+                      onChange={(e) =>
+                        setRotateNewCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                      }
+                      placeholder="000000"
+                      className="w-full rounded-xl border bg-background px-3 py-2 text-center font-mono text-base tracking-[0.3em] focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-muted-foreground">
+                  Al confirmar, tus códigos de recuperación antiguos quedarán invalidados y se
+                  generarán 10 códigos nuevos.
+                </p>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRotateOpen(false)}
+                    className="px-4 py-2 rounded-xl border text-sm font-medium hover:bg-accent"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      rotateSubmitting ||
+                      rotateCurrentCode.length !== 6 ||
+                      rotateNewCode.length !== 6
+                    }
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-50"
+                  >
+                    {rotateSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Confirmar rotación
+                  </button>
+                </div>
+              </form>
+            )}
+          </Dialog>
+
+          {/* Set / Change 6-digit Security PIN Modal */}
+          <Dialog
+            open={pinModalOpen}
+            onOpenChange={setPinModalOpen}
+            title={isPinConfigured ? 'Cambiar PIN de seguridad' : 'Configurar PIN de seguridad'}
+            description="Se utiliza en tu móvil para aprobar inicios de sesión mediante código QR."
+            maxWidthClass="max-w-sm"
+          >
+            <form onSubmit={handleSavePin} className="space-y-4">
+              {pinError && (
+                <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium">
+                  {pinError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                  Nuevo PIN (6 dígitos)
+                </label>
+                <input
+                  data-autofocus="true"
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
+                  className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                  Repetir PIN
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  value={confirmPin}
+                  onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
+                  className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPinModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border text-sm font-medium hover:bg-accent"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPin || newPin.length !== 6 || confirmPin.length !== 6}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-50"
+                >
+                  {savingPin && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Guardar PIN
+                </button>
+              </div>
+            </form>
+          </Dialog>
+
+          {/* QR Authorize PC Modal */}
+          <QrAuthorizeModal
+            open={qrAuthorizeOpen}
+            onOpenChange={setQrAuthorizeOpen}
+            onNeedPinSetup={() => requestSudoThen({ type: 'set-pin' })}
+          />
 
           {/* One-time 10 Recovery Codes Modal */}
           <Dialog
@@ -658,8 +1257,8 @@ export const SecuritySettingsPage: React.FC = () => {
               <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-300">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Guarda estos 10 códigos de recuperación en un gestor de contraseñas o lugar seguro.{' '}
-                  <strong>Solo se mostrarán una única vez.</strong>
+                  Guarda estos 10 códigos de recuperación en un gestor de contraseñas o lugar
+                  seguro. <strong>Solo se mostrarán una única vez.</strong>
                 </span>
               </div>
 
@@ -705,7 +1304,8 @@ export const SecuritySettingsPage: React.FC = () => {
                   className="mt-0.5 w-4 h-4 accent-primary"
                 />
                 <span>
-                  He guardado o descargado estos 10 códigos de recuperación y entiendo que no volverán a mostrarse.
+                  He guardado o descargado estos 10 códigos de recuperación y entiendo que no
+                  volverán a mostrarse.
                 </span>
               </label>
 
@@ -722,39 +1322,43 @@ export const SecuritySettingsPage: React.FC = () => {
             </div>
           </Dialog>
 
-          {/* Disable 2FA Confirmation Dialog */}
-          <Dialog
-            open={disableDialogOpen}
-            onOpenChange={setDisableDialogOpen}
-            title="Desactivar autenticación en dos pasos"
-            maxWidthClass="max-w-md"
-          >
-            <div className="space-y-4">
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                ¿Estás seguro de que quieres desactivar la autenticación en dos pasos (2FA)? Tu cuenta quedará protegida únicamente por contraseña y tus códigos de recuperación dejarán de ser válidos.
-              </p>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDisableDialogOpen(false)}
-                  className="px-4 py-2 rounded-xl border text-sm font-medium hover:bg-accent"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={disabling2FA}
-                  onClick={() => void runDisable2FA()}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-destructive text-destructive-foreground text-sm font-semibold disabled:opacity-50"
-                >
-                  {disabling2FA && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Desactivar 2FA
-                </button>
+          {/* Disable 2FA Confirmation Dialog (only reachable when !require2faAllUsers) */}
+          {!require2faAllUsers && (
+            <Dialog
+              open={disableDialogOpen}
+              onOpenChange={setDisableDialogOpen}
+              title="Desactivar autenticación en dos pasos"
+              maxWidthClass="max-w-md"
+            >
+              <div className="space-y-4">
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  ¿Estás seguro de que quieres desactivar la autenticación en dos pasos (2FA)? Tu
+                  cuenta quedará protegida únicamente por contraseña y tus códigos de recuperación
+                  dejarán de ser válidos.
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDisableDialogOpen(false)}
+                    className="px-4 py-2 rounded-xl border text-sm font-medium hover:bg-accent"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabling2FA}
+                    onClick={() => void runDisable2FA()}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-destructive text-destructive-foreground text-sm font-semibold disabled:opacity-50"
+                  >
+                    {disabling2FA && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Desactivar 2FA
+                  </button>
+                </div>
               </div>
-            </div>
-          </Dialog>
+            </Dialog>
+          )}
 
-          {/* Sudo Modal for 2FA actions */}
+          {/* Sudo Modal for sensitive actions */}
           <SudoModal
             open={sudoOpen}
             onOpenChange={(o) => {
@@ -764,11 +1368,7 @@ export const SecuritySettingsPage: React.FC = () => {
             onVerified={() => {
               const action = pendingSudoAction;
               setPendingSudoAction(null);
-              if (action === 'disable-2fa') {
-                setDisableDialogOpen(true);
-              } else if (action === 'regenerate-codes') {
-                void runRegenerateCodes();
-              }
+              if (action) executeSudoAction(action);
             }}
           />
         </div>

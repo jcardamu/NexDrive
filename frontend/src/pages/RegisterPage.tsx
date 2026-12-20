@@ -9,7 +9,7 @@ import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMet
 
 export const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
-  const { setAuth, systemStatus } = useAuthStore();
+  const { setAuth, setMfaSetup, systemStatus } = useAuthStore();
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -53,14 +53,22 @@ export const RegisterPage: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      const auth = await api.postRegister({
+      const res = await api.postRegister({
         name: name.trim(),
         email: email.trim(),
         password,
       });
-      setAuth(auth);
-      toast.success('Cuenta creada correctamente');
-      navigate('/drive', { replace: true });
+      if ('mfa_setup_required' in res && res.mfa_setup_required && res.setup_token) {
+        setMfaSetup(res);
+        toast.info('Cuenta creada. Completa ahora la activación obligatoria de 2FA.');
+        navigate('/setup-2fa', { replace: true });
+        return;
+      }
+      if ('access_token' in res && res.user) {
+        setAuth(res);
+        toast.success('Cuenta creada correctamente');
+        navigate('/drive', { replace: true });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo completar el registro');
     } finally {

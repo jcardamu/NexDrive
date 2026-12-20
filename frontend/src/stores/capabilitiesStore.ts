@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { api } from '@/api/client';
-import type { CapabilitiesResponse } from '@/types/api';
+import type { CapabilitiesResponse, OAuthProvider } from '@/types/api';
 
 export const CANONICAL_OFFICE_EXTENSIONS = [
   'docx',
@@ -60,6 +60,11 @@ export interface CapabilitiesState {
   converterEnabled: boolean;
   antivirusEnabled: boolean;
   officeExtensions: string[];
+  oauthProviders: OAuthProvider[];
+  require2faAllUsers: boolean;
+  qrLoginEnabled: boolean;
+  smtpConfigured: boolean;
+  mobileApiEnabled: boolean;
   lastFetchedAt: number | null;
   error: string | null;
   setCapabilities: (caps: CapabilitiesResponse) => void;
@@ -82,6 +87,11 @@ const DEFAULT_FLAGS = {
   converterEnabled: true,
   antivirusEnabled: false,
   officeExtensions: [] as string[],
+  oauthProviders: [] as OAuthProvider[],
+  require2faAllUsers: false,
+  qrLoginEnabled: false,
+  smtpConfigured: false,
+  mobileApiEnabled: false,
   lastFetchedAt: null as number | null,
   error: null as string | null,
 };
@@ -146,6 +156,11 @@ export const useCapabilitiesStore = create<CapabilitiesState>((set, get) => ({
       converterEnabled: Boolean(caps.converter_enabled),
       antivirusEnabled: Boolean(caps.antivirus_enabled),
       officeExtensions,
+      oauthProviders: Array.isArray(caps.oauth_providers) ? caps.oauth_providers : [],
+      require2faAllUsers: Boolean(caps.require_2fa_all_users),
+      qrLoginEnabled: Boolean(caps.qr_login_enabled),
+      smtpConfigured: Boolean(caps.smtp_configured),
+      mobileApiEnabled: Boolean(caps.mobile_api_enabled),
       lastFetchedAt: Date.now(),
       error: null,
     });

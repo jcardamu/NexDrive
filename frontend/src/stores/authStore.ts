@@ -1,5 +1,16 @@
 import { create } from 'zustand';
-import type { AuthResponse, SystemStatus, User } from '@/types/api';
+import {
+  clearTokens as clearPlatformTokens,
+  setAccessToken as setPlatformAccessToken,
+  setRefreshToken as setPlatformRefreshToken,
+} from '@/lib/platform';
+import type {
+  AuthResponse,
+  Mandatory2FASetupResponse,
+  SystemStatus,
+  User,
+  UserSummary,
+} from '@/types/api';
 
 export const SESSION_EXPIRED_MESSAGE =
   'Tu sesión diaria ha caducado o ha sido revocada por seguridad. Inicia sesión de nuevo.';
@@ -10,11 +21,16 @@ interface AuthState {
   systemStatus: SystemStatus | null;
   initialized: boolean;
   requires2FASetup: boolean;
+  mfaSetupToken: string | null;
+  mfaSetupUser: UserSummary | null;
+  mfaSetupExpiresAt: number | null;
   sessionExpiresAt: string | null;
   idleTimeoutAt: string | null;
   sessionNotice: string | null;
   sudoExpiresAt: string | null;
   setAuth: (auth: AuthResponse) => void;
+  setMfaSetup: (setup: Mandatory2FASetupResponse) => void;
+  clearMfaSetup: () => void;
   setUser: (user: User | null) => void;
   setAccessToken: (token: string | null) => void;
   setSystemStatus: (status: SystemStatus) => void;
@@ -31,40 +47,79 @@ export const useAuthStore = create<AuthState>((set) => ({
   systemStatus: null,
   initialized: false,
   requires2FASetup: false,
+  mfaSetupToken: null,
+  mfaSetupUser: null,
+  mfaSetupExpiresAt: null,
   sessionExpiresAt: null,
   idleTimeoutAt: null,
   sessionNotice: null,
   sudoExpiresAt: null,
-  setAuth: (auth) =>
+  setAuth: (auth) => {
+    void setPlatformAccessToken(auth.access_token);
+    if (auth.refresh_token) {
+      void setPlatformRefreshToken(auth.refresh_token);
+    }
     set({
       user: auth.user,
       accessToken: auth.access_token,
       initialized: true,
       requires2FASetup: Boolean(auth.requires_2fa_setup && !auth.user?.totp_enabled),
+      mfaSetupToken: null,
+      mfaSetupUser: null,
+      mfaSetupExpiresAt: null,
       sessionExpiresAt: auth.session_expires_at ?? null,
       idleTimeoutAt: auth.idle_timeout_at ?? null,
       sessionNotice: null,
+      sudoExpiresAt: null,
+    });
+  },
+  setMfaSetup: (setup) =>
+    set({
+      user: null,
+      accessToken: null,
+      initialized: true,
+      requires2FASetup: true,
+      mfaSetupToken: setup.setup_token,
+      mfaSetupUser: setup.user ?? null,
+      mfaSetupExpiresAt: Date.now() + (setup.expires_in > 0 ? setup.expires_in : 600) * 1000,
+      sessionNotice: null,
+      sudoExpiresAt: null,
+    }),
+  clearMfaSetup: () =>
+    set({
+      mfaSetupToken: null,
+      mfaSetupUser: null,
+      mfaSetupExpiresAt: null,
+      requires2FASetup: false,
     }),
   setUser: (user) =>
     set((state) => ({
       user,
       requires2FASetup: user?.totp_enabled ? false : state.requires2FASetup,
     })),
-  setAccessToken: (accessToken) => set({ accessToken }),
+  setAccessToken: (accessToken) => {
+    void setPlatformAccessToken(accessToken);
+    set({ accessToken });
+  },
   setSystemStatus: (systemStatus) => set({ systemStatus }),
   setInitialized: (initialized) => set({ initialized }),
   setRequires2FASetup: (requires2FASetup) => set({ requires2FASetup }),
   setSessionNotice: (sessionNotice) => set({ sessionNotice }),
   setSudoExpiresAt: (sudoExpiresAt) => set({ sudoExpiresAt }),
-  clearAuth: (notice) =>
+  clearAuth: (notice) => {
+    void clearPlatformTokens();
     set((state) => ({
       user: null,
       accessToken: null,
       initialized: true,
       requires2FASetup: false,
+      mfaSetupToken: null,
+      mfaSetupUser: null,
+      mfaSetupExpiresAt: null,
       sessionExpiresAt: null,
       idleTimeoutAt: null,
       sudoExpiresAt: null,
       sessionNotice: notice !== undefined ? notice : state.sessionNotice,
-    })),
+    }));
+  },
 }));

@@ -115,7 +115,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Generate pending TOTP secret and otpauth provisioning URI */
+        /** Generate pending TOTP secret and otpauth provisioning URI (accepts full session or 2fa_setup_only Bearer token) */
         post: operations["postAuth2FASetup"];
         delete?: never;
         options?: never;
@@ -132,7 +132,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm TOTP setup with a valid 6-digit code and issue 10 recovery codes */
+        /** Confirm TOTP setup with a valid 6-digit code, issue 10 recovery codes, and promote 2fa_setup_only flow to a full MFA-verified session */
         post: operations["postAuth2FAConfirm"];
         delete?: never;
         options?: never;
@@ -149,7 +149,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Disable 2FA for the current user (requires Sudo Mode) */
+        /** Disable 2FA for the current user (requires Sudo Mode; returns 403 MFA_MANDATORY when REQUIRE_2FA_ALL_USERS or policy enforces 2FA) */
         post: operations["postAuth2FADisable"];
         delete?: never;
         options?: never;
@@ -260,6 +260,363 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/2fa/rotate/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start TOTP secret rotation for an account with 2FA enabled (requires Sudo Mode) */
+        post: operations["postAuth2FARotateStart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/2fa/rotate/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm TOTP rotation using both current and new 6-digit codes, regenerating recovery codes */
+        post: operations["postAuth2FARotateConfirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/browser-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List all active account slots linked to the current browser's HttpOnly nexdrive_browser_id cookie */
+        get: operations["listBrowserSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/browser-sessions/switch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Switch the active web session to another authenticated slot in this browser */
+        post: operations["switchBrowserSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/browser-sessions/{slot_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Log out and remove a specific account slot from this browser */
+        delete: operations["deleteBrowserSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/{provider}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Start OAuth2 Authorization Code + PKCE (S256) flow with state & nonce */
+        get: operations["startOAuthFlow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/{provider}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** OAuth2 provider callback (validates state/PKCE/nonce and redirects with 30s one-time exchange_code) */
+        get: operations["handleOAuthCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange a 30s one-time OAuth code for a mandatory 2FA challenge or 2FA setup token */
+        post: operations["postOAuthExchange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List linked OAuth accounts for the current authenticated user */
+        get: operations["listOAuthAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/accounts/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Unlink an OAuth provider (requires Sudo Mode; prevents unlinking last authentication method) */
+        delete: operations["unlinkOAuthAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/qr/init": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Initialize a 120s ephemeral QR login challenge and set HttpOnly nexdrive_qr_init anti-QRLJacking cookie */
+        post: operations["postQRInit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/qr/{challenge_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Subscribe to SSE lifecycle events for a QR login challenge (closes automatically at expiry) */
+        get: operations["streamQREvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/qr/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark a QR login challenge as scanned from an authenticated mobile session */
+        post: operations["postQRScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/qr/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a scanned QR login challenge after verifying the user's 6-digit Security PIN (Argon2id) */
+        post: operations["postQRApprove"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/qr/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject a scanned QR login challenge from an authenticated mobile session */
+        post: operations["postQRReject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/qr/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange an approved QR challenge code for a session (requires matching nexdrive_qr_init cookie on web) */
+        post: operations["postQRExchange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/pin/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get current user's 6-digit Security PIN configuration and lockout status */
+        get: operations["getPinStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create or update the user's 6-digit Security PIN (requires Sudo Mode) */
+        post: operations["setSecurityPin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/pin/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify the current user's 6-digit Security PIN (shares 5-attempt lockout) */
+        post: operations["verifySecurityPin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/forgot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request a password reset email (always returns 200 anti-enumeration response) */
+        post: operations["postForgotPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset password with a single-use token, revoking all sessions (never disables 2FA) */
+        post: operations["postResetPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/refresh": {
         parameters: {
             query?: never;
@@ -269,9 +626,43 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rotate refresh cookie and issue a fresh access token */
+        /** Rotate refresh cookie (web) or JSON refresh_token (mobile) and issue a fresh access token */
         post: operations["postAuthRefresh"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mobile/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Register or update a Capacitor mobile device for the current authenticated session */
+        post: operations["registerMobileDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mobile/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Unregister a mobile device owned by the current user */
+        delete: operations["deleteMobileDevice"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1662,6 +2053,10 @@ export interface components {
             /** Format: int64 */
             storage_used_bytes: number;
             totp_enabled?: boolean;
+            /** @description True when the user has a local Argon2id password set (false for OAuth-only accounts) */
+            has_password?: boolean;
+            /** @description True when the user has configured a 6-digit Security PIN for QR login approval */
+            has_security_pin?: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1688,6 +2083,196 @@ export interface components {
             session_expires_at?: string;
             /** Format: date-time */
             idle_timeout_at?: string;
+            /** @description Opaque refresh token returned in JSON body ONLY for mobile clients (client_type=mobile). Web clients receive an HttpOnly cookie instead. */
+            refresh_token?: string;
+            /** @description True when the session completed a verified second factor (TOTP/recovery code). */
+            mfa_verified?: boolean;
+            /** @enum {string} */
+            client_type?: "web" | "mobile";
+            /** @example password */
+            auth_method?: string;
+        };
+        Mandatory2FASetupResponse: {
+            /** @enum {boolean} */
+            mfa_setup_required: true;
+            /** @description Short-lived scoped JWT (typ=2fa_setup_only, 10m TTL). Accepted ONLY by /auth/2fa/setup and /auth/2fa/confirm. */
+            setup_token: string;
+            /** @example 600 */
+            expires_in: number;
+            user?: components["schemas"]["UserSummary"];
+        };
+        TwoFactorRotateStartResponse: {
+            secret: string;
+            otpauth_url: string;
+        };
+        TwoFactorRotateConfirmRequest: {
+            /** @description Valid 6-digit TOTP code from the currently active authenticator */
+            current_code: string;
+            /** @description Valid 6-digit TOTP code from the new pending authenticator */
+            new_code: string;
+        };
+        TwoFactorRotateConfirmResponse: {
+            /** @enum {boolean} */
+            rotated: true;
+            recovery_codes: string[];
+        };
+        BrowserSessionSlot: {
+            /** Format: uuid */
+            slot_id: string;
+            user: components["schemas"]["UserSummary"];
+            is_active: boolean;
+            mfa_verified?: boolean;
+            auth_method?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_used_at: string;
+            /** Format: date-time */
+            absolute_expires_at: string;
+            expires_in_seconds: number;
+        };
+        BrowserSessionsResponse: {
+            items: components["schemas"]["BrowserSessionSlot"][];
+        };
+        SwitchBrowserSessionRequest: {
+            /** Format: uuid */
+            slot_id: string;
+        };
+        /** @enum {string} */
+        OAuthProvider: "google" | "github" | "oidc";
+        OAuthExchangeRequest: {
+            /** @description One-time 30s exchange code issued by GET /auth/oauth/{provider}/callback */
+            exchange_code: string;
+            /**
+             * @default web
+             * @enum {string}
+             */
+            client_type: "web" | "mobile";
+        };
+        OAuthAccount: {
+            /** Format: uuid */
+            id: string;
+            provider: components["schemas"]["OAuthProvider"];
+            provider_email: string;
+            avatar_url?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        OAuthAccountsResponse: {
+            items: components["schemas"]["OAuthAccount"][];
+            has_password: boolean;
+        };
+        QRInitResponse: {
+            challenge_id: string;
+            /** @description Opaque URI payload encoded into the QR code (e.g. nexdrive-qr://login?c=<challenge_id>&s=<server_origin>) */
+            qr_payload: string;
+            /** @example 120 */
+            expires_in: number;
+            /** Format: date-time */
+            expires_at?: string;
+        };
+        QRScanRequest: {
+            challenge_id: string;
+        };
+        QRScanResponse: {
+            challenge_id: string;
+            /** @enum {string} */
+            status: "scanned";
+            requester_ip: string;
+            requester_user_agent: string;
+            expires_in: number;
+            has_security_pin: boolean;
+        };
+        QRApproveRequest: {
+            challenge_id: string;
+            /** @description 6-digit Security PIN verified with Argon2id */
+            pin: string;
+        };
+        QRRejectRequest: {
+            challenge_id: string;
+        };
+        QRStatusResponse: {
+            challenge_id: string;
+            /** @enum {string} */
+            status: "pending" | "scanned" | "approved" | "rejected" | "exchanged" | "expired";
+        };
+        QRExchangeRequest: {
+            challenge_id: string;
+            exchange_code: string;
+            /**
+             * @default web
+             * @enum {string}
+             */
+            client_type: "web" | "mobile";
+        };
+        QREventPayload: {
+            /** @enum {string} */
+            event: "qr.scanned" | "qr.approved" | "qr.rejected" | "qr.expired";
+            challenge_id: string;
+            /** @enum {string} */
+            status: "pending" | "scanned" | "approved" | "rejected" | "exchanged" | "expired";
+            /** @description Present ONLY on qr.approved events; single-use 30s code exchanged via POST /auth/qr/exchange */
+            exchange_code?: string;
+            /** Format: date-time */
+            timestamp?: string;
+        };
+        PinStatusResponse: {
+            configured: boolean;
+            locked: boolean;
+            /** Format: date-time */
+            locked_until?: string | null;
+            /** Format: date-time */
+            updated_at?: string | null;
+        };
+        SetPinRequest: {
+            /** @description New 6-digit Security PIN */
+            pin: string;
+        };
+        VerifyPinRequest: {
+            pin: string;
+        };
+        VerifyPinResponse: {
+            valid: boolean;
+        };
+        ForgotPasswordRequest: {
+            /** Format: email */
+            email: string;
+        };
+        ResetPasswordRequest: {
+            token: string;
+            new_password: string;
+        };
+        RefreshTokenRequest: {
+            /** @description Optional opaque refresh token for mobile Bearer clients (web uses HttpOnly cookie) */
+            refresh_token?: string;
+            /** @enum {string} */
+            client_type?: "web" | "mobile";
+        };
+        RegisterDeviceRequest: {
+            /** @enum {string} */
+            platform: "android" | "ios";
+            device_name?: string;
+            app_version?: string;
+            push_token?: string | null;
+        };
+        DeviceToken: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            user_id: string;
+            /** Format: uuid */
+            session_id?: string | null;
+            /** @enum {string} */
+            platform: "android" | "ios";
+            device_name: string;
+            app_version: string;
+            push_token?: string | null;
+            /** Format: date-time */
+            last_seen_at: string;
+            /** Format: date-time */
+            created_at: string;
         };
         TwoFactorChallengeResponse: {
             /** @enum {boolean} */
@@ -1700,6 +2285,11 @@ export interface components {
             challenge_token: string;
             code?: string;
             recovery_code?: string;
+            /**
+             * @default web
+             * @enum {string}
+             */
+            client_type: "web" | "mobile";
         };
         TwoFactorSetupResponse: {
             secret: string;
@@ -1707,10 +2297,17 @@ export interface components {
         };
         TwoFactorConfirmRequest: {
             code: string;
+            /**
+             * @default web
+             * @enum {string}
+             */
+            client_type: "web" | "mobile";
         };
         TwoFactorConfirmResponse: {
             enabled: boolean;
             recovery_codes: string[];
+            /** @description Returned when confirming 2FA with a scoped 2fa_setup_only Bearer token; promotes the user directly into a full MFA-verified session. */
+            auth?: components["schemas"]["AuthResponse"];
         };
         TwoFactorDisableRequest: {
             password?: string;
@@ -1761,6 +2358,11 @@ export interface components {
             /** Format: email */
             email: string;
             password: string;
+            /**
+             * @default web
+             * @enum {string}
+             */
+            client_type: "web" | "mobile";
         };
         UpdateMeRequest: {
             name?: string;
@@ -2443,6 +3045,22 @@ export interface components {
              *     ]
              */
             office_extensions: string[];
+            /**
+             * @description Enabled OAuth2 providers configured on the server
+             * @example [
+             *       "google",
+             *       "github"
+             *     ]
+             */
+            oauth_providers?: components["schemas"]["OAuthProvider"][];
+            /** @description True when mandatory 2FA (TOTP) is enforced for all users (REQUIRE_2FA_ALL_USERS or DB setting) */
+            require_2fa_all_users?: boolean;
+            /** @description True when mobile QR login with 6-digit Security PIN is enabled */
+            qr_login_enabled?: boolean;
+            /** @description True when SMTP is configured for password reset emails */
+            smtp_configured?: boolean;
+            /** @description True when mobile Bearer API and Capacitor CORS origins are enabled */
+            mobile_api_enabled?: boolean;
         };
         OfficeStatusResponse: {
             enabled: boolean;
@@ -2688,13 +3306,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Admin user created and authenticated */
+            /** @description Admin user created (returns AuthResponse when 2FA is optional, or Mandatory2FASetupResponse when REQUIRE_2FA_ALL_USERS=true) */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthResponse"];
+                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["Mandatory2FASetupResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -2714,13 +3332,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Registered and authenticated */
+            /** @description Registered (returns AuthResponse when 2FA is optional, or Mandatory2FASetupResponse when mandatory 2FA applies) */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthResponse"];
+                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["Mandatory2FASetupResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -2741,13 +3359,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Authenticated successfully or 2FA challenge required */
+            /** @description Authenticated successfully, 2FA challenge required, or mandatory 2FA setup required */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["TwoFactorChallengeResponse"];
+                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["TwoFactorChallengeResponse"] | components["schemas"]["Mandatory2FASetupResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -3009,7 +3627,7 @@ export interface operations {
             };
         };
     };
-    postAuthRefresh: {
+    postAuth2FARotateStart: {
         parameters: {
             query?: never;
             header?: never;
@@ -3017,6 +3635,534 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description New pending TOTP secret generated for rotation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorRotateStartResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    postAuth2FARotateConfirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TwoFactorRotateConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description TOTP secret rotated and new recovery codes issued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorRotateConfirmResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listBrowserSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active browser account slots */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSessionsResponse"];
+                };
+            };
+        };
+    };
+    switchBrowserSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwitchBrowserSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Active session switched; cookies rotated preserving slot absolute TTL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteBrowserSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Slot session revoked and removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    startOAuthFlow: {
+        parameters: {
+            query?: {
+                client_type?: "web" | "mobile";
+                /** @description Use mode=link (authenticated) to link a provider to the current account */
+                mode?: "login" | "link";
+                /** @description Optional mobile callback deep link (strictly allowlisted, e.g. nexdrive://auth/oauth-callback) */
+                redirect_uri?: string;
+            };
+            header?: never;
+            path: {
+                provider: components["schemas"]["OAuthProvider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to external OAuth2 provider authorization URL */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    handleOAuthCallback: {
+        parameters: {
+            query: {
+                code?: string;
+                state: string;
+                error?: string;
+            };
+            header?: never;
+            path: {
+                provider: components["schemas"]["OAuthProvider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect back to web /login/oauth-callback or mobile nexdrive://auth/oauth-callback with exchange_code or error */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postOAuthExchange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description OAuth exchange succeeded (always enforces 2FA when REQUIRE_2FA_ALL_USERS=true) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["TwoFactorChallengeResponse"] | components["schemas"]["Mandatory2FASetupResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listOAuthAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Linked OAuth providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthAccountsResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    unlinkOAuthAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: components["schemas"]["OAuthProvider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider unlinked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    postQRInit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description QR login challenge created */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QRInitResponse"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    streamQREvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                challenge_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description text/event-stream emitting qr.scanned, qr.approved, qr.rejected, and qr.expired */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    postQRScan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QRScanRequest"];
+            };
+        };
+        responses: {
+            /** @description Challenge details returned for mobile approval prompt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QRScanResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    postQRApprove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QRApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description Challenge approved and one-time exchange code published to requester SSE stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QRStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    postQRReject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QRRejectRequest"];
+            };
+        };
+        responses: {
+            /** @description Challenge rejected */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QRStatusResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    postQRExchange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QRExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description QR login completed and session issued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    getPinStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Security PIN status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PinStatusResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    setSecurityPin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPinRequest"];
+            };
+        };
+        responses: {
+            /** @description Security PIN saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PinStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    verifySecurityPin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyPinRequest"];
+            };
+        };
+        responses: {
+            /** @description PIN verified */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyPinResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    postForgotPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted (generic anti-enumeration response regardless of account existence) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        message: string;
+                    };
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postResetPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password reset and all sessions revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    postAuthRefresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RefreshTokenRequest"];
+            };
+        };
         responses: {
             /** @description Access token refreshed */
             200: {
@@ -3028,6 +4174,55 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    registerMobileDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterDeviceRequest"];
+            };
+        };
+        responses: {
+            /** @description Device registered */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceToken"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteMobileDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Device removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
         };
     };
     postAuthLogout: {

@@ -1,15 +1,20 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { Cloud, Loader2, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { completeAccountSwitch } from '@/components/auth/accountSwitch';
+import { Mandatory2FASetup } from '@/components/auth/Mandatory2FASetup';
 import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/stores/authStore';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
+import type { Mandatory2FASetupResponse } from '@/types/api';
 
 export const SetupPage: React.FC = () => {
   const navigate = useNavigate();
-  const { setAuth, setSystemStatus, systemStatus } = useAuthStore();
+  const queryClient = useQueryClient();
+  const { setMfaSetup, setSystemStatus, systemStatus } = useAuthStore();
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -17,6 +22,7 @@ export const SetupPage: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mfaSetupRes, setMfaSetupRes] = useState<Mandatory2FASetupResponse | null>(null);
 
   const strength = evaluatePasswordStrength(password, {
     email: email.trim(),
@@ -39,23 +45,54 @@ export const SetupPage: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      const auth = await api.postSetup({
+      const res = await api.postSetup({
         name: name.trim(),
         email: email.trim(),
         password,
       });
-      setAuth(auth);
       if (systemStatus) {
         setSystemStatus({ ...systemStatus, needs_setup: false });
       }
-      toast.success('Administrador inicial creado correctamente');
-      navigate('/drive', { replace: true });
+
+      if ('mfa_setup_required' in res && res.mfa_setup_required && res.setup_token) {
+        setMfaSetup(res);
+        setMfaSetupRes(res);
+        toast.info('Administrador creado. Activa ahora la autenticación en dos pasos (2FA).');
+        return;
+      }
+
+      if ('access_token' in res && res.user) {
+        completeAccountSwitch(queryClient, res);
+        toast.success('Administrador inicial creado correctamente');
+        navigate('/drive', { replace: true });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al completar la configuración');
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (mfaSetupRes) {
+    return (
+      <Mandatory2FASetup
+        standalone
+        setupToken={mfaSetupRes.setup_token}
+        userSummary={mfaSetupRes.user}
+        expiresAtMs={Date.now() + (mfaSetupRes.expires_in || 600) * 1000}
+        onComplete={(auth) => {
+          setMfaSetupRes(null);
+          completeAccountSwitch(queryClient, auth);
+          toast.success('Administrador configurado con 2FA correctamente');
+          navigate('/drive', { replace: true });
+        }}
+        onCancel={() => {
+          setMfaSetupRes(null);
+          navigate('/login', { replace: true });
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-background via-background to-primary/5">
