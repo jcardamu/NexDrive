@@ -122,31 +122,8 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		err := h.Pool.QueryRow(r.Context(), `
-			SELECT COUNT(*) FROM nodes
-			WHERE space_id = $1
-			  AND (($2::uuid IS NULL AND parent_id IS NULL) OR parent_id = $2::uuid)
-			  AND trashed_at IS NULL
-		`, targetSpaceID, parentFilter).Scan(&total)
-		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count nodes")
-			return
-		}
-
-		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
-			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
-			       (us.user_id IS NOT NULL) AS is_starred,
-			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
-			       n.created_at, n.updated_at
-			FROM nodes n
-			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $3
-			WHERE n.space_id = $1
-			  AND (($2::uuid IS NULL AND n.parent_id IS NULL) OR n.parent_id = $2::uuid)
-			  AND n.trashed_at IS NULL
-			ORDER BY %s
-			LIMIT $4 OFFSET $5
-		`, orderClause), targetSpaceID, parentFilter, u.ID, limit, offset)
+		filesQuery := buildListNodesFilesQuery(orderClause)
+		rows, err := h.Pool.Query(r.Context(), filesQuery, targetSpaceID, parentFilter, u.ID, limit, offset)
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query nodes")
 			return
@@ -154,34 +131,38 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 
 		for rows.Next() {
-			n, err := scanNodeRow(rows, effPerm)
+			n, err := scanNodeRowWithTotal(rows, effPerm, &total)
 			if err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan node")
 				return
 			}
 			items = append(items, n)
 		}
-
-	case "shared_with_me":
-		err := h.Pool.QueryRow(r.Context(), `
-			SELECT COUNT(*)
-			FROM node_shares ns
-			JOIN nodes n ON n.id = ns.node_id
-			WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
-			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
-		`, u.ID, spaceFilter).Scan(&total)
-		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count shared nodes")
+		if err := rows.Err(); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate nodes")
 			return
 		}
+		if len(items) == 0 && offset > 0 {
+			if err := h.Pool.QueryRow(r.Context(), `
+				SELECT COUNT(*) FROM nodes n
+				WHERE n.space_id = $1
+				  AND COALESCE(n.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($2::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+				  AND n.trashed_at IS NULL
+			`, targetSpaceID, parentFilter).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count nodes")
+				return
+			}
+		}
 
+	case "shared_with_me":
 		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
 			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       (us.user_id IS NOT NULL) AS is_starred,
 			       ns.permission,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
-			       n.created_at, n.updated_at
+			       n.created_at, n.updated_at,
+			       COUNT(*) OVER() AS total_count
 			FROM node_shares ns
 			JOIN nodes n ON n.id = ns.node_id
 			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
@@ -197,12 +178,28 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 
 		for rows.Next() {
-			n, err := scanNodeRowWithRole(rows)
+			n, err := scanNodeRowWithRoleAndTotal(rows, &total)
 			if err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan shared node")
 				return
 			}
 			items = append(items, n)
+		}
+		if err := rows.Err(); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate shared nodes")
+			return
+		}
+		if len(items) == 0 && offset > 0 {
+			if err := h.Pool.QueryRow(r.Context(), `
+				SELECT COUNT(*)
+				FROM node_shares ns
+				JOIN nodes n ON n.id = ns.node_id
+				WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			`, u.ID, spaceFilter).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count shared nodes")
+				return
+			}
 		}
 
 	case "recent":
@@ -212,27 +209,14 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		err := h.Pool.QueryRow(r.Context(), `
-			SELECT COUNT(*)
-			FROM nodes n
-			JOIN spaces s ON s.id = n.space_id
-			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-			WHERE n.trashed_at IS NULL AND n.is_folder = FALSE
-			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
-			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
-		`, u.ID, spaceFilter).Scan(&total)
-		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count recent files")
-			return
-		}
-
 		rows, err := h.Pool.Query(r.Context(), `
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
 			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       (us.user_id IS NOT NULL) AS is_starred,
 			       CASE WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager' ELSE COALESCE(sm.role, 'viewer') END,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
-			       n.created_at, n.updated_at
+			       n.created_at, n.updated_at,
+			       COUNT(*) OVER() AS total_count
 			FROM nodes n
 			JOIN spaces s ON s.id = n.space_id
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
@@ -250,12 +234,30 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 
 		for rows.Next() {
-			n, err := scanNodeRowWithRole(rows)
+			n, err := scanNodeRowWithRoleAndTotal(rows, &total)
 			if err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan recent file")
 				return
 			}
 			items = append(items, n)
+		}
+		if err := rows.Err(); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate recent files")
+			return
+		}
+		if len(items) == 0 && offset > 0 {
+			if err := h.Pool.QueryRow(r.Context(), `
+				SELECT COUNT(*)
+				FROM nodes n
+				JOIN spaces s ON s.id = n.space_id
+				LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+				WHERE n.trashed_at IS NULL AND n.is_folder = FALSE
+				  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
+				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			`, u.ID, spaceFilter).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count recent files")
+				return
+			}
 		}
 
 	case "starred":
@@ -265,73 +267,8 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		err := h.Pool.QueryRow(r.Context(), `
-			SELECT COUNT(*)
-			FROM user_stars us
-			JOIN nodes n ON n.id = us.node_id
-			JOIN spaces s ON s.id = n.space_id
-			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-			WHERE us.user_id = $1 AND n.trashed_at IS NULL
-			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
-			  AND (
-			    (s.type = 'personal' AND s.owner_id = $1)
-			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
-			    OR EXISTS (
-			      WITH RECURSIVE anc AS (
-			        SELECT id, parent_id FROM nodes WHERE id = n.id AND trashed_at IS NULL
-			        UNION ALL
-			        SELECT p.id, p.parent_id FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
-			      )
-			      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
-			    )
-			  )
-		`, u.ID, spaceFilter).Scan(&total)
-		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count starred nodes")
-			return
-		}
-
-		rows, err := h.Pool.Query(r.Context(), fmt.Sprintf(`
-			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
-			       TRUE AS is_starred,
-			       CASE
-			         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
-			         WHEN sm.role IS NOT NULL THEN sm.role
-			         ELSE COALESCE((
-			           WITH RECURSIVE anc AS (
-			             SELECT id, parent_id, 0 AS depth FROM nodes WHERE id = n.id AND trashed_at IS NULL
-			             UNION ALL
-			             SELECT p.id, p.parent_id, a.depth + 1 FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
-			           )
-			           SELECT ns.permission FROM anc JOIN node_shares ns ON ns.node_id = anc.id
-			           WHERE ns.shared_with_user_id = $1
-			           ORDER BY CASE WHEN ns.permission = 'editor' THEN 0 ELSE 1 END, anc.depth ASC LIMIT 1
-			         ), 'viewer')
-			       END,
-			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
-			       n.created_at, n.updated_at
-			FROM user_stars us
-			JOIN nodes n ON n.id = us.node_id
-			JOIN spaces s ON s.id = n.space_id
-			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-			WHERE us.user_id = $1 AND n.trashed_at IS NULL
-			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
-			  AND (
-			    (s.type = 'personal' AND s.owner_id = $1)
-			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
-			    OR EXISTS (
-			      WITH RECURSIVE anc AS (
-			        SELECT id, parent_id FROM nodes WHERE id = n.id AND trashed_at IS NULL
-			        UNION ALL
-			        SELECT p.id, p.parent_id FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
-			      )
-			      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
-			    )
-			  )
-			ORDER BY %s
-			LIMIT $3 OFFSET $4
-		`, orderClause), u.ID, spaceFilter, limit, offset)
+		starredQuery := buildListStarredNodesQuery(orderClause)
+		rows, err := h.Pool.Query(r.Context(), starredQuery, u.ID, spaceFilter, limit, offset)
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query starred nodes")
 			return
@@ -339,12 +276,36 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 
 		for rows.Next() {
-			n, err := scanNodeRowWithRole(rows)
+			n, err := scanNodeRowWithRoleAndTotal(rows, &total)
 			if err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan starred node")
 				return
 			}
 			items = append(items, n)
+		}
+		if err := rows.Err(); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate starred nodes")
+			return
+		}
+		if len(items) == 0 && offset > 0 {
+			if err := h.Pool.QueryRow(r.Context(), sharedBestCTE+`
+				SELECT COUNT(*)
+				FROM user_stars us
+				JOIN nodes n ON n.id = us.node_id
+				JOIN spaces s ON s.id = n.space_id
+				LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+				LEFT JOIN shared_best sb ON sb.id = n.id
+				WHERE us.user_id = $1 AND n.trashed_at IS NULL
+				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+				  AND (
+				    (s.type = 'personal' AND s.owner_id = $1)
+				    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+				    OR sb.id IS NOT NULL
+				  )
+			`, u.ID, spaceFilter).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count starred nodes")
+				return
+			}
 		}
 
 	case "trash":
@@ -354,28 +315,14 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		err := h.Pool.QueryRow(r.Context(), `
-			SELECT COUNT(*)
-			FROM nodes n
-			JOIN spaces s ON s.id = n.space_id
-			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-			WHERE n.trashed_at IS NOT NULL
-			  AND (n.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.trashed_at IS NOT NULL))
-			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
-			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
-		`, u.ID, spaceFilter).Scan(&total)
-		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count trash")
-			return
-		}
-
 		rows, err := h.Pool.Query(r.Context(), `
 			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
 			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
 			       FALSE AS is_starred,
 			       CASE WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager' ELSE COALESCE(sm.role, 'viewer') END,
 			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
-			       n.created_at, n.updated_at
+			       n.created_at, n.updated_at,
+			       COUNT(*) OVER() AS total_count
 			FROM nodes n
 			JOIN spaces s ON s.id = n.space_id
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
@@ -393,16 +340,35 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 
 		for rows.Next() {
-			n, err := scanNodeRowWithRole(rows)
+			n, err := scanNodeRowWithRoleAndTotal(rows, &total)
 			if err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan trashed node")
 				return
 			}
 			items = append(items, n)
 		}
+		if err := rows.Err(); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate trash")
+			return
+		}
+		if len(items) == 0 && offset > 0 {
+			if err := h.Pool.QueryRow(r.Context(), `
+				SELECT COUNT(*)
+				FROM nodes n
+				JOIN spaces s ON s.id = n.space_id
+				LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+				WHERE n.trashed_at IS NOT NULL
+				  AND (n.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.trashed_at IS NOT NULL))
+				  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
+				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			`, u.ID, spaceFilter).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count trash")
+				return
+			}
+		}
 	}
 
-	models.WriteJSON(w, http.StatusOK, models.NodeListResponse{
+	writeJSONWithETag(w, r, models.NodeListResponse{
 		Items:       items,
 		Breadcrumbs: breadcrumbs,
 		Pagination: models.PaginationMeta{
@@ -512,7 +478,7 @@ func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
 	}
 	bc, _ := h.loadNodeBreadcrumbs(r.Context(), n.ID, stopAt)
 	starred := h.isNodeStarred(r.Context(), u.ID, n.ID)
-	models.WriteJSON(w, http.StatusOK, nodeRecordToModel(n, starred, capab.EffectiveRole, bc))
+	writeJSONWithETag(w, r, nodeRecordToModel(n, starred, capab.EffectiveRole, bc))
 }
 
 func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
@@ -2351,7 +2317,11 @@ func (h *Handler) GetNodeThumbnail(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail path invalid")
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+		w.Header().Set("Cache-Control", "private, max-age=604800, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
 	if err := storage.ServeFileContent(w, r, thumbPath, node.ID.String()+".webp", "image/webp", node.UpdatedAt, true); err != nil {
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail file not found")
 	}
@@ -2499,88 +2469,93 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseWhere := fmt.Sprintf(`
-		FROM nodes n
-		JOIN spaces s ON s.id = n.space_id
-		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-		LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
-		WHERE n.trashed_at IS NULL
-		  AND (
-		    (s.type = 'personal' AND s.owner_id = $1)
-		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
-		    OR EXISTS (
-		      WITH RECURSIVE anc AS (
-		        SELECT id, parent_id FROM nodes WHERE id = n.id AND trashed_at IS NULL
-		        UNION ALL
-		        SELECT p.id, p.parent_id FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
-		      )
-		      SELECT 1 FROM anc JOIN node_shares ns ON ns.node_id = anc.id WHERE ns.shared_with_user_id = $1
-		    )
-		  )
-		  AND ($2 = '' OR n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR similarity(n.name, $2) > 0.15)
-		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
-		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
-		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
-		  AND ($6::timestamptz IS NULL OR n.updated_at <= $6::timestamptz)
-		  AND %s
-	`, typeSQL)
-
 	escapedQuery := escapeLikePattern(queryText)
+	searchSQL, searchArgs := buildSearchNodesQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL, limit, offset)
+
 	var total int64
-	if err := h.Pool.QueryRow(r.Context(), "SELECT COUNT(*) "+baseWhere, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery).Scan(&total); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
-		return
-	}
-
-	selectSQL := `
-		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
-		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
-		       (us.user_id IS NOT NULL) AS is_starred,
-		       CASE
-		         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
-		         WHEN sm.role IS NOT NULL THEN sm.role
-		         ELSE COALESCE((
-		           WITH RECURSIVE anc AS (
-		             SELECT id, parent_id, 0 AS depth FROM nodes WHERE id = n.id AND trashed_at IS NULL
-		             UNION ALL
-		             SELECT p.id, p.parent_id, a.depth + 1 FROM nodes p JOIN anc a ON p.id = a.parent_id WHERE p.trashed_at IS NULL
-		           )
-		           SELECT ns.permission FROM anc JOIN node_shares ns ON ns.node_id = anc.id
-		           WHERE ns.shared_with_user_id = $1
-		           ORDER BY CASE WHEN ns.permission = 'editor' THEN 0 ELSE 1 END, anc.depth ASC LIMIT 1
-		         ), 'viewer')
-		       END,
-		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
-		       n.created_at, n.updated_at
-	` + baseWhere + `
-		ORDER BY CASE WHEN $2 = '' THEN 0 ELSE similarity(n.name, $2) END DESC, n.is_folder DESC, n.updated_at DESC
-		LIMIT $8 OFFSET $9
-	`
-
-	rows, err := h.Pool.Query(r.Context(), selectSQL, u.ID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery, limit, offset)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search query failed")
-		return
-	}
-	defer rows.Close()
-
 	items := make([]models.Node, 0)
-	bcCache := make(map[uuid.UUID][]models.BreadcrumbItem)
-	for rows.Next() {
-		n, err := scanNodeRowWithRole(rows)
+
+	if queryText != "" {
+		tx, err := h.Pool.BeginTx(r.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {
-			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan search result")
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search transaction failed")
 			return
 		}
-		if n.ParentID != nil {
-			if cached, ok := bcCache[*n.ParentID]; ok {
-				n.Breadcrumbs = cached
-			} else if bc, bcErr := h.loadNodeBreadcrumbs(r.Context(), *n.ParentID, nil); bcErr == nil {
-				bcCache[*n.ParentID] = bc
-				n.Breadcrumbs = bc
+		defer tx.Rollback(r.Context())
+
+		if _, err := tx.Exec(r.Context(), `SELECT set_config('pg_trgm.similarity_threshold', '0.15', true)`); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to configure search threshold")
+			return
+		}
+
+		rows, err := tx.Query(r.Context(), searchSQL, searchArgs...)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search query failed")
+			return
+		}
+		for rows.Next() {
+			n, err := scanNodeRowWithRoleAndTotal(rows, &total)
+			if err != nil {
+				rows.Close()
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan search result")
+				return
+			}
+			items = append(items, n)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search iteration failed")
+			return
+		}
+		if len(items) == 0 && offset > 0 {
+			countSQL, countArgs := buildSearchNodesCountQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL)
+			if err := tx.QueryRow(r.Context(), countSQL, countArgs...).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
+				return
 			}
 		}
-		items = append(items, n)
+		_ = tx.Commit(r.Context())
+	} else {
+		rows, err := h.Pool.Query(r.Context(), searchSQL, searchArgs...)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search query failed")
+			return
+		}
+		for rows.Next() {
+			n, err := scanNodeRowWithRoleAndTotal(rows, &total)
+			if err != nil {
+				rows.Close()
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan search result")
+				return
+			}
+			items = append(items, n)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search iteration failed")
+			return
+		}
+		if len(items) == 0 && offset > 0 {
+			countSQL, countArgs := buildSearchNodesCountQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL)
+			if err := h.Pool.QueryRow(r.Context(), countSQL, countArgs...).Scan(&total); err != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
+				return
+			}
+		}
+	}
+
+	bcCache := make(map[uuid.UUID][]models.BreadcrumbItem)
+	for i := range items {
+		if items[i].ParentID != nil {
+			if cached, ok := bcCache[*items[i].ParentID]; ok {
+				items[i].Breadcrumbs = cached
+			} else if bc, bcErr := h.loadNodeBreadcrumbs(r.Context(), *items[i].ParentID, nil); bcErr == nil {
+				bcCache[*items[i].ParentID] = bc
+				items[i].Breadcrumbs = bc
+			}
+		}
 	}
 
 	models.WriteJSON(w, http.StatusOK, models.NodeListResponse{
@@ -2591,6 +2566,189 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 			Offset: offset,
 		},
 	})
+}
+
+const sharedBestCTE = `
+	WITH RECURSIVE shared_tree AS (
+		SELECT n.id, ns.permission, 0 AS depth
+		FROM node_shares ns
+		JOIN nodes n ON n.id = ns.node_id
+		WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+		UNION ALL
+		SELECT c.id, st.permission, st.depth + 1
+		FROM nodes c
+		JOIN shared_tree st ON c.parent_id = st.id
+		WHERE c.trashed_at IS NULL
+	),
+	shared_best AS (
+		SELECT DISTINCT ON (id) id, permission
+		FROM shared_tree
+		ORDER BY id, CASE WHEN permission = 'editor' THEN 0 ELSE 1 END, depth ASC
+	)
+`
+
+func buildListNodesFilesQuery(orderClause string) string {
+	return fmt.Sprintf(`
+		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
+		       (us.user_id IS NOT NULL) AS is_starred,
+		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+		       n.created_at, n.updated_at,
+		       COUNT(*) OVER() AS total_count
+		FROM nodes n
+		LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $3
+		WHERE n.space_id = $1
+		  AND COALESCE(n.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($2::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+		  AND n.trashed_at IS NULL
+		ORDER BY %s
+		LIMIT $4 OFFSET $5
+	`, orderClause)
+}
+
+func buildListStarredNodesQuery(orderClause string) string {
+	return sharedBestCTE + fmt.Sprintf(`
+		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
+		       TRUE AS is_starred,
+		       CASE
+		         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
+		         WHEN sm.role IS NOT NULL THEN sm.role
+		         ELSE COALESCE(sb.permission, 'viewer')
+		       END,
+		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+		       n.created_at, n.updated_at,
+		       COUNT(*) OVER() AS total_count
+		FROM user_stars us
+		JOIN nodes n ON n.id = us.node_id
+		JOIN spaces s ON s.id = n.space_id
+		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+		LEFT JOIN shared_best sb ON sb.id = n.id
+		WHERE us.user_id = $1 AND n.trashed_at IS NULL
+		  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+		  AND (
+		    (s.type = 'personal' AND s.owner_id = $1)
+		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+		    OR sb.id IS NOT NULL
+		  )
+		ORDER BY %s
+		LIMIT $3 OFFSET $4
+	`, orderClause)
+}
+
+func buildSearchNodesQuery(userID uuid.UUID, queryText, escapedQuery string, spaceFilter, ownerFilter *uuid.UUID, fromTime, toTime *time.Time, typeSQL string, limit, offset int) (string, []any) {
+	if queryText == "" {
+		sqlStr := sharedBestCTE + fmt.Sprintf(`
+			SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+			       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
+			       (us.user_id IS NOT NULL) AS is_starred,
+			       CASE
+			         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
+			         WHEN sm.role IS NOT NULL THEN sm.role
+			         ELSE COALESCE(sb.permission, 'viewer')
+			       END,
+			       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+			       n.created_at, n.updated_at,
+			       COUNT(*) OVER() AS total_count
+			FROM nodes n
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
+			LEFT JOIN shared_best sb ON sb.id = n.id
+			WHERE n.trashed_at IS NULL
+			  AND (
+			    (s.type = 'personal' AND s.owner_id = $1)
+			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+			    OR sb.id IS NOT NULL
+			  )
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			  AND ($3::uuid IS NULL OR n.created_by = $3::uuid)
+			  AND ($4::timestamptz IS NULL OR n.updated_at >= $4::timestamptz)
+			  AND ($5::timestamptz IS NULL OR n.updated_at <= $5::timestamptz)
+			  AND %s
+			ORDER BY n.is_folder DESC, n.updated_at DESC
+			LIMIT $6 OFFSET $7
+		`, typeSQL)
+		return sqlStr, []any{userID, spaceFilter, ownerFilter, fromTime, toTime, limit, offset}
+	}
+
+	sqlStr := sharedBestCTE + fmt.Sprintf(`
+		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
+		       (us.user_id IS NOT NULL) AS is_starred,
+		       CASE
+		         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
+		         WHEN sm.role IS NOT NULL THEN sm.role
+		         ELSE COALESCE(sb.permission, 'viewer')
+		       END,
+		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+		       n.created_at, n.updated_at,
+		       COUNT(*) OVER() AS total_count
+		FROM nodes n
+		JOIN spaces s ON s.id = n.space_id
+		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+		LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
+		LEFT JOIN shared_best sb ON sb.id = n.id
+		WHERE n.trashed_at IS NULL
+		  AND (
+		    (s.type = 'personal' AND s.owner_id = $1)
+		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+		    OR sb.id IS NOT NULL
+		  )
+		  AND (n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR n.name %% $2)
+		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
+		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
+		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
+		  AND ($6::timestamptz IS NULL OR n.updated_at <= $6::timestamptz)
+		  AND %s
+		ORDER BY similarity(n.name, $2) DESC, n.is_folder DESC, n.updated_at DESC
+		LIMIT $8 OFFSET $9
+	`, typeSQL)
+	return sqlStr, []any{userID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery, limit, offset}
+}
+
+func buildSearchNodesCountQuery(userID uuid.UUID, queryText, escapedQuery string, spaceFilter, ownerFilter *uuid.UUID, fromTime, toTime *time.Time, typeSQL string) (string, []any) {
+	if queryText == "" {
+		sqlStr := sharedBestCTE + fmt.Sprintf(`
+			SELECT COUNT(*)
+			FROM nodes n
+			JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+			LEFT JOIN shared_best sb ON sb.id = n.id
+			WHERE n.trashed_at IS NULL
+			  AND (
+			    (s.type = 'personal' AND s.owner_id = $1)
+			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+			    OR sb.id IS NOT NULL
+			  )
+			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
+			  AND ($3::uuid IS NULL OR n.created_by = $3::uuid)
+			  AND ($4::timestamptz IS NULL OR n.updated_at >= $4::timestamptz)
+			  AND ($5::timestamptz IS NULL OR n.updated_at <= $5::timestamptz)
+			  AND %s
+		`, typeSQL)
+		return sqlStr, []any{userID, spaceFilter, ownerFilter, fromTime, toTime}
+	}
+
+	sqlStr := sharedBestCTE + fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM nodes n
+		JOIN spaces s ON s.id = n.space_id
+		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+		LEFT JOIN shared_best sb ON sb.id = n.id
+		WHERE n.trashed_at IS NULL
+		  AND (
+		    (s.type = 'personal' AND s.owner_id = $1)
+		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
+		    OR sb.id IS NOT NULL
+		  )
+		  AND (n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR n.name %% $2)
+		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
+		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
+		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
+		  AND ($6::timestamptz IS NULL OR n.updated_at <= $6::timestamptz)
+		  AND %s
+	`, typeSQL)
+	return sqlStr, []any{userID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery}
 }
 
 func buildTypeFilterSQL(t string) string {
@@ -2661,6 +2819,41 @@ func scanNodeRowWithRole(rows pgx.Rows) (models.Node, error) {
 		&isStarred, &effPerm,
 		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
 		&n.CreatedAt, &n.UpdatedAt,
+	)
+	if err != nil {
+		return models.Node{}, err
+	}
+	return nodeRecordToModel(n, isStarred, effPerm, nil), nil
+}
+
+func scanNodeRowWithTotal(rows pgx.Rows, effPerm string, total *int64) (models.Node, error) {
+	var n permissions.NodeRecord
+	var isStarred bool
+	err := rows.Scan(
+		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
+		&isStarred,
+		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
+		&n.CreatedAt, &n.UpdatedAt,
+		total,
+	)
+	if err != nil {
+		return models.Node{}, err
+	}
+	return nodeRecordToModel(n, isStarred, effPerm, nil), nil
+}
+
+func scanNodeRowWithRoleAndTotal(rows pgx.Rows, total *int64) (models.Node, error) {
+	var n permissions.NodeRecord
+	var isStarred bool
+	var effPerm string
+	err := rows.Scan(
+		&n.ID, &n.SpaceID, &n.ParentID, &n.Name, &n.IsFolder, &n.MimeType, &n.SizeBytes,
+		&n.Sha256, &n.CurrentVersionID, &n.ThumbnailStatus, &n.ScanStatus, &n.QuarantinedAt, &n.CreatedBy,
+		&isStarred, &effPerm,
+		&n.TrashedAt, &n.TrashedBy, &n.OriginalParentID, &n.OriginalPath,
+		&n.CreatedAt, &n.UpdatedAt,
+		total,
 	)
 	if err != nil {
 		return models.Node{}, err

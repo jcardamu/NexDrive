@@ -32,9 +32,40 @@ import (
 )
 
 const (
-	officeAPIJSURL   = "/office/web-apps/apps/api/documents/api.js"
-	maxNodeContentSz = 10 * 1024 * 1024 // 10 MiB
+	officeAPIJSURL      = "/office/web-apps/apps/api/documents/api.js"
+	maxNodeContentSz    = 10 * 1024 * 1024 // 10 MiB
+	maxCustomTemplateSz = 50 * 1024 * 1024 // 50 MiB
 )
+
+var errFileTooLarge = errors.New("file exceeds maximum allowed size")
+
+func readBoundedFile(diskPath string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(diskPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if info.Size() > maxBytes {
+		return nil, errFileTooLarge
+	}
+
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, errFileTooLarge
+	}
+	return b, nil
+}
 
 type officeTemplateDTO struct {
 	ID          string     `json:"id"`
@@ -423,8 +454,12 @@ func (h *Handler) CreateOfficeDocument(w http.ResponseWriter, r *http.Request) {
 				models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Invalid template storage path")
 				return
 			}
-			b, rErr := os.ReadFile(diskPath)
+			b, rErr := readBoundedFile(diskPath, maxCustomTemplateSz)
 			if rErr != nil {
+				if errors.Is(rErr, errFileTooLarge) {
+					models.WriteError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "Custom template exceeds maximum size of 50 MiB")
+					return
+				}
 				models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to read custom template file")
 				return
 			}

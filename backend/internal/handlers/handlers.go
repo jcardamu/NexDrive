@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -58,7 +60,7 @@ func (h *Handler) Router() http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(h.realIPMiddleware)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Logger)
+	r.Use(skipHealthLogger(middleware.Logger))
 
 	var publicURL string
 	var cookieSecure bool
@@ -265,6 +267,62 @@ func (h *Handler) realIPMiddleware(next http.Handler) http.Handler {
 		r.RemoteAddr = auth.ClientIP(r, trusted)
 		next.ServeHTTP(w, r)
 	})
+}
+
+func skipHealthLogger(loggerMW func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		logged := loggerMW(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/health" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			logged.ServeHTTP(w, r)
+		})
+	}
+}
+
+func computeWeakETag(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return `W/"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" || etag == "" {
+		return false
+	}
+	norm := func(tag string) string {
+		t := strings.TrimSpace(tag)
+		t = strings.TrimPrefix(t, "W/")
+		t = strings.TrimPrefix(t, "w/")
+		return t
+	}
+	target := norm(etag)
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" || norm(p) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "ENCODE_ERROR", "Failed to encode response")
+		return
+	}
+	etag := computeWeakETag(payload)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
 }
 
 func (h *Handler) rateLimit(bucket string, limit int, window time.Duration, keyFn func(*http.Request) string) func(http.Handler) http.Handler {

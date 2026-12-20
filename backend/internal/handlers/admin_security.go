@@ -26,7 +26,7 @@ func (h *Handler) GetAdminSecuritySummary(w http.ResponseWriter, r *http.Request
 		FROM user_sessions
 		WHERE revoked_at IS NULL
 		  AND absolute_expires_at > NOW()
-		  AND last_active_at + ($1 * INTERVAL '1 second') > NOW()
+		  AND last_active_at > NOW() - ($1 * INTERVAL '1 second')
 	`, idleSeconds).Scan(&summary.ActiveSessionsCount); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count active sessions")
 		return
@@ -75,43 +75,8 @@ func (h *Handler) ListAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var total int64
-	if err := h.Pool.QueryRow(r.Context(), `
-		SELECT COUNT(*)
-		FROM security_audit_logs l
-		LEFT JOIN users u ON u.id = l.actor_user_id
-		WHERE ($1 = '' OR l.event_type = $1)
-		  AND ($2 = '' OR l.severity = $2)
-		  AND ($3::uuid IS NULL OR l.actor_user_id = $3::uuid)
-		  AND ($4::timestamptz IS NULL OR l.timestamp >= $4::timestamptz)
-		  AND ($5::timestamptz IS NULL OR l.timestamp <= $5::timestamptz)
-		  AND ($6 = '' OR l.event_type ILIKE '%' || $6 || '%'
-		       OR l.target_resource ILIKE '%' || $6 || '%'
-		       OR l.ip_address ILIKE '%' || $6 || '%'
-		       OR COALESCE(u.email, '') ILIKE '%' || $6 || '%'
-		       OR l.metadata_json::text ILIKE '%' || $6 || '%')
-	`, filter.eventType, filter.severity, filter.actorID, filter.from, filter.to, filter.q).Scan(&total); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count audit logs")
-		return
-	}
-
-	rows, err := h.Pool.Query(r.Context(), `
-		SELECT l.id, l.timestamp, l.severity, l.event_type, l.actor_user_id, u.email,
-		       l.target_resource, l.ip_address, l.user_agent, l.metadata_json
-		FROM security_audit_logs l
-		LEFT JOIN users u ON u.id = l.actor_user_id
-		WHERE ($1 = '' OR l.event_type = $1)
-		  AND ($2 = '' OR l.severity = $2)
-		  AND ($3::uuid IS NULL OR l.actor_user_id = $3::uuid)
-		  AND ($4::timestamptz IS NULL OR l.timestamp >= $4::timestamptz)
-		  AND ($5::timestamptz IS NULL OR l.timestamp <= $5::timestamptz)
-		  AND ($6 = '' OR l.event_type ILIKE '%' || $6 || '%'
-		       OR l.target_resource ILIKE '%' || $6 || '%'
-		       OR l.ip_address ILIKE '%' || $6 || '%'
-		       OR COALESCE(u.email, '') ILIKE '%' || $6 || '%'
-		       OR l.metadata_json::text ILIKE '%' || $6 || '%')
-		ORDER BY l.timestamp DESC
-		LIMIT $7 OFFSET $8
-	`, filter.eventType, filter.severity, filter.actorID, filter.from, filter.to, filter.q, limit, offset)
+	searchQuery, searchArgs := buildAuditLogsQuery(filter, limit, offset)
+	rows, err := h.Pool.Query(r.Context(), searchQuery, searchArgs...)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to query audit logs")
 		return
@@ -124,7 +89,7 @@ func (h *Handler) ListAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 		var metaRaw []byte
 		if err := rows.Scan(
 			&item.ID, &item.Timestamp, &item.Severity, &item.EventType, &item.ActorUserID, &item.ActorEmail,
-			&item.TargetResource, &item.IPAddress, &item.UserAgent, &metaRaw,
+			&item.TargetResource, &item.IPAddress, &item.UserAgent, &metaRaw, &total,
 		); err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan audit log")
 			return
@@ -138,6 +103,14 @@ func (h *Handler) ListAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate audit logs")
 		return
+	}
+
+	if len(items) == 0 && offset > 0 {
+		countQuery, countArgs := buildAuditLogsCountQuery(filter)
+		if err := h.Pool.QueryRow(r.Context(), countQuery, countArgs...).Scan(&total); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count audit logs")
+			return
+		}
 	}
 
 	models.WriteJSON(w, http.StatusOK, map[string]any{
@@ -367,6 +340,73 @@ func parseAuditFilter(r *http.Request) (auditLogFilter, string) {
 		f.to = &t
 	}
 	return f, ""
+}
+
+func buildAuditLogsQuery(filter auditLogFilter, limit, offset int) (string, []any) {
+	if filter.q == "" {
+		return `
+			SELECT l.id, l.timestamp, l.severity, l.event_type, l.actor_user_id, u.email,
+			       l.target_resource, l.ip_address, l.user_agent, l.metadata_json,
+			       COUNT(*) OVER() AS total_count
+			FROM security_audit_logs l
+			LEFT JOIN users u ON u.id = l.actor_user_id
+			WHERE ($1 = '' OR l.event_type = $1)
+			  AND ($2 = '' OR l.severity = $2)
+			  AND ($3::uuid IS NULL OR l.actor_user_id = $3::uuid)
+			  AND ($4::timestamptz IS NULL OR l.timestamp >= $4::timestamptz)
+			  AND ($5::timestamptz IS NULL OR l.timestamp <= $5::timestamptz)
+			ORDER BY l.timestamp DESC
+			LIMIT $6 OFFSET $7
+		`, []any{filter.eventType, filter.severity, filter.actorID, filter.from, filter.to, limit, offset}
+	}
+	return `
+		SELECT l.id, l.timestamp, l.severity, l.event_type, l.actor_user_id, u.email,
+		       l.target_resource, l.ip_address, l.user_agent, l.metadata_json,
+		       COUNT(*) OVER() AS total_count
+		FROM security_audit_logs l
+		LEFT JOIN users u ON u.id = l.actor_user_id
+		WHERE ($1 = '' OR l.event_type = $1)
+		  AND ($2 = '' OR l.severity = $2)
+		  AND ($3::uuid IS NULL OR l.actor_user_id = $3::uuid)
+		  AND ($4::timestamptz IS NULL OR l.timestamp >= $4::timestamptz)
+		  AND ($5::timestamptz IS NULL OR l.timestamp <= $5::timestamptz)
+		  AND (l.event_type ILIKE '%' || $6 || '%'
+		       OR l.target_resource ILIKE '%' || $6 || '%'
+		       OR l.ip_address ILIKE '%' || $6 || '%'
+		       OR COALESCE(u.email, '') ILIKE '%' || $6 || '%'
+		       OR l.metadata_json::text ILIKE '%' || $6 || '%')
+		ORDER BY l.timestamp DESC
+		LIMIT $7 OFFSET $8
+	`, []any{filter.eventType, filter.severity, filter.actorID, filter.from, filter.to, filter.q, limit, offset}
+}
+
+func buildAuditLogsCountQuery(filter auditLogFilter) (string, []any) {
+	if filter.q == "" {
+		return `
+			SELECT COUNT(*)
+			FROM security_audit_logs l
+			WHERE ($1 = '' OR l.event_type = $1)
+			  AND ($2 = '' OR l.severity = $2)
+			  AND ($3::uuid IS NULL OR l.actor_user_id = $3::uuid)
+			  AND ($4::timestamptz IS NULL OR l.timestamp >= $4::timestamptz)
+			  AND ($5::timestamptz IS NULL OR l.timestamp <= $5::timestamptz)
+		`, []any{filter.eventType, filter.severity, filter.actorID, filter.from, filter.to}
+	}
+	return `
+		SELECT COUNT(*)
+		FROM security_audit_logs l
+		LEFT JOIN users u ON u.id = l.actor_user_id
+		WHERE ($1 = '' OR l.event_type = $1)
+		  AND ($2 = '' OR l.severity = $2)
+		  AND ($3::uuid IS NULL OR l.actor_user_id = $3::uuid)
+		  AND ($4::timestamptz IS NULL OR l.timestamp >= $4::timestamptz)
+		  AND ($5::timestamptz IS NULL OR l.timestamp <= $5::timestamptz)
+		  AND (l.event_type ILIKE '%' || $6 || '%'
+		       OR l.target_resource ILIKE '%' || $6 || '%'
+		       OR l.ip_address ILIKE '%' || $6 || '%'
+		       OR COALESCE(u.email, '') ILIKE '%' || $6 || '%'
+		       OR l.metadata_json::text ILIKE '%' || $6 || '%')
+	`, []any{filter.eventType, filter.severity, filter.actorID, filter.from, filter.to, filter.q}
 }
 
 func sanitizeCSVCell(v string) string {

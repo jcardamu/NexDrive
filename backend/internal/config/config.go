@@ -47,24 +47,28 @@ type Config struct {
 	PostgresPort            string
 	PostgresUser            string
 	PostgresPassword        string
-	PostgresDB              string
-	PostgresSSLMode         string
-	RedisHost               string
-	RedisPort               string
-	RedisPassword           string
-	RedisDB                 int
-	StorageDir              string
-	ThumbnailsDir           string
-	UploadsDir              string
-	InitialAdminEmail       string
-	InitialAdminPassword    string
-	Mode                    string
-	ConverterSidecarURL     string
-	GotenbergURL            string
-	WorkerConcurrency       int
-	FFmpegThreads           int
-	JobTimeoutSeconds       int
-	TempJobsDir             string
+	PostgresDB               string
+	PostgresSSLMode          string
+	PGMaxConns               int
+	PGMinConns               int
+	RedisHost                string
+	RedisPort                string
+	RedisPassword            string
+	RedisDB                  int
+	StorageDir               string
+	ThumbnailsDir            string
+	UploadsDir               string
+	InitialAdminEmail        string
+	InitialAdminPassword     string
+	Mode                     string
+	ConverterSidecarURL      string
+	GotenbergURL             string
+	WorkerConcurrency        int
+	FFmpegThreads            int
+	JobTimeoutSeconds        int
+	AsynqPollIntervalSeconds int
+	Argon2MaxConcurrency     int
+	TempJobsDir              string
 	EnableOCR               bool
 	WorkerHealthPort        string
 	EnableOfficeSuite       bool
@@ -270,6 +274,31 @@ func Load() (*Config, error) {
 		jobTimeoutSeconds = v
 	}
 
+	defaultPGMaxConns := 12
+	defaultPGMinConns := 1
+	if mode == "worker" {
+		defaultPGMaxConns = 4
+		defaultPGMinConns = 0
+	}
+	pgMaxConns, err := parseIntEnv("PG_MAX_CONNS", defaultPGMaxConns, 1, 100)
+	if err != nil {
+		return nil, err
+	}
+	pgMinConns, err := parseIntEnv("PG_MIN_CONNS", defaultPGMinConns, 0, pgMaxConns)
+	if err != nil {
+		return nil, err
+	}
+
+	asynqPollIntervalSeconds, err := parseIntEnv("ASYNQ_POLL_INTERVAL_SECONDS", 5, 1, 60)
+	if err != nil {
+		return nil, err
+	}
+
+	argon2MaxConcurrency, err := parseIntEnv("ARGON2_MAX_CONCURRENCY", 2, 1, 32)
+	if err != nil {
+		return nil, err
+	}
+
 	enableOCR := false
 	if raw, ok := os.LookupEnv("ENABLE_OCR"); ok && strings.TrimSpace(raw) != "" {
 		parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
@@ -307,24 +336,28 @@ func Load() (*Config, error) {
 		PostgresPort:            getEnv("POSTGRES_PORT", "5432"),
 		PostgresUser:            getEnv("POSTGRES_USER", "nexdrive"),
 		PostgresPassword:        os.Getenv("POSTGRES_PASSWORD"),
-		PostgresDB:              getEnv("POSTGRES_DB", "nexdrive"),
-		PostgresSSLMode:         getEnv("POSTGRES_SSLMODE", "disable"),
-		RedisHost:               getEnv("REDIS_HOST", "redis"),
-		RedisPort:               getEnv("REDIS_PORT", "6379"),
-		RedisPassword:           os.Getenv("REDIS_PASSWORD"),
-		RedisDB:                 redisDB,
-		StorageDir:              getEnv("STORAGE_DIR", "/data/storage"),
-		ThumbnailsDir:           getEnv("THUMBNAILS_DIR", "/data/thumbnails"),
-		UploadsDir:              getEnv("UPLOADS_DIR", "/data/uploads"),
-		InitialAdminEmail:       strings.TrimSpace(os.Getenv("INITIAL_ADMIN_EMAIL")),
-		InitialAdminPassword:    os.Getenv("INITIAL_ADMIN_PASSWORD"),
-		Mode:                    mode,
-		ConverterSidecarURL:     strings.TrimSpace(os.Getenv("CONVERTER_SIDECAR_URL")),
-		GotenbergURL:            strings.TrimRight(getEnv("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
-		WorkerConcurrency:       workerConcurrency,
-		FFmpegThreads:           ffmpegThreads,
-		JobTimeoutSeconds:       jobTimeoutSeconds,
-		TempJobsDir:             getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
+		PostgresDB:               getEnv("POSTGRES_DB", "nexdrive"),
+		PostgresSSLMode:          getEnv("POSTGRES_SSLMODE", "disable"),
+		PGMaxConns:               pgMaxConns,
+		PGMinConns:               pgMinConns,
+		RedisHost:                getEnv("REDIS_HOST", "redis"),
+		RedisPort:                getEnv("REDIS_PORT", "6379"),
+		RedisPassword:            os.Getenv("REDIS_PASSWORD"),
+		RedisDB:                  redisDB,
+		StorageDir:               getEnv("STORAGE_DIR", "/data/storage"),
+		ThumbnailsDir:            getEnv("THUMBNAILS_DIR", "/data/thumbnails"),
+		UploadsDir:               getEnv("UPLOADS_DIR", "/data/uploads"),
+		InitialAdminEmail:        strings.TrimSpace(os.Getenv("INITIAL_ADMIN_EMAIL")),
+		InitialAdminPassword:     os.Getenv("INITIAL_ADMIN_PASSWORD"),
+		Mode:                     mode,
+		ConverterSidecarURL:      strings.TrimSpace(os.Getenv("CONVERTER_SIDECAR_URL")),
+		GotenbergURL:             strings.TrimRight(getEnv("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
+		WorkerConcurrency:        workerConcurrency,
+		FFmpegThreads:            ffmpegThreads,
+		JobTimeoutSeconds:        jobTimeoutSeconds,
+		AsynqPollIntervalSeconds: asynqPollIntervalSeconds,
+		Argon2MaxConcurrency:     argon2MaxConcurrency,
+		TempJobsDir:              getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
 		EnableOCR:               enableOCR,
 		WorkerHealthPort:        getEnv("WORKER_HEALTH_PORT", "8081"),
 		EnableOfficeSuite:       enableOfficeSuite,

@@ -148,11 +148,19 @@ func NewWorker(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, store 
 		tempDir = "/tmp/nexdrive-jobs"
 	}
 
+	pollInterval := 5 * time.Second
+	if cfg != nil && cfg.AsynqPollIntervalSeconds > 0 {
+		pollInterval = time.Duration(cfg.AsynqPollIntervalSeconds) * time.Second
+	}
+
 	srv := asynq.NewServer(opt, asynq.Config{
 		Concurrency: concurrency,
 		Queues: map[string]int{
 			"default": 6,
 		},
+		TaskCheckInterval:        pollInterval,
+		DelayedTaskCheckInterval: 30 * time.Second,
+		HealthCheckInterval:      30 * time.Second,
 	})
 
 	loc := time.UTC
@@ -331,20 +339,29 @@ func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error
 	jobCtx, cancel := context.WithTimeout(ctx, w.jobTimeout)
 	defer cancel()
 
-	// Watch for cancellation in background while job executes.
+	// Watch for cancellation in background: Redis EXISTS every 1s, DB fallback every 5s (or if Redis fails).
 	doneWatch := make(chan struct{})
 	go func() {
 		defer close(doneWatch)
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
+		ticks := 0
 		for {
 			select {
 			case <-jobCtx.Done():
 				return
 			case <-ticker.C:
-				if w.isCancelled(ctx, p.JobID) {
+				ticks++
+				cancelled, redisOK := w.isCancelledRedis(ctx, p.JobID)
+				if cancelled {
 					cancel()
 					return
+				}
+				if !redisOK || ticks%5 == 0 {
+					if w.isCancelledDB(ctx, p.JobID) {
+						cancel()
+						return
+					}
 				}
 			}
 		}
@@ -367,7 +384,7 @@ func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error
 			if progress > 100 {
 				progress = 100
 			}
-			if w.isCancelled(ctx, p.JobID) {
+			if cancelled, redisOK := w.isCancelledRedis(ctx, p.JobID); cancelled || (!redisOK && w.isCancelledDB(ctx, p.JobID)) {
 				cancel()
 				return context.Canceled
 			}
@@ -427,19 +444,37 @@ func (w *Worker) handleProcessorJob(ctx context.Context, task *asynq.Task) error
 	return nil
 }
 
-func (w *Worker) isCancelled(ctx context.Context, jobID uuid.UUID) bool {
+func (w *Worker) isCancelledRedis(ctx context.Context, jobID uuid.UUID) (cancelled bool, ok bool) {
+	if w.rdb == nil {
+		return false, false
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if w.rdb != nil {
-		if val, err := w.rdb.Exists(checkCtx, cancelRedisPrefix+jobID.String()).Result(); err == nil && val > 0 {
-			return true
-		}
+	val, err := w.rdb.Exists(checkCtx, cancelRedisPrefix+jobID.String()).Result()
+	if err != nil {
+		return false, false
 	}
+	return val > 0, true
+}
+
+func (w *Worker) isCancelledDB(ctx context.Context, jobID uuid.UUID) bool {
+	if w.pool == nil {
+		return false
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	var st string
 	if err := w.pool.QueryRow(checkCtx, `SELECT status FROM background_jobs WHERE id = $1`, jobID).Scan(&st); err == nil && st == "cancelled" {
 		return true
 	}
 	return false
+}
+
+func (w *Worker) isCancelled(ctx context.Context, jobID uuid.UUID) bool {
+	if cancelled, ok := w.isCancelledRedis(ctx, jobID); ok && cancelled {
+		return true
+	}
+	return w.isCancelledDB(ctx, jobID)
 }
 
 func (w *Worker) markJobFailed(ctx context.Context, jobID uuid.UUID, userID *uuid.UUID, jobType string, inputNodeID *uuid.UUID, errMsg string) {

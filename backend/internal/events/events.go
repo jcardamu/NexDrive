@@ -23,7 +23,7 @@ const (
 	channelPrefix      = "nexdrive:events:"
 	userChannelPrefix  = "nexdrive:events:user:"
 	spaceChannelPrefix = "nexdrive:events:space:"
-	heartbeatInterval  = 25 * time.Second
+	heartbeatInterval  = 45 * time.Second
 )
 
 // OfficeEditorPresence describes a user actively editing an Office document.
