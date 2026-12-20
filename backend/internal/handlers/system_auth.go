@@ -595,7 +595,14 @@ func (h *Handler) PostAuthLogout(w http.ResponseWriter, r *http.Request) {
 	var actorID *uuid.UUID
 	var sid uuid.UUID
 
-	if rawRefresh := auth.ExtractRefreshToken(r); rawRefresh != "" {
+	rawRefresh := auth.ExtractRefreshToken(r)
+	if rawRefresh == "" && h.Cfg != nil && h.Cfg.EnableMobileAPI && r.Body != nil && r.ContentLength != 0 {
+		var bodyReq models.RefreshTokenRequest
+		if err := models.DecodeJSON(w, r, &bodyReq); err == nil {
+			rawRefresh = strings.TrimSpace(bodyReq.RefreshToken)
+		}
+	}
+	if rawRefresh != "" {
 		tokenHash := auth.HashToken(rawRefresh)
 		var uid uuid.UUID
 		var sID *uuid.UUID

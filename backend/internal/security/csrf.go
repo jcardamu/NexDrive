@@ -88,6 +88,18 @@ func CSRFMiddleware(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+			// Allow cookie-less mobile JSON refresh/logout when mobile API is enabled,
+			// strictly validating Origin/Referer against PublicURL + MobileAllowedOrigins.
+			// Requests carrying any auth cookie keep full strict double-submit CSRF checks.
+			if cfg.EnableMobileAPI && isMobileCookieLessAuthPath(r.URL.Path) && !hasAnyAuthCookie(r) {
+				if !validateRequestOriginWithMobile(r, expectedOrigin, mobileOrigins) {
+					models.WriteError(w, http.StatusForbidden, "CSRF_ORIGIN_MISMATCH", "Origin or Referer header does not match allowed origin")
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Verify Origin or Referer against PublicURL (or explicit mobile origins on bootstrap paths when enabled).
 			if isCSRFBootstrapPath(r.URL.Path) {
 				if !validateRequestOriginWithMobile(r, expectedOrigin, mobileOrigins) {
@@ -170,6 +182,11 @@ func hasAnyAuthCookie(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func isMobileCookieLessAuthPath(reqPath string) bool {
+	p := strings.TrimSuffix(strings.TrimSpace(reqPath), "/")
+	return p == "/api/v1/auth/refresh" || p == "/api/v1/auth/logout"
 }
 
 func isCSRFBootstrapPath(reqPath string) bool {
