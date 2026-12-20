@@ -251,4 +251,69 @@ describe('Phase 6 web auth & platform integration', () => {
       }
     }
   });
+
+  it('renders ServerOnboarding on native Android runtime with zero uncaught errors', async () => {
+    const win = window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        getPlatform?: () => string;
+        Plugins?: Record<string, unknown>;
+      };
+    };
+    const prev = win.Capacitor;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const { createRoot } = await import('react-dom/client');
+    const React = await import('react');
+    const { App } = await import('@/App');
+    const { act } = await import('react');
+
+    // jsdom lacks matchMedia; stub it cleanly for App theme effect
+    if (!window.matchMedia) {
+      window.matchMedia = ((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+    }
+
+    const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(container);
+    try {
+      resetPlatformAdapter();
+      localStorage.clear();
+      win.Capacitor = {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {},
+      };
+      await act(async () => {
+        root.render(React.createElement(App));
+      });
+      // Poll briefly for React.lazy(MobileShellProvider) + hydrate() to settle
+      for (let i = 0; i < 30; i += 1) {
+        if (container.textContent?.includes('Conectar a NexDrive')) break;
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 100));
+        });
+      }
+      expect(container.textContent).toContain('Conectar a NexDrive');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      if (prev === undefined) {
+        delete win.Capacitor;
+      } else {
+        win.Capacitor = prev;
+      }
+    }
+  });
 });

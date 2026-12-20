@@ -124,8 +124,30 @@ interface CapacitorPluginsMap {
 
 function getCapacitorPlugins(): CapacitorPluginsMap {
   if (typeof window === 'undefined') return {};
-  const cap = (window as unknown as { Capacitor?: { Plugins?: CapacitorPluginsMap } }).Capacitor;
-  return cap?.Plugins ?? {};
+  try {
+    const cap = (window as unknown as { Capacitor?: { Plugins?: CapacitorPluginsMap } }).Capacitor;
+    return cap?.Plugins ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const NATIVE_PLUGIN_TIMEOUT_MS = 2500;
+
+function withTimeout<T>(promise: Promise<T>, ms = NATIVE_PLUGIN_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Native plugin timeout after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 // Strict in-memory fallback for native secrets if Keystore/Keychain plugin fails (NEVER plaintext localStorage).
@@ -160,10 +182,12 @@ async function secureGet(key: string): Promise<string | null> {
     return memorySecureMap.get(key) ?? null;
   }
   try {
-    const res = await plugin.get({ key });
+    const res = await withTimeout(plugin.get({ key }));
     return res?.value ?? null;
   } catch {
-    return null;
+    if (key === SECURE_ACCESS_TOKEN_KEY) return memoryAccessToken;
+    if (key === SECURE_REFRESH_TOKEN_KEY) return memoryRefreshToken;
+    return memorySecureMap.get(key) ?? null;
   }
 }
 
@@ -194,7 +218,7 @@ async function readNativeServers(): Promise<ServerConfig[]> {
   try {
     let raw: string | null = null;
     if (prefs) {
-      const res = await prefs.get({ key: PREF_SERVERS_KEY });
+      const res = await withTimeout(prefs.get({ key: PREF_SERVERS_KEY }));
       raw = res?.value ?? null;
     } else if (typeof window !== 'undefined' && window.localStorage) {
       raw = window.localStorage.getItem(PREF_SERVERS_KEY);

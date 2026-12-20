@@ -19,7 +19,7 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'es2022',
+    target: 'es2020',
     sourcemap: false,
     rollupOptions: {
       output: {
@@ -34,8 +34,11 @@ export default defineConfig({
           if (/\/node_modules\/@tanstack\//.test(norm)) {
             return 'tanstack';
           }
-          if (/\/node_modules\/(pdfjs-dist|pdf-lib)\//.test(norm)) {
-            return 'pdf';
+          if (/\/node_modules\/pdfjs-dist\//.test(norm)) {
+            return 'pdfjs';
+          }
+          if (/\/node_modules\/pdf-lib\//.test(norm)) {
+            return 'pdf-lib';
           }
           if (/\/node_modules\/fabric\//.test(norm)) {
             return 'fabric';

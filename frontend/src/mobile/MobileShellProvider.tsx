@@ -1,10 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { isNativeApp, registerDeepLinkHandler } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
-import { AppLockScreen } from './AppLockScreen';
-import { DocumentScannerModal } from './DocumentScannerModal';
 import { MobileBottomNav } from './MobileBottomNav';
 import { mobileApi } from './mobileApi';
 import { useMobileStore } from './mobileStore';
@@ -17,13 +15,27 @@ import {
   subscribeShareIntent,
   syncStatusBarTheme,
 } from './nativeAdapter';
-import { OfflineFilesManager } from './OfflineFilesManager';
-import { OfflineFilesModal } from './OfflineFilesModal';
-import { PhotoBackupSettingsModal } from './PhotoBackupSettingsModal';
-import { QRScannerApproveModal } from './QRScannerApproveModal';
 import { ServerOnboarding } from './ServerOnboarding';
-import { ShareIntentHandler } from './ShareIntentHandler';
 import type { MobileNavTab } from './types';
+
+const LazyAppLockScreen = React.lazy(() =>
+  import('./AppLockScreen').then((m) => ({ default: m.AppLockScreen }))
+);
+const LazyDocumentScannerModal = React.lazy(() =>
+  import('./DocumentScannerModal').then((m) => ({ default: m.DocumentScannerModal }))
+);
+const LazyOfflineFilesModal = React.lazy(() =>
+  import('./OfflineFilesModal').then((m) => ({ default: m.OfflineFilesModal }))
+);
+const LazyPhotoBackupSettingsModal = React.lazy(() =>
+  import('./PhotoBackupSettingsModal').then((m) => ({ default: m.PhotoBackupSettingsModal }))
+);
+const LazyQRScannerApproveModal = React.lazy(() =>
+  import('./QRScannerApproveModal').then((m) => ({ default: m.QRScannerApproveModal }))
+);
+const LazyShareIntentHandler = React.lazy(() =>
+  import('./ShareIntentHandler').then((m) => ({ default: m.ShareIntentHandler }))
+);
 
 export interface MobileShellProviderProps {
   children: React.ReactNode;
@@ -78,12 +90,19 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const initialized = await initNativePlatform();
-      if (!mounted) return;
-      const shouldActivate = initialized || isNativeApp() || forceMobileShell;
-      setNativeActive(shouldActivate);
-      if (shouldActivate) {
-        await hydrate();
+      try {
+        const initialized = await initNativePlatform();
+        if (!mounted) return;
+        const shouldActivate = initialized || isNativeApp() || forceMobileShell;
+        setNativeActive(shouldActivate);
+        if (shouldActivate) {
+          await hydrate();
+        }
+      } catch (err) {
+        console.error('[NexDrive Mobile] Startup error:', err);
+        if (mounted) {
+          useMobileStore.setState({ ready: true });
+        }
       }
     })();
     return () => {
@@ -143,7 +162,9 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
     return subscribeNetworkStatus((status) => {
       setNetwork(status);
       if (status.connected && user) {
-        void OfflineFilesManager.syncPending();
+        void import('./OfflineFilesManager')
+          .then(({ OfflineFilesManager }) => OfflineFilesManager.syncPending())
+          .catch(() => {});
       }
     });
   }, [nativeActive, setNetwork, user]);
@@ -283,47 +304,65 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
       )}
 
       {/* App Lock Overlay */}
-      {isLocked && <AppLockScreen />}
+      {isLocked && (
+        <Suspense fallback={null}>
+          <LazyAppLockScreen />
+        </Suspense>
+      )}
 
-      {/* Modals */}
+      {/* Modals (lazy-loaded only when opened so startup never loads pdfjs/pdf-lib) */}
       {activeModal === 'serverSwitcher' && (
         <ServerOnboarding mode="switcher" onClose={closeModal} />
       )}
 
-      <QRScannerApproveModal
-        open={activeModal === 'qrScanner'}
-        initialChallengeId={pendingQRChallengeId}
-        onClose={() => {
-          setPendingQRChallengeId(null);
-          closeModal();
-        }}
-      />
+      {activeModal === 'qrScanner' && (
+        <Suspense fallback={null}>
+          <LazyQRScannerApproveModal
+            open
+            initialChallengeId={pendingQRChallengeId}
+            onClose={() => {
+              setPendingQRChallengeId(null);
+              closeModal();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <DocumentScannerModal
-        open={activeModal === 'docScanner'}
-        spaceId={activeSpaceId}
-        parentId={activeFolderId}
-        onClose={closeModal}
-      />
+      {activeModal === 'docScanner' && (
+        <Suspense fallback={null}>
+          <LazyDocumentScannerModal
+            open
+            spaceId={activeSpaceId}
+            parentId={activeFolderId}
+            onClose={closeModal}
+          />
+        </Suspense>
+      )}
 
-      <OfflineFilesModal
-        open={activeModal === 'offlineFiles'}
-        onClose={closeModal}
-      />
+      {activeModal === 'offlineFiles' && (
+        <Suspense fallback={null}>
+          <LazyOfflineFilesModal open onClose={closeModal} />
+        </Suspense>
+      )}
 
-      <PhotoBackupSettingsModal
-        open={activeModal === 'photoBackup'}
-        onClose={closeModal}
-      />
+      {activeModal === 'photoBackup' && (
+        <Suspense fallback={null}>
+          <LazyPhotoBackupSettingsModal open onClose={closeModal} />
+        </Suspense>
+      )}
 
-      <ShareIntentHandler
-        open={activeModal === 'shareIntent' && pendingShareFiles.length > 0}
-        files={pendingShareFiles}
-        onClose={() => {
-          clearPendingShareFiles();
-          closeModal();
-        }}
-      />
+      {activeModal === 'shareIntent' && pendingShareFiles.length > 0 && (
+        <Suspense fallback={null}>
+          <LazyShareIntentHandler
+            open
+            files={pendingShareFiles}
+            onClose={() => {
+              clearPendingShareFiles();
+              closeModal();
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

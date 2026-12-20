@@ -233,12 +233,62 @@ const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   );
 };
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  componentDidCatch(error: unknown): void {
+    console.error('[NexDrive] Uncaught UI error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-background text-foreground">
+          <div className="w-full max-w-md rounded-2xl border bg-card p-6 space-y-4 shadow-lg">
+            <h1 className="text-lg font-bold">Ha ocurrido un error al cargar NexDrive</h1>
+            <p className="text-xs text-muted-foreground break-words">
+              {this.state.message || 'Error inesperado de renderizado.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' });
+                window.location.reload();
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-primary text-primary-foreground text-sm font-semibold"
+            >
+              Reintentar
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export const App: React.FC = () => {
   return (
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AppShell>
-        <BootstrapGate>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <AppShell>
+            <BootstrapGate>
           <Suspense fallback={<PageFallback />}>
             <Routes>
             <Route path="/s/:token" element={<PublicSharePage />} />
@@ -362,11 +412,12 @@ export const App: React.FC = () => {
             </Routes>
           </Suspense>
           <GlobalSudoHost />
-        </BootstrapGate>
-        </AppShell>
-      </BrowserRouter>
-      <Toaster richColors position="bottom-left" />
-    </QueryClientProvider>
+            </BootstrapGate>
+          </AppShell>
+        </BrowserRouter>
+        <Toaster richColors position="bottom-left" />
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 };
 
