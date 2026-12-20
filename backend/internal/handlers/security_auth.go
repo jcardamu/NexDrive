@@ -131,10 +131,19 @@ func (h *Handler) PostAuth2FAVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uid, err := h.JWT.ParseChallengeToken(strings.TrimSpace(req.ChallengeToken))
+	chalClaims, uid, err := h.JWT.ParseChallengeTokenClaims(strings.TrimSpace(req.ChallengeToken))
 	if err != nil {
 		models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid or expired 2FA challenge token")
 		return
+	}
+
+	clientType := h.normalizeClientType(req.ClientType)
+	if req.ClientType == "" && chalClaims.ClientType != "" {
+		clientType = h.normalizeClientType(chalClaims.ClientType)
+	}
+	authMethod := chalClaims.AuthMethod
+	if authMethod == "" {
+		authMethod = "password"
 	}
 
 	var user models.User
@@ -142,12 +151,16 @@ func (h *Handler) PostAuth2FAVerify(w http.ResponseWriter, r *http.Request) {
 	var lastUsedStep *int64
 	err = h.Pool.QueryRow(r.Context(), `
 		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes,
-		       totp_enabled, totp_secret_enc, totp_last_used_step, created_at, updated_at
+		       totp_enabled, totp_secret_enc, totp_last_used_step,
+		       (password_hash IS NOT NULL AND password_hash <> ''),
+		       EXISTS(SELECT 1 FROM user_security_pins p WHERE p.user_id = users.id),
+		       created_at, updated_at
 		FROM users WHERE id = $1
 	`, uid).Scan(
 		&user.ID, &user.Email, &user.Name, &user.Role, &user.IsActive,
 		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled,
-		&secretEnc, &lastUsedStep, &user.CreatedAt, &user.UpdatedAt,
+		&secretEnc, &lastUsedStep, &user.HasPassword, &user.HasSecurityPIN,
+		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil || !user.IsActive || !user.TOTPEnabled || secretEnc == nil {
 		models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "2FA verification is not available for this account")
@@ -242,7 +255,11 @@ func (h *Handler) PostAuth2FAVerify(w http.ResponseWriter, r *http.Request) {
 		_ = h.Lockout.ResetLogin(r.Context(), user.Email, clientIP)
 	}
 
-	authResp, err := h.issueTokensTx(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{})
+	authResp, err := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+		ClientType:  clientType,
+		AuthMethod:  authMethod,
+		MFAVerified: true,
+	})
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue session tokens")
 		return
@@ -253,8 +270,10 @@ func (h *Handler) PostAuth2FAVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.auditLog(r.Context(), r, security.SeverityInfo, security.EventLoginSuccess, &user.ID, "user:"+user.ID.String(), map[string]any{
-		"2fa":    true,
-		"method": methodUsed,
+		"2fa":         true,
+		"method":      methodUsed,
+		"auth_method": authMethod,
+		"client_type": clientType,
 	})
 	models.WriteJSON(w, http.StatusOK, authResp)
 }
@@ -388,21 +407,258 @@ func (h *Handler) PostAuth2FAConfirm(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var promotedAuth *models.AuthResponse
+	if u.Scope == auth.TokenTypSetupOnly {
+		var user models.User
+		if qErr := tx.QueryRow(r.Context(), `
+			SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled,
+			       (password_hash IS NOT NULL AND password_hash <> ''),
+			       EXISTS(SELECT 1 FROM user_security_pins p WHERE p.user_id = users.id),
+			       created_at, updated_at
+			FROM users WHERE id = $1
+		`, u.ID).Scan(
+			&user.ID, &user.Email, &user.Name, &user.Role, &user.IsActive,
+			&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled,
+			&user.HasPassword, &user.HasSecurityPIN, &user.CreatedAt, &user.UpdatedAt,
+		); qErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load user for session promotion")
+			return
+		}
+		clientType := h.normalizeClientType(req.ClientType)
+		if req.ClientType == "" && u.ClientType != "" {
+			clientType = h.normalizeClientType(u.ClientType)
+		}
+		authMethod := u.AuthMethod
+		if authMethod == "" {
+			authMethod = "password"
+		}
+		issued, iErr := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+			ClientType:  clientType,
+			AuthMethod:  authMethod,
+			MFAVerified: true,
+		})
+		if iErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue MFA-verified session")
+			return
+		}
+		promotedAuth = &issued
+	} else if u.SessionID != uuid.Nil {
+		_, _ = tx.Exec(r.Context(), `
+			UPDATE user_sessions SET mfa_verified = TRUE WHERE id = $1 AND revoked_at IS NULL
+		`, u.SessionID)
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit 2FA confirmation")
 		return
 	}
 
-	h.auditLog(r.Context(), r, security.SeverityMedium, security.Event2FAEnabled, &u.ID, "user:"+u.ID.String(), nil)
+	h.auditLog(r.Context(), r, security.SeverityMedium, security.Event2FAEnabled, &u.ID, "user:"+u.ID.String(), map[string]any{
+		"promoted_from_setup": promotedAuth != nil,
+	})
 	models.WriteJSON(w, http.StatusOK, models.TwoFactorConfirmResponse{
 		Enabled:       true,
+		RecoveryCodes: plainCodes,
+		Auth:          promotedAuth,
+	})
+}
+
+// PostAuth2FARotateStart generates a new pending TOTP secret for rotating an active authenticator (requires Sudo Mode).
+func (h *Handler) PostAuth2FARotateStart(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	if h.Crypto == nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Encryption service not configured")
+		return
+	}
+
+	sudoOK, err := h.requireSudoMode(r.Context(), u.SessionID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to check sudo state")
+		return
+	}
+	if !sudoOK {
+		models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Recent password or 2FA verification (Sudo Mode) is required")
+		return
+	}
+
+	var totpEnabled bool
+	if err := h.Pool.QueryRow(r.Context(), `SELECT totp_enabled FROM users WHERE id = $1`, u.ID).Scan(&totpEnabled); err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "User not found")
+		return
+	}
+	if !totpEnabled {
+		models.WriteError(w, http.StatusBadRequest, "2FA_NOT_ENABLED", "Two-factor authentication must be enabled before rotating")
+		return
+	}
+
+	secret, err := h.totpService().GenerateSecret()
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate TOTP secret")
+		return
+	}
+	enc, err := h.Crypto.EncryptAESGCM([]byte(secret))
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to encrypt TOTP secret")
+		return
+	}
+
+	if _, err := h.Pool.Exec(r.Context(), `
+		UPDATE users SET totp_pending_secret_enc = $2, updated_at = NOW() WHERE id = $1
+	`, u.ID, enc); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to persist pending 2FA secret")
+		return
+	}
+
+	models.WriteJSON(w, http.StatusOK, models.TwoFactorRotateStartResponse{
+		Secret:     secret,
+		OtpauthURL: h.totpService().ProvisionURI(u.Email, secret),
+	})
+}
+
+// PostAuth2FARotateConfirm atomically rotates the user's TOTP secret after verifying both current and new codes.
+func (h *Handler) PostAuth2FARotateConfirm(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	if h.Crypto == nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Encryption service not configured")
+		return
+	}
+
+	sudoOK, err := h.requireSudoMode(r.Context(), u.SessionID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to check sudo state")
+		return
+	}
+	if !sudoOK {
+		models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Recent password or 2FA verification (Sudo Mode) is required")
+		return
+	}
+
+	var req models.TwoFactorRotateConfirmRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	currentCode := strings.TrimSpace(req.CurrentCode)
+	newCode := strings.TrimSpace(req.NewCode)
+	if len(currentCode) != 6 || len(newCode) != 6 {
+		models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Both current_code and new_code must be 6-digit TOTP codes")
+		return
+	}
+
+	var totpEnabled bool
+	var activeEnc, pendingEnc *string
+	var lastUsedStep *int64
+	if err := h.Pool.QueryRow(r.Context(), `
+		SELECT totp_enabled, totp_secret_enc, totp_pending_secret_enc, totp_last_used_step
+		FROM users WHERE id = $1
+	`, u.ID).Scan(&totpEnabled, &activeEnc, &pendingEnc, &lastUsedStep); err != nil {
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "User not found")
+		return
+	}
+	if !totpEnabled || activeEnc == nil {
+		models.WriteError(w, http.StatusBadRequest, "2FA_NOT_ENABLED", "Two-factor authentication is not enabled")
+		return
+	}
+	if pendingEnc == nil || *pendingEnc == "" {
+		models.WriteError(w, http.StatusBadRequest, "2FA_ROTATE_NOT_STARTED", "No pending TOTP rotation; call /auth/2fa/rotate/start first")
+		return
+	}
+
+	activePlain, err := h.Crypto.DecryptAESGCM(*activeEnc)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to decrypt active TOTP secret")
+		return
+	}
+	var prevStep int64
+	if lastUsedStep != nil {
+		prevStep = *lastUsedStep
+	}
+	curValid, curStep, err := h.totpService().VerifyCode(string(activePlain), currentCode, prevStep)
+	if err != nil || !curValid {
+		models.WriteError(w, http.StatusUnauthorized, "INVALID_2FA_CODE", "Current TOTP code is invalid or already used")
+		return
+	}
+
+	pendingPlain, err := h.Crypto.DecryptAESGCM(*pendingEnc)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to decrypt pending TOTP secret")
+		return
+	}
+	newValid, newStep, err := h.totpService().VerifyCode(string(pendingPlain), newCode, 0)
+	if err != nil || !newValid {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_2FA_CODE", "New TOTP code is invalid")
+		return
+	}
+
+	plainCodes, hashes, err := h.totpService().GenerateRecoveryCodes(10)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate recovery codes")
+		return
+	}
+
+	tx, err := h.Pool.Begin(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start transaction")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	maxStep := newStep
+	if curStep > maxStep {
+		maxStep = curStep
+	}
+	tag, err := tx.Exec(r.Context(), `
+		UPDATE users
+		SET totp_secret_enc = $2,
+		    totp_pending_secret_enc = NULL,
+		    totp_last_used_step = $3,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND (totp_last_used_step IS NULL OR totp_last_used_step < $4)
+	`, u.ID, *pendingEnc, maxStep, curStep)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to rotate TOTP secret")
+		return
+	}
+	if tag.RowsAffected() != 1 {
+		models.WriteError(w, http.StatusUnauthorized, "INVALID_2FA_CODE", "Current TOTP code was already used")
+		return
+	}
+
+	if _, err := tx.Exec(r.Context(), `DELETE FROM user_recovery_codes WHERE user_id = $1`, u.ID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to clear old recovery codes")
+		return
+	}
+	for _, hStr := range hashes {
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO user_recovery_codes (user_id, code_hash) VALUES ($1, $2)
+		`, u.ID, hStr); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to store recovery codes")
+			return
+		}
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit 2FA rotation")
+		return
+	}
+
+	h.auditLog(r.Context(), r, security.SeverityMedium, security.Event2FARotated, &u.ID, "user:"+u.ID.String(), nil)
+	models.WriteJSON(w, http.StatusOK, models.TwoFactorRotateConfirmResponse{
+		Rotated:       true,
 		RecoveryCodes: plainCodes,
 	})
 }
 
 // PostAuth2FADisable disables 2FA for the authenticated user (requires Sudo Mode).
+// Returns 403 MFA_MANDATORY when mandatory 2FA applies to the user.
 func (h *Handler) PostAuth2FADisable(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
+
+	if h.is2FAMandatoryForRole(r.Context(), h.Pool, u.Role) {
+		models.WriteError(w, http.StatusForbidden, "MFA_MANDATORY", "Two-factor authentication is mandatory and cannot be disabled")
+		return
+	}
 
 	sudoOK, err := h.requireSudoMode(r.Context(), u.SessionID)
 	if err != nil {
@@ -423,12 +679,16 @@ func (h *Handler) PostAuth2FADisable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Password != "" {
-		var passHash string
+		var passHash *string
 		if err := h.Pool.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id = $1`, u.ID).Scan(&passHash); err != nil {
 			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "User not found")
 			return
 		}
-		ok, vErr := auth.VerifyPassword(req.Password, passHash)
+		if passHash == nil || *passHash == "" {
+			models.WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "No local password is set for this account")
+			return
+		}
+		ok, vErr := auth.VerifyPassword(req.Password, *passHash)
 		if vErr != nil || !ok {
 			models.WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Incorrect password")
 			return
@@ -688,7 +948,7 @@ func (h *Handler) PostAuthSudo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var passHash string
+	var passHash *string
 	var totpEnabled bool
 	var secretEnc *string
 	var lastUsedStep *int64
@@ -703,8 +963,10 @@ func (h *Handler) PostAuthSudo(w http.ResponseWriter, r *http.Request) {
 
 	verified := false
 	if req.Password != "" {
-		ok, vErr := auth.VerifyPassword(req.Password, passHash)
-		verified = (vErr == nil && ok)
+		if passHash != nil && *passHash != "" {
+			ok, vErr := auth.VerifyPassword(req.Password, *passHash)
+			verified = (vErr == nil && ok)
+		}
 	} else if strings.TrimSpace(req.TOTPCode) != "" {
 		if !totpEnabled || secretEnc == nil || h.Crypto == nil {
 			models.WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "TOTP is not enabled for this account")
@@ -770,7 +1032,8 @@ func (h *Handler) PostAuthPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var email, name, currentHash string
+	var email, name string
+	var currentHash *string
 	err = h.Pool.QueryRow(r.Context(), `
 		SELECT email, name, password_hash FROM users WHERE id = $1
 	`, u.ID).Scan(&email, &name, &currentHash)
@@ -783,8 +1046,8 @@ func (h *Handler) PostAuthPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.CurrentPassword != "" {
-		ok, vErr := auth.VerifyPassword(req.CurrentPassword, currentHash)
+	if req.CurrentPassword != "" && currentHash != nil && *currentHash != "" {
+		ok, vErr := auth.VerifyPassword(req.CurrentPassword, *currentHash)
 		if vErr != nil || !ok {
 			models.WriteError(w, http.StatusUnauthorized, "INVALID_PASSWORD", "Current password is incorrect")
 			return

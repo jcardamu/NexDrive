@@ -158,6 +158,46 @@ func TestJWTAccessAndPublicTokens(t *testing.T) {
 		t.Fatal("expected access token to be rejected by ParsePublicToken")
 	}
 
+	// Phase 6: Setup token roundtrip & strict isolation from ParseAccessToken.
+	setupTok, err := mgr.GenerateSetupToken(uid, "u@example.com", "oauth:google", "mobile")
+	if err != nil {
+		t.Fatalf("GenerateSetupToken: %v", err)
+	}
+	setupClaims, setupUID, err := mgr.ParseSetupToken(setupTok)
+	if err != nil || setupUID != uid {
+		t.Fatalf("ParseSetupToken failed: uid=%v err=%v", setupUID, err)
+	}
+	if setupClaims.Typ != TokenTypSetupOnly || setupClaims.Scope != TokenTypSetupOnly || setupClaims.AuthMethod != "oauth:google" || setupClaims.ClientType != "mobile" {
+		t.Fatalf("unexpected setup claims: %+v", setupClaims)
+	}
+	if _, err := mgr.ParseAccessToken(setupTok); err == nil {
+		t.Fatal("expected setup token to be REJECTED by ParseAccessToken")
+	}
+	if _, err := mgr.ParseAccessToken(chalTok); err == nil {
+		t.Fatal("expected challenge token to be REJECTED by ParseAccessToken")
+	}
+	if _, err := mgr.ParseAccessToken(pubTok); err == nil {
+		t.Fatal("expected public token to be REJECTED by ParseAccessToken")
+	}
+
+	// Phase 6: AccessTokenOptions embeds mfa_verified and client_type.
+	optTok, err := mgr.GenerateAccessTokenWithOptions(uid, "user", "u@example.com", AccessTokenOptions{
+		SessionID:   sid,
+		TTL:         5 * time.Minute,
+		MFAVerified: true,
+		ClientType:  "mobile",
+	})
+	if err != nil {
+		t.Fatalf("GenerateAccessTokenWithOptions: %v", err)
+	}
+	optClaims, err := mgr.ParseAccessToken(optTok)
+	if err != nil {
+		t.Fatalf("ParseAccessToken(optTok): %v", err)
+	}
+	if optClaims.Typ != TokenTypAccess || !optClaims.MFAVerified || optClaims.ClientType != "mobile" {
+		t.Fatalf("unexpected optClaims: %+v", optClaims)
+	}
+
 	// Expired token must fail.
 	expired := AccessClaims{
 		Role:      "user",
@@ -241,6 +281,23 @@ func TestCookiesAndClientIP(t *testing.T) {
 	ClearAuthCookies(recClear, true)
 	if got := len(recClear.Result().Cookies()); got != 4 {
 		t.Fatalf("expected 4 clear cookies in secure mode, got %d", got)
+	}
+
+	// Phase 6: BrowserID and QRInit cookies use __Host- on HTTPS and scoped paths on HTTP.
+	recP6 := httptest.NewRecorder()
+	SetBrowserIDCookie(recP6, "bid-123", true)
+	SetQRInitCookie(recP6, "qr-sec-456", true, 120)
+	for _, c := range recP6.Result().Cookies() {
+		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
+			t.Fatalf("secure phase6 cookie %s missing flags: %+v", c.Name, c)
+		}
+	}
+	recP6HTTP := httptest.NewRecorder()
+	SetQRInitCookie(recP6HTTP, "qr-sec-789", false, 120)
+	for _, c := range recP6HTTP.Result().Cookies() {
+		if c.Name != QRInitCookieName || c.Path != "/api/v1/auth/qr" || !c.HttpOnly || c.Secure {
+			t.Fatalf("http qr cookie unexpected: %+v", c)
+		}
 	}
 
 	_, trustedNet, _ := net.ParseCIDR("10.0.0.0/8")

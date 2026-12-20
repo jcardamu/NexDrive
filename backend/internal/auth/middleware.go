@@ -21,11 +21,16 @@ const defaultSessionIdleTimeout = 6 * time.Hour
 
 // AuthUser represents the authenticated user stored in request context.
 type AuthUser struct {
-	ID        uuid.UUID
-	SessionID uuid.UUID
-	Email     string
-	Name      string
-	Role      string
+	ID          uuid.UUID
+	SessionID   uuid.UUID
+	Email       string
+	Name        string
+	Role        string
+	MFAVerified bool
+	TOTPEnabled bool
+	Scope       string
+	ClientType  string
+	AuthMethod  string
 }
 
 // WithUser attaches AuthUser to context.
@@ -106,14 +111,16 @@ func Authenticate(jwtMgr *JWTManager, pool *pgxpool.Pool, idleTimeout ...time.Du
 			var revokedAt *time.Time
 			var absExpiresAt, lastActiveAt time.Time
 			err = pool.QueryRow(r.Context(), `
-				SELECT u.id, u.email, u.name, u.role, u.is_active,
-				       s.revoked_at, s.absolute_expires_at, s.last_active_at
+				SELECT u.id, u.email, u.name, u.role, u.is_active, u.totp_enabled,
+				       s.revoked_at, s.absolute_expires_at, s.last_active_at,
+				       s.mfa_verified, s.client_type, s.auth_method
 				FROM users u
 				JOIN user_sessions s ON s.user_id = u.id
 				WHERE u.id = $1 AND s.id = $2
 			`, uid, sid).Scan(
-				&u.ID, &u.Email, &u.Name, &u.Role, &isActive,
+				&u.ID, &u.Email, &u.Name, &u.Role, &isActive, &u.TOTPEnabled,
 				&revokedAt, &absExpiresAt, &lastActiveAt,
+				&u.MFAVerified, &u.ClientType, &u.AuthMethod,
 			)
 			if err != nil || !isActive {
 				models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or session does not exist")
@@ -144,7 +151,70 @@ func Authenticate(jwtMgr *JWTManager, pool *pgxpool.Pool, idleTimeout ...time.Du
 			}
 
 			u.SessionID = sid
+			u.Scope = claims.Scope
 			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), u)))
+		})
+	}
+}
+
+// AuthenticateOrSetup validates either a full access token/session OR a scoped 2fa_setup_only Bearer token.
+// Strictly intended ONLY for /auth/me, /auth/2fa/setup, /auth/2fa/confirm, and /auth/logout.
+func AuthenticateOrSetup(jwtMgr *JWTManager, pool *pgxpool.Pool, idleTimeout ...time.Duration) func(http.Handler) http.Handler {
+	fullAuth := Authenticate(jwtMgr, pool, idleTimeout...)
+	return func(next http.Handler) http.Handler {
+		fullHandler := fullAuth(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+				raw := strings.TrimSpace(authz[7:])
+				if setupClaims, uid, err := jwtMgr.ParseSetupToken(raw); err == nil {
+					var u AuthUser
+					var isActive bool
+					qErr := pool.QueryRow(r.Context(), `
+						SELECT id, email, name, role, is_active, totp_enabled
+						FROM users WHERE id = $1
+					`, uid).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &isActive, &u.TOTPEnabled)
+					if qErr != nil || !isActive {
+						models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or does not exist")
+						return
+					}
+					u.Scope = TokenTypSetupOnly
+					u.ClientType = setupClaims.ClientType
+					if u.ClientType == "" {
+						u.ClientType = "web"
+					}
+					u.AuthMethod = setupClaims.AuthMethod
+					if u.AuthMethod == "" {
+						u.AuthMethod = "password"
+					}
+					u.MFAVerified = false
+					next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), u)))
+					return
+				}
+			}
+			fullHandler.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireMFAVerified returns 403 MFA_REQUIRED if mandatory 2FA applies to the user and the session is not MFA-verified
+// (or if the caller only holds a scoped 2fa_setup_only token).
+func RequireMFAVerified(isMandatory func(ctx context.Context, user AuthUser) bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u, ok := UserFromContext(r.Context())
+			if !ok {
+				models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
+				return
+			}
+			if u.Scope == TokenTypSetupOnly {
+				models.WriteError(w, http.StatusForbidden, "MFA_REQUIRED", "Two-factor authentication verification is required")
+				return
+			}
+			if !u.MFAVerified && isMandatory != nil && isMandatory(r.Context(), u) {
+				models.WriteError(w, http.StatusForbidden, "MFA_REQUIRED", "Two-factor authentication verification is required")
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }

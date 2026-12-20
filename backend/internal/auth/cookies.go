@@ -3,18 +3,23 @@ package auth
 import (
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
-	AccessCookieName  = "nexdrive_access"
-	RefreshCookieName = "nexdrive_refresh"
-	PublicCookieName  = "nexdrive_pub"
-	CSRFCookieName    = "nexdrive_csrf"
+	AccessCookieName    = "nexdrive_access"
+	RefreshCookieName   = "nexdrive_refresh"
+	PublicCookieName    = "nexdrive_pub"
+	CSRFCookieName      = "nexdrive_csrf"
+	BrowserIDCookieName = "nexdrive_browser_id"
+	QRInitCookieName    = "nexdrive_qr_init"
 
-	HostAccessCookieName  = "__Host-nexdrive_access"
-	HostRefreshCookieName = "__Host-nexdrive_refresh"
-	HostPublicCookieName  = "__Host-nexdrive_pub"
-	HostCSRFCookieName    = "__Host-nexdrive_csrf"
+	HostAccessCookieName    = "__Host-nexdrive_access"
+	HostRefreshCookieName   = "__Host-nexdrive_refresh"
+	HostPublicCookieName    = "__Host-nexdrive_pub"
+	HostCSRFCookieName      = "__Host-nexdrive_csrf"
+	HostBrowserIDCookieName = "__Host-nexdrive_browser_id"
+	HostQRInitCookieName    = "__Host-nexdrive_qr_init"
 )
 
 func AccessCookieNameFor(secure bool) string {
@@ -43,6 +48,97 @@ func CSRFCookieNameFor(secure bool) string {
 		return HostCSRFCookieName
 	}
 	return CSRFCookieName
+}
+
+func BrowserIDCookieNameFor(secure bool) string {
+	if secure {
+		return HostBrowserIDCookieName
+	}
+	return BrowserIDCookieName
+}
+
+func QRInitCookieNameFor(secure bool) string {
+	if secure {
+		return HostQRInitCookieName
+	}
+	return QRInitCookieName
+}
+
+// ExtractBrowserID reads the opaque browser slot identity cookie from either variant.
+func ExtractBrowserID(r *http.Request) string {
+	for _, name := range []string{HostBrowserIDCookieName, BrowserIDCookieName} {
+		if c, err := r.Cookie(name); err == nil && strings.TrimSpace(c.Value) != "" {
+			return strings.TrimSpace(c.Value)
+		}
+	}
+	return ""
+}
+
+// SetBrowserIDCookie writes the 30-day HttpOnly SameSite=Lax browser slot identifier cookie.
+func SetBrowserIDCookie(w http.ResponseWriter, browserID string, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     BrowserIDCookieNameFor(secure),
+		Value:    browserID,
+		Path:     "/",
+		MaxAge:   int((30 * 24 * time.Hour).Seconds()),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// ExtractQRInitSecret reads the anti-QRLJacking initiator secret cookie from either variant.
+func ExtractQRInitSecret(r *http.Request) string {
+	for _, name := range []string{HostQRInitCookieName, QRInitCookieName} {
+		if c, err := r.Cookie(name); err == nil && strings.TrimSpace(c.Value) != "" {
+			return strings.TrimSpace(c.Value)
+		}
+	}
+	return ""
+}
+
+// SetQRInitCookie writes the 120s HttpOnly SameSite=Lax QR initiator binding cookie.
+func SetQRInitCookie(w http.ResponseWriter, secret string, secure bool, maxAgeSeconds int) {
+	path := "/api/v1/auth/qr"
+	if secure {
+		path = "/"
+	}
+	if maxAgeSeconds <= 0 {
+		maxAgeSeconds = 120
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     QRInitCookieNameFor(secure),
+		Value:    secret,
+		Path:     path,
+		MaxAge:   maxAgeSeconds,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// ClearQRInitCookie expires both standard and __Host- QR initiator binding cookies.
+func ClearQRInitCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     QRInitCookieName,
+		Value:    "",
+		Path:     "/api/v1/auth/qr",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	if secure {
+		http.SetCookie(w, &http.Cookie{
+			Name:     HostQRInitCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 // ExtractRefreshToken reads the refresh token cookie from either __Host- or standard variant.

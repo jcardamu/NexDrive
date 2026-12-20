@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
@@ -24,6 +27,7 @@ import (
 	"github.com/nexdrive/backend/internal/events"
 	"github.com/nexdrive/backend/internal/handlers"
 	"github.com/nexdrive/backend/internal/jobs"
+	"github.com/nexdrive/backend/internal/mailer"
 	"github.com/nexdrive/backend/internal/office"
 	"github.com/nexdrive/backend/internal/permissions"
 	"github.com/nexdrive/backend/internal/security"
@@ -40,6 +44,10 @@ func main() {
 			os.Exit(runHealthcheckCLI(os.Args[2:]))
 		case "unlock":
 			os.Exit(runUnlockCLI(os.Args[2:]))
+		case "reset-2fa":
+			os.Exit(runReset2FACLI(os.Args[2:]))
+		case "reset-password":
+			os.Exit(runResetPasswordCLI(os.Args[2:]))
 		case "office-controller":
 			ctrlCtx, ctrlStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer ctrlStop()
@@ -209,6 +217,14 @@ func main() {
 
 		jwtMgr := auth.NewJWTManager(cfg.JWTSecret)
 		officeSvc := office.NewService(cfg, pool, rdb, store, permEval, evtPub, auditLogger)
+		smtpMailer := mailer.New(mailer.Config{
+			Host:    cfg.SMTPHost,
+			Port:    cfg.SMTPPort,
+			User:    cfg.SMTPUser,
+			Pass:    cfg.SMTPPass,
+			From:    cfg.SMTPFrom,
+			TLSMode: cfg.SMTPTLSMode,
+		})
 		h := &handlers.Handler{
 			Cfg:         cfg,
 			Pool:        pool,
@@ -227,6 +243,7 @@ func main() {
 			TOTP:        totpSvc,
 			Passwords:   passwordPolicy,
 			Office:      officeSvc,
+			Mailer:      smtpMailer,
 		}
 
 		httpServer = &http.Server{
@@ -441,6 +458,217 @@ func runUnlockCLI(args []string) int {
 
 	fmt.Printf("Unlocked %d lockout(s) (scope=%s target=%s)\n", cleared, scope, target)
 	return 0
+}
+
+func runReset2FACLI(args []string) int {
+	fs := flag.NewFlagSet("reset-2fa", flag.ContinueOnError)
+	var userFlag string
+	fs.StringVar(&userFlag, "user", "", "Email or UUID of the user whose 2FA should be reset")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	target := strings.TrimSpace(userFlag)
+	if target == "" {
+		fmt.Fprintln(os.Stderr, "Usage: nexdrive reset-2fa --user <email_or_id>")
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := database.ConnectWithOptions(ctx, cfg.PostgresDSN(), database.PoolOptions{
+		MaxConns:        2,
+		MinConns:        0,
+		MaxConnIdleTime: 30 * time.Second,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Database connection failed: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start transaction: %v\n", err)
+		return 1
+	}
+	defer tx.Rollback(ctx)
+
+	userID, email, err := resolveUserCLI(ctx, tx, target)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "User not found (%s): %v\n", target, err)
+		return 1
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE users
+		SET totp_enabled = FALSE,
+		    totp_secret_enc = NULL,
+		    totp_pending_secret_enc = NULL,
+		    totp_last_used_step = NULL,
+		    updated_at = NOW()
+		WHERE id = $1
+	`, userID); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to reset 2FA: %v\n", err)
+		return 1
+	}
+	_, _ = tx.Exec(ctx, `DELETE FROM user_recovery_codes WHERE user_id = $1`, userID)
+	_, _ = tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+	_, _ = tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+
+	if err := tx.Commit(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to commit 2FA reset: %v\n", err)
+		return 1
+	}
+
+	audit := security.NewAuditLogger(pool, nil)
+	_ = audit.Log(ctx, security.AuditEvent{
+		Timestamp:      time.Now().UTC(),
+		Severity:       security.SeverityCritical,
+		EventType:      security.EventMFAResetCLI,
+		ActorUserID:    &userID,
+		TargetResource: "user:" + userID.String(),
+		IPAddress:      "127.0.0.1",
+		UserAgent:      "nexdrive-cli",
+		Metadata: map[string]any{
+			"via":   "cli",
+			"email": email,
+		},
+	})
+
+	fmt.Printf("2FA reset and all sessions revoked for %s (%s). User must re-enroll on next login.\n", email, userID)
+	return 0
+}
+
+func runResetPasswordCLI(args []string) int {
+	fs := flag.NewFlagSet("reset-password", flag.ContinueOnError)
+	var userFlag string
+	var passFlag string
+	var passStdin bool
+	fs.StringVar(&userFlag, "user", "", "Email or UUID of the user whose password should be reset")
+	fs.StringVar(&passFlag, "password", "", "New password (prefer --password-stdin to avoid shell history exposure)")
+	fs.BoolVar(&passStdin, "password-stdin", false, "Read new password from stdin")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	target := strings.TrimSpace(userFlag)
+	if target == "" {
+		fmt.Fprintln(os.Stderr, "Usage: nexdrive reset-password --user <email_or_id> [--password-stdin]")
+		return 2
+	}
+
+	newPass := passFlag
+	if passStdin || newPass == "" {
+		reader := bufio.NewReader(os.Stdin)
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			fmt.Fprintf(os.Stderr, "Failed to read password from stdin: %v\n", err)
+			return 1
+		}
+		newPass = strings.TrimRight(line, "\r\n")
+	}
+	if newPass == "" {
+		fmt.Fprintln(os.Stderr, "Password cannot be empty")
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
+		return 1
+	}
+	auth.ConfigureArgon2Concurrency(cfg.Argon2MaxConcurrency)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pool, err := database.ConnectWithOptions(ctx, cfg.PostgresDSN(), database.PoolOptions{
+		MaxConns:        2,
+		MinConns:        0,
+		MaxConnIdleTime: 30 * time.Second,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Database connection failed: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start transaction: %v\n", err)
+		return 1
+	}
+	defer tx.Rollback(ctx)
+
+	userID, email, name, err := resolveUserWithNameCLI(ctx, tx, target)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "User not found (%s): %v\n", target, err)
+		return 1
+	}
+
+	policy := security.NewPasswordPolicy(cfg.PasswordMinLength)
+	if err := policy.Validate(newPass, email, name, cfg.PasswordMinLength); err != nil {
+		fmt.Fprintf(os.Stderr, "Password policy error: %v\n", err)
+		return 2
+	}
+	hash, err := auth.HashPassword(newPass)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Password hashing failed: %v\n", err)
+		return 1
+	}
+
+	// NEVER modify totp_enabled or TOTP secrets!
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`, userID, hash); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to update password: %v\n", err)
+		return 1
+	}
+	_, _ = tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+	_, _ = tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+
+	if err := tx.Commit(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to commit password reset: %v\n", err)
+		return 1
+	}
+
+	audit := security.NewAuditLogger(pool, nil)
+	_ = audit.Log(ctx, security.AuditEvent{
+		Timestamp:      time.Now().UTC(),
+		Severity:       security.SeverityCritical,
+		EventType:      security.EventPasswordResetCLI,
+		ActorUserID:    &userID,
+		TargetResource: "user:" + userID.String(),
+		IPAddress:      "127.0.0.1",
+		UserAgent:      "nexdrive-cli",
+		Metadata: map[string]any{
+			"via":   "cli",
+			"email": email,
+		},
+	})
+
+	fmt.Printf("Password reset and all sessions revoked for %s (%s). 2FA status unchanged.\n", email, userID)
+	return 0
+}
+
+func resolveUserCLI(ctx context.Context, tx pgx.Tx, target string) (uuid.UUID, string, error) {
+	uid, email, _, err := resolveUserWithNameCLI(ctx, tx, target)
+	return uid, email, err
+}
+
+func resolveUserWithNameCLI(ctx context.Context, tx pgx.Tx, target string) (uuid.UUID, string, string, error) {
+	var userID uuid.UUID
+	var email, name string
+	if parsed, err := uuid.Parse(target); err == nil {
+		err = tx.QueryRow(ctx, `SELECT id, email, name FROM users WHERE id = $1`, parsed).Scan(&userID, &email, &name)
+		return userID, email, name, err
+	}
+	err := tx.QueryRow(ctx, `SELECT id, email, name FROM users WHERE LOWER(email) = LOWER($1)`, strings.ToLower(target)).Scan(&userID, &email, &name)
+	return userID, email, name, err
 }
 
 func retryStartup(ctx context.Context, name string, maxAttempts int, delay time.Duration, fn func() error) error {

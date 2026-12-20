@@ -181,7 +181,8 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	var email, name, role, passHash string
+	var email, name, role string
+	var passHash *string
 	var isActive bool
 	var quota *int64
 	err = tx.QueryRow(r.Context(), `
@@ -249,7 +250,7 @@ func (h *Handler) UpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusInternalServerError, "HASH_ERROR", "Failed to hash password")
 			return
 		}
-		passHash = hVal
+		passHash = &hVal
 		passwordChanged = true
 	}
 

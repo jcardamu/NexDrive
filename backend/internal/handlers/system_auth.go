@@ -124,6 +124,7 @@ func (h *Handler) PostSetup(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create admin user")
 		return
 	}
+	user.HasPassword = true
 
 	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO spaces (id, name, slug, type, owner_id, storage_quota_bytes)
@@ -133,7 +134,29 @@ func (h *Handler) PostSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authResp, err := h.issueTokensTx(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{})
+	if h.requires2FASetup(r.Context(), tx, user) {
+		setupTok, err := h.JWT.GenerateSetupToken(user.ID, user.Email, "setup", "web")
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue 2FA setup token")
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit setup")
+			return
+		}
+		models.WriteJSON(w, http.StatusCreated, models.Mandatory2FASetupResponse{
+			MFASetupRequired: true,
+			SetupToken:       setupTok,
+			ExpiresIn:        int(auth.SetupTokenTTL.Seconds()),
+			User:             &models.UserSummary{ID: user.ID, Email: user.Email, Name: user.Name},
+		})
+		return
+	}
+
+	authResp, err := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+		ClientType: "web",
+		AuthMethod: "setup",
+	})
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue session tokens")
 		return
@@ -210,6 +233,7 @@ func (h *Handler) PostAuthRegister(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create user")
 		return
 	}
+	user.HasPassword = true
 
 	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO spaces (id, name, slug, type, owner_id, storage_quota_bytes)
@@ -219,7 +243,29 @@ func (h *Handler) PostAuthRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authResp, err := h.issueTokensTx(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{})
+	if h.requires2FASetup(r.Context(), tx, user) {
+		setupTok, err := h.JWT.GenerateSetupToken(user.ID, user.Email, "register", "web")
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue 2FA setup token")
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit registration")
+			return
+		}
+		models.WriteJSON(w, http.StatusCreated, models.Mandatory2FASetupResponse{
+			MFASetupRequired: true,
+			SetupToken:       setupTok,
+			ExpiresIn:        int(auth.SetupTokenTTL.Seconds()),
+			User:             &models.UserSummary{ID: user.ID, Email: user.Email, Name: user.Name},
+		})
+		return
+	}
+
+	authResp, err := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+		ClientType: "web",
+		AuthMethod: "register",
+	})
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue session tokens")
 		return
@@ -257,8 +303,10 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	clientType := h.normalizeClientType(req.ClientType)
+
 	var user models.User
-	var passwordHash string
+	var passwordHash *string
 	err := h.Pool.QueryRow(r.Context(), `
 		SELECT id, email, name, password_hash, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
 		FROM users
@@ -268,16 +316,20 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled, &user.CreatedAt, &user.UpdatedAt,
 	)
 
-	// Anti-enumeration: always perform Argon2id password verification even when email does not exist,
-	// and verify password BEFORE checking IsActive so disabled accounts do not leak status.
+	// Anti-enumeration: always perform Argon2id password verification even when email does not exist
+	// or account is OAuth-only (password_hash IS NULL), and verify password BEFORE checking IsActive.
 	var verified bool
 	var actorID *uuid.UUID
-	if err != nil {
+	if err != nil || passwordHash == nil || *passwordHash == "" {
 		_, _ = auth.VerifyPassword(req.Password, dummyArgon2idHash)
 		verified = false
+		if err == nil {
+			actorID = &user.ID
+		}
 	} else {
 		actorID = &user.ID
-		ok, vErr := auth.VerifyPassword(req.Password, passwordHash)
+		user.HasPassword = true
+		ok, vErr := auth.VerifyPassword(req.Password, *passwordHash)
 		verified = (vErr == nil && ok && user.IsActive)
 	}
 
@@ -310,7 +362,7 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 	// If user has 2FA enabled, issue short-lived challenge token without creating a session yet.
 	if user.TOTPEnabled {
-		challengeTok, err := h.JWT.GenerateChallengeToken(user.ID)
+		challengeTok, err := h.JWT.GenerateChallengeToken(user.ID, "password", clientType)
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to create 2FA challenge")
 			return
@@ -327,6 +379,22 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 		_ = h.Lockout.ResetLogin(r.Context(), email, clientIP)
 	}
 
+	// Enforce mandatory 2FA: never issue a full session before TOTP setup is verified.
+	if h.requires2FASetup(r.Context(), h.Pool, user) {
+		setupTok, err := h.JWT.GenerateSetupToken(user.ID, user.Email, "password", clientType)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to create 2FA setup token")
+			return
+		}
+		models.WriteJSON(w, http.StatusOK, models.Mandatory2FASetupResponse{
+			MFASetupRequired: true,
+			SetupToken:       setupTok,
+			ExpiresIn:        int(auth.SetupTokenTTL.Seconds()),
+			User:             &models.UserSummary{ID: user.ID, Email: user.Email, Name: user.Name},
+		})
+		return
+	}
+
 	tx, err := h.Pool.Begin(r.Context())
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start session")
@@ -334,7 +402,10 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	authResp, err := h.issueTokensTx(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{})
+	authResp, err := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+		ClientType: clientType,
+		AuthMethod: "password",
+	})
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue tokens")
 		return
@@ -345,15 +416,26 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.auditLog(r.Context(), r, security.SeverityInfo, security.EventLoginSuccess, &user.ID, "user:"+user.ID.String(), map[string]any{
-		"2fa": false,
+		"2fa":         false,
+		"client_type": clientType,
 	})
 	models.WriteJSON(w, http.StatusOK, authResp)
 }
 
 func (h *Handler) PostAuthRefresh(w http.ResponseWriter, r *http.Request) {
+	var bodyReq models.RefreshTokenRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = models.DecodeJSON(w, r, &bodyReq)
+	}
+
 	rawRefresh := auth.ExtractRefreshToken(r)
+	fromBody := false
+	if rawRefresh == "" && h.Cfg != nil && h.Cfg.EnableMobileAPI && strings.TrimSpace(bodyReq.RefreshToken) != "" {
+		rawRefresh = strings.TrimSpace(bodyReq.RefreshToken)
+		fromBody = true
+	}
 	if rawRefresh == "" {
-		models.WriteError(w, http.StatusUnauthorized, "MISSING_REFRESH_TOKEN", "Refresh cookie is missing")
+		models.WriteError(w, http.StatusUnauthorized, "MISSING_REFRESH_TOKEN", "Refresh cookie or token is missing")
 		return
 	}
 	tokenHash := auth.HashToken(rawRefresh)
@@ -433,12 +515,16 @@ func (h *Handler) PostAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	var sessRevokedAt *time.Time
 	var absExpiresAt, lastActiveAt time.Time
 	var sessFamilyID uuid.UUID
+	var sessMFAVerified bool
+	var sessClientType, sessAuthMethod string
 	err = tx.QueryRow(r.Context(), `
-		SELECT family_id, revoked_at, absolute_expires_at, last_active_at
+		SELECT family_id, revoked_at, absolute_expires_at, last_active_at,
+		       mfa_verified, client_type, auth_method
 		FROM user_sessions
 		WHERE id = $1
 		FOR UPDATE
-	`, *sessionID).Scan(&sessFamilyID, &sessRevokedAt, &absExpiresAt, &lastActiveAt)
+	`, *sessionID).Scan(&sessFamilyID, &sessRevokedAt, &absExpiresAt, &lastActiveAt,
+		&sessMFAVerified, &sessClientType, &sessAuthMethod)
 	if err != nil {
 		_, _ = tx.Exec(r.Context(), `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, tokenID)
 		_ = tx.Commit(r.Context())
@@ -464,11 +550,15 @@ func (h *Handler) PostAuthRefresh(w http.ResponseWriter, r *http.Request) {
 
 	var user models.User
 	err = tx.QueryRow(r.Context(), `
-		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
+		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled,
+		       (password_hash IS NOT NULL AND password_hash <> ''),
+		       EXISTS(SELECT 1 FROM user_security_pins p WHERE p.user_id = users.id),
+		       created_at, updated_at
 		FROM users WHERE id = $1
 	`, userID).Scan(
 		&user.ID, &user.Email, &user.Name, &user.Role, &user.IsActive,
-		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled, &user.CreatedAt, &user.UpdatedAt,
+		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled,
+		&user.HasPassword, &user.HasSecurityPIN, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil || !user.IsActive {
 		_, _ = tx.Exec(r.Context(), `UPDATE user_sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL`, *sessionID)
@@ -478,8 +568,18 @@ func (h *Handler) PostAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Preserve existing sessionID, familyID, and absolute_expires_at on rotation!
-	authResp, err := h.issueTokensTx(r.Context(), tx, w, r, user, *sessionID, sessFamilyID, absExpiresAt)
+	effectiveClientType := sessClientType
+	if fromBody || h.normalizeClientType(bodyReq.ClientType) == "mobile" {
+		effectiveClientType = h.normalizeClientType("mobile")
+	}
+
+	// Preserve existing sessionID, familyID, mfa_verified, auth_method, and absolute_expires_at on rotation!
+	authResp, err := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, *sessionID, sessFamilyID, absExpiresAt, issueTokenOptions{
+		ClientType:   effectiveClientType,
+		AuthMethod:   sessAuthMethod,
+		MFAVerified:  sessMFAVerified,
+		SkipSlotLink: true,
+	})
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue rotated tokens")
 		return
@@ -559,7 +659,8 @@ func (h *Handler) PatchAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var currentEmail, currentName, currentHash string
+	var currentEmail, currentName string
+	var currentHash *string
 	err := h.Pool.QueryRow(r.Context(), `SELECT email, name, password_hash FROM users WHERE id = $1`, u.ID).Scan(&currentEmail, &currentName, &currentHash)
 	if err != nil {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "User not found")
@@ -579,14 +680,23 @@ func (h *Handler) PatchAuthMe(w http.ResponseWriter, r *http.Request) {
 	newHash := currentHash
 	passwordChanged := false
 	if req.NewPassword != nil {
-		if req.CurrentPassword == nil || *req.CurrentPassword == "" {
-			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "current_password is required when changing password")
-			return
-		}
-		ok, err := auth.VerifyPassword(*req.CurrentPassword, currentHash)
-		if err != nil || !ok {
-			models.WriteError(w, http.StatusUnauthorized, "INVALID_PASSWORD", "Current password is incorrect")
-			return
+		if currentHash != nil && *currentHash != "" {
+			if req.CurrentPassword == nil || *req.CurrentPassword == "" {
+				models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "current_password is required when changing password")
+				return
+			}
+			ok, err := auth.VerifyPassword(*req.CurrentPassword, *currentHash)
+			if err != nil || !ok {
+				models.WriteError(w, http.StatusUnauthorized, "INVALID_PASSWORD", "Current password is incorrect")
+				return
+			}
+		} else {
+			// OAuth-only account setting a first password requires active Sudo Mode.
+			sudoOK, sErr := h.requireSudoMode(r.Context(), u.SessionID)
+			if sErr != nil || !sudoOK {
+				models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Recent 2FA verification (Sudo Mode) is required to set a password")
+				return
+			}
 		}
 		if err := h.validatePasswordPolicy(*req.NewPassword, currentEmail, newName); err != nil {
 			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
@@ -597,7 +707,7 @@ func (h *Handler) PatchAuthMe(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusInternalServerError, "HASH_ERROR", "Failed to hash password")
 			return
 		}
-		newHash = hVal
+		newHash = &hVal
 		passwordChanged = true
 	}
 
@@ -653,6 +763,20 @@ func (h *Handler) PatchAuthMe(w http.ResponseWriter, r *http.Request) {
 	models.WriteJSON(w, http.StatusOK, user)
 }
 
+type issueTokenOptions struct {
+	ClientType   string
+	AuthMethod   string
+	MFAVerified  bool
+	SkipSlotLink bool
+}
+
+func (h *Handler) normalizeClientType(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "mobile") && h.Cfg != nil && h.Cfg.EnableMobileAPI {
+		return "mobile"
+	}
+	return "web"
+}
+
 func (h *Handler) issueTokensTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -663,11 +787,34 @@ func (h *Handler) issueTokensTx(
 	existingFamilyID uuid.UUID,
 	existingAbsExp time.Time,
 ) (models.AuthResponse, error) {
+	return h.issueTokensTxWithOpts(ctx, tx, w, r, user, existingSessionID, existingFamilyID, existingAbsExp, issueTokenOptions{
+		ClientType: "web",
+		AuthMethod: "password",
+	})
+}
+
+func (h *Handler) issueTokensTxWithOpts(
+	ctx context.Context,
+	tx pgx.Tx,
+	w http.ResponseWriter,
+	r *http.Request,
+	user models.User,
+	existingSessionID uuid.UUID,
+	existingFamilyID uuid.UUID,
+	existingAbsExp time.Time,
+	opts issueTokenOptions,
+) (models.AuthResponse, error) {
 	now := time.Now().UTC()
 	sessionID := existingSessionID
 	familyID := existingFamilyID
 	absExp := existingAbsExp
 	isNewSession := (sessionID == uuid.Nil)
+
+	clientType := h.normalizeClientType(opts.ClientType)
+	authMethod := strings.TrimSpace(opts.AuthMethod)
+	if authMethod == "" {
+		authMethod = "password"
+	}
 
 	if isNewSession {
 		sessionID = uuid.New()
@@ -676,7 +823,12 @@ func (h *Handler) issueTokensTx(
 	}
 
 	accessTTL := h.accessTokenTTL()
-	accessTok, err := h.JWT.GenerateAccessTokenWithTTL(user.ID, user.Role, user.Email, accessTTL, sessionID)
+	accessTok, err := h.JWT.GenerateAccessTokenWithOptions(user.ID, user.Role, user.Email, auth.AccessTokenOptions{
+		SessionID:   sessionID,
+		TTL:         accessTTL,
+		MFAVerified: opts.MFAVerified,
+		ClientType:  clientType,
+	})
 	if err != nil {
 		return models.AuthResponse{}, err
 	}
@@ -698,9 +850,10 @@ func (h *Handler) issueTokensTx(
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO user_sessions (
 				id, user_id, family_id, refresh_token_hash, ip_address, user_agent,
-				created_at, last_active_at, absolute_expires_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
-		`, sessionID, user.ID, familyID, hashRefresh, ip, ua, now, absExp); err != nil {
+				created_at, last_active_at, absolute_expires_at,
+				mfa_verified, client_type, auth_method
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11)
+		`, sessionID, user.ID, familyID, hashRefresh, ip, ua, now, absExp, opts.MFAVerified, clientType, authMethod); err != nil {
 			return models.AuthResponse{}, err
 		}
 	} else {
@@ -720,13 +873,23 @@ func (h *Handler) issueTokensTx(
 		return models.AuthResponse{}, err
 	}
 
-	refreshMaxAge := int(absExp.Sub(now).Seconds())
-	if refreshMaxAge < 1 {
-		refreshMaxAge = 1
-	}
-	auth.SetAuthCookies(w, accessTok, rawRefresh, h.Cfg.CookieSecure, refreshMaxAge)
-	if csrfTok, err := security.GenerateCSRFToken(); err == nil {
-		auth.SetCSRFCookie(w, csrfTok, h.Cfg.CookieSecure)
+	var returnedRefresh string
+	if clientType == "mobile" {
+		returnedRefresh = rawRefresh
+	} else {
+		refreshMaxAge := int(absExp.Sub(now).Seconds())
+		if refreshMaxAge < 1 {
+			refreshMaxAge = 1
+		}
+		auth.SetAuthCookies(w, accessTok, rawRefresh, h.Cfg.CookieSecure, refreshMaxAge)
+		if csrfTok, err := security.GenerateCSRFToken(); err == nil {
+			auth.SetCSRFCookie(w, csrfTok, h.Cfg.CookieSecure)
+		}
+		if isNewSession && !opts.SkipSlotLink {
+			if err := h.attachBrowserSlotTx(ctx, tx, w, r, sessionID, user.ID); err != nil {
+				return models.AuthResponse{}, err
+			}
+		}
 	}
 
 	idleTimeoutAt := now.Add(h.sessionIdleTimeout())
@@ -741,6 +904,10 @@ func (h *Handler) issueTokensTx(
 		Requires2FASetup: requires2FASetup,
 		SessionExpiresAt: &absExpCopy,
 		IdleTimeoutAt:    &idleTimeoutAt,
+		RefreshToken:     returnedRefresh,
+		MFAVerified:      opts.MFAVerified,
+		ClientType:       clientType,
+		AuthMethod:       authMethod,
 	}, nil
 }
 
@@ -780,13 +947,13 @@ func (h *Handler) sessionIdleTimeout() time.Duration {
 	return 6 * time.Hour
 }
 
-func (h *Handler) requires2FASetup(ctx context.Context, q interface {
+func (h *Handler) is2FAMandatoryForRole(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, user models.User) bool {
-	if user.TOTPEnabled {
-		return false
+}, role string) bool {
+	if h.Cfg != nil && h.Cfg.Require2FAAllUsers {
+		return true
 	}
-	if h.Cfg != nil && h.Cfg.Require2FAForAdmins && user.Role == "admin" {
+	if h.Cfg != nil && h.Cfg.Require2FAForAdmins && role == "admin" {
 		return true
 	}
 	var reqAdmins, reqAll bool
@@ -797,21 +964,34 @@ func (h *Handler) requires2FASetup(ctx context.Context, q interface {
 		if reqAll {
 			return true
 		}
-		if reqAdmins && user.Role == "admin" {
+		if reqAdmins && role == "admin" {
 			return true
 		}
 	}
 	return false
 }
 
+func (h *Handler) requires2FASetup(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, user models.User) bool {
+	if user.TOTPEnabled {
+		return false
+	}
+	return h.is2FAMandatoryForRole(ctx, q, user.Role)
+}
+
 func (h *Handler) loadUserByID(ctx context.Context, id uuid.UUID) (models.User, error) {
 	var user models.User
 	err := h.Pool.QueryRow(ctx, `
-		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
+		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled,
+		       (password_hash IS NOT NULL AND password_hash <> ''),
+		       EXISTS(SELECT 1 FROM user_security_pins p WHERE p.user_id = users.id),
+		       created_at, updated_at
 		FROM users WHERE id = $1
 	`, id).Scan(
 		&user.ID, &user.Email, &user.Name, &user.Role, &user.IsActive,
-		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled, &user.CreatedAt, &user.UpdatedAt,
+		&user.StorageQuotaBytes, &user.StorageUsedBytes, &user.TOTPEnabled,
+		&user.HasPassword, &user.HasSecurityPIN, &user.CreatedAt, &user.UpdatedAt,
 	)
 	return user, err
 }

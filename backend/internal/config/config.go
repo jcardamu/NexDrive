@@ -37,6 +37,25 @@ type Config struct {
 	LockoutDurationMinutes  int
 	PasswordMinLength       int
 	Require2FAForAdmins     bool
+	Require2FAAllUsers      bool
+	QRLoginEnabled          bool
+	EnableMobileAPI         bool
+	MobileAllowedOrigins    []string
+	OAuthGoogleClientID     string
+	OAuthGoogleClientSecret string
+	OAuthGitHubClientID     string
+	OAuthGitHubClientSecret string
+	OAuthAutoRegister       bool
+	OAuthLinkByVerifiedEmail bool
+	OAuthAllowedEmails      []string
+	OAuthAllowedDomains     []string
+	OAuthRedirectBaseURL    string
+	SMTPHost                string
+	SMTPPort                int
+	SMTPUser                string
+	SMTPPass                string
+	SMTPFrom                string
+	SMTPTLSMode             string
 	SecurityWebhookURL      string
 	SecurityWebhookFormat   string
 	SecurityWebhookToken    string
@@ -184,6 +203,41 @@ func Load() (*Config, error) {
 	require2FAForAdmins, err := parseBoolEnv("REQUIRE_2FA_FOR_ADMINS", false)
 	if err != nil {
 		return nil, err
+	}
+	require2FAAllUsers, err := parseBoolEnv("REQUIRE_2FA_ALL_USERS", true)
+	if err != nil {
+		return nil, err
+	}
+	qrLoginEnabled, err := parseBoolEnv("QR_LOGIN_ENABLED", true)
+	if err != nil {
+		return nil, err
+	}
+	enableMobileAPI, err := parseBoolEnv("ENABLE_MOBILE_API", true)
+	if err != nil {
+		return nil, err
+	}
+	mobileAllowedOrigins := parseCSVList(getEnv("MOBILE_ALLOWED_ORIGINS", "capacitor://localhost,http://localhost,https://localhost"), false)
+	oauthAutoRegister, err := parseBoolEnv("OAUTH_AUTO_REGISTER", false)
+	if err != nil {
+		return nil, err
+	}
+	oauthLinkByVerifiedEmail, err := parseBoolEnv("OAUTH_LINK_BY_VERIFIED_EMAIL", true)
+	if err != nil {
+		return nil, err
+	}
+	oauthAllowedEmails := parseCSVList(os.Getenv("OAUTH_ALLOWED_EMAILS"), true)
+	oauthAllowedDomains := parseCSVList(os.Getenv("OAUTH_ALLOWED_DOMAINS"), true)
+	oauthRedirectBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("OAUTH_REDIRECT_BASE_URL")), "/")
+
+	smtpPort, err := parseIntEnv("SMTP_PORT", 587, 1, 65535)
+	if err != nil {
+		return nil, err
+	}
+	smtpTLSMode := strings.ToLower(strings.TrimSpace(getEnv("SMTP_TLS_MODE", "starttls")))
+	switch smtpTLSMode {
+	case "starttls", "tls", "none":
+	default:
+		return nil, fmt.Errorf("SMTP_TLS_MODE must be one of starttls, tls, none; got %q", smtpTLSMode)
 	}
 
 	webhookFormat := strings.ToLower(strings.TrimSpace(getEnv("SECURITY_WEBHOOK_FORMAT", "generic")))
@@ -339,6 +393,25 @@ func Load() (*Config, error) {
 		LockoutDurationMinutes:  lockoutDurationMinutes,
 		PasswordMinLength:       passwordMinLength,
 		Require2FAForAdmins:     require2FAForAdmins,
+		Require2FAAllUsers:      require2FAAllUsers,
+		QRLoginEnabled:          qrLoginEnabled,
+		EnableMobileAPI:         enableMobileAPI,
+		MobileAllowedOrigins:    mobileAllowedOrigins,
+		OAuthGoogleClientID:     strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_CLIENT_ID")),
+		OAuthGoogleClientSecret: strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_CLIENT_SECRET")),
+		OAuthGitHubClientID:     strings.TrimSpace(os.Getenv("OAUTH_GITHUB_CLIENT_ID")),
+		OAuthGitHubClientSecret: strings.TrimSpace(os.Getenv("OAUTH_GITHUB_CLIENT_SECRET")),
+		OAuthAutoRegister:       oauthAutoRegister,
+		OAuthLinkByVerifiedEmail: oauthLinkByVerifiedEmail,
+		OAuthAllowedEmails:      oauthAllowedEmails,
+		OAuthAllowedDomains:     oauthAllowedDomains,
+		OAuthRedirectBaseURL:    oauthRedirectBaseURL,
+		SMTPHost:                strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:                smtpPort,
+		SMTPUser:                strings.TrimSpace(os.Getenv("SMTP_USER")),
+		SMTPPass:                os.Getenv("SMTP_PASS"),
+		SMTPFrom:                strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		SMTPTLSMode:             smtpTLSMode,
 		SecurityWebhookURL:      strings.TrimSpace(os.Getenv("SECURITY_WEBHOOK_URL")),
 		SecurityWebhookFormat:   webhookFormat,
 		SecurityWebhookToken:    strings.TrimSpace(os.Getenv("SECURITY_WEBHOOK_TOKEN")),
@@ -414,6 +487,57 @@ func (c *Config) buildPostgresURL(scheme string) string {
 // RedisAddr returns host:port for Redis connections.
 func (c *Config) RedisAddr() string {
 	return net.JoinHostPort(c.RedisHost, c.RedisPort)
+}
+
+// SMTPConfigured reports whether optional SMTP password-reset delivery is configured.
+func (c *Config) SMTPConfigured() bool {
+	return c != nil && strings.TrimSpace(c.SMTPHost) != "" && strings.TrimSpace(c.SMTPFrom) != ""
+}
+
+// EnabledOAuthProviders returns the list of OAuth2 providers that have both client ID and secret configured.
+func (c *Config) EnabledOAuthProviders() []string {
+	if c == nil {
+		return []string{}
+	}
+	providers := make([]string, 0, 2)
+	if strings.TrimSpace(c.OAuthGoogleClientID) != "" && strings.TrimSpace(c.OAuthGoogleClientSecret) != "" {
+		providers = append(providers, "google")
+	}
+	if strings.TrimSpace(c.OAuthGitHubClientID) != "" && strings.TrimSpace(c.OAuthGitHubClientSecret) != "" {
+		providers = append(providers, "github")
+	}
+	return providers
+}
+
+// OAuthCallbackBaseURL returns the base URL used to build OAuth2 callback URLs.
+func (c *Config) OAuthCallbackBaseURL() string {
+	if c == nil {
+		return ""
+	}
+	if strings.TrimSpace(c.OAuthRedirectBaseURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(c.OAuthRedirectBaseURL), "/")
+	}
+	return strings.TrimRight(strings.TrimSpace(c.PublicURL), "/")
+}
+
+func parseCSVList(raw string, lower bool) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if lower {
+			item = strings.ToLower(item)
+		}
+		if _, dup := seen[item]; dup {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return out
 }
 
 func getEnv(key, fallback string) string {

@@ -709,7 +709,8 @@ func (h *Handler) authorizeUploadSession(w http.ResponseWriter, r *http.Request)
 			return out, false
 		}
 		var isActive bool
-		if err := h.Pool.QueryRow(r.Context(), `SELECT is_active FROM users WHERE id = $1`, *out.UserID).Scan(&isActive); err != nil || !isActive {
+		var userRole string
+		if err := h.Pool.QueryRow(r.Context(), `SELECT is_active, role FROM users WHERE id = $1`, *out.UserID).Scan(&isActive, &userRole); err != nil || !isActive {
 			models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or does not exist")
 			return out, false
 		}
@@ -726,17 +727,21 @@ func (h *Handler) authorizeUploadSession(w http.ResponseWriter, r *http.Request)
 		if h.Cfg != nil && h.Cfg.SessionIdleTimeoutHours > 0 {
 			idleSeconds = int64(h.Cfg.SessionIdleTimeoutHours) * 3600
 		}
-		var sessionValid bool
+		var mfaVerified bool
 		err = h.Pool.QueryRow(r.Context(), `
-			SELECT EXISTS(
-				SELECT 1 FROM user_sessions
-				WHERE id = $1
-				  AND user_id = $2
-				  AND revoked_at IS NULL
-				  AND absolute_expires_at > NOW()
-				  AND last_active_at + ($3 * INTERVAL '1 second') > NOW()
-			)
-		`, sid, *out.UserID, idleSeconds).Scan(&sessionValid)
+			SELECT mfa_verified
+			FROM user_sessions
+			WHERE id = $1
+			  AND user_id = $2
+			  AND revoked_at IS NULL
+			  AND absolute_expires_at > NOW()
+			  AND last_active_at + ($3 * INTERVAL '1 second') > NOW()
+		`, sid, *out.UserID, idleSeconds).Scan(&mfaVerified)
+		sessionValid := err == nil
+		if sessionValid && !mfaVerified && h.is2FAMandatoryForRole(r.Context(), h.Pool, userRole) {
+			models.WriteError(w, http.StatusForbidden, "MFA_REQUIRED", "Two-factor authentication verification is required")
+			return out, false
+		}
 		if err != nil || !sessionValid {
 			models.WriteError(w, http.StatusUnauthorized, "SESSION_EXPIRED", "Session has been revoked or expired")
 			return out, false
