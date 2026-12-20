@@ -33,7 +33,7 @@ EXPOSE 8080
 
 USER 1000:1000
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=5 \
-  CMD wget -qO- "http://127.0.0.1:${APP_PORT:-8080}/api/v1/health" >/dev/null || exit 1
+HEALTHCHECK --interval=45s --timeout=5s --start-period=15s --retries=5 \
+  CMD ["/usr/local/bin/nexdrive", "healthcheck", "--url", "http://127.0.0.1:8080/api/v1/health"]
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

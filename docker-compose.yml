@@ -1,7 +1,38 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *default-logging
+    command:
+      - postgres
+      - -c
+      - max_connections=40
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_buffers=4MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_min_duration_statement=500
     environment:
       TZ: ${TZ:-UTC}
       POSTGRES_USER: ${POSTGRES_USER:-nexdrive}
@@ -13,12 +44,13 @@ services:
       - nexdrive_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 5s
+      interval: 45s
       timeout: 5s
-      retries: 10
+      retries: 5
       start_period: 10s
-    mem_limit: 1024m
-    cpus: 1.0
+    cpu_shares: 1024
+    mem_limit: ${POSTGRES_MEM_LIMIT:-384m}
+    cpus: ${POSTGRES_CPUS:-1.0}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -33,18 +65,26 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *default-logging
     command:
       - sh
       - -c
-      - >
-        if [ -n "$$REDIS_PASSWORD" ]; then
-          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD";
+      - |
+        set -- --maxmemory "$${REDIS_MAXMEMORY:-64mb}" --maxmemory-policy noeviction
+        if [ "$${REDIS_APPENDONLY:-no}" = "yes" ]; then
+          set -- "$$@" --appendonly yes --appendfsync everysec --save ""
         else
-          exec redis-server --appendonly yes;
+          set -- "$$@" --appendonly no --save 300 10
         fi
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          set -- "$$@" --requirepass "$$REDIS_PASSWORD"
+        fi
+        exec redis-server "$$@"
     environment:
       TZ: ${TZ:-UTC}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-64mb}
+      REDIS_APPENDONLY: ${REDIS_APPENDONLY:-no}
     networks:
       - nexdrive_net
     healthcheck:
@@ -53,12 +93,13 @@ services:
           "CMD-SHELL",
           "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG; else redis-cli ping | grep -q PONG; fi",
         ]
-      interval: 5s
+      interval: 45s
       timeout: 5s
-      retries: 10
+      retries: 5
       start_period: 5s
-    mem_limit: 512m
-    cpus: 0.5
+    cpu_shares: 1024
+    mem_limit: ${REDIS_MEM_LIMIT:-96m}
+    cpus: ${REDIS_CPUS:-0.5}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -73,16 +114,30 @@ services:
   gotenberg:
     image: gotenberg/gotenberg:8
     restart: unless-stopped
+    logging: *default-logging
+    command:
+      - gotenberg
+      - --libreoffice-idle-shutdown-timeout=60s
+      - --chromium-idle-shutdown-timeout=60s
+      - --chromium-max-concurrency=2
+      - --libreoffice-restart-after=10
+      - --chromium-restart-after=50
+      - --prometheus-disable-collect
+      - --webhook-disable
+      - --api-disable-download-from
+      - --gotenberg-hide-banner
+      - --log-level=warn
     networks:
       - nexdrive_net
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/health || exit 1"]
-      interval: 10s
+      interval: 45s
       timeout: 5s
-      retries: 10
+      retries: 5
       start_period: 15s
-    mem_limit: 1536m
-    cpus: 1.5
+    cpu_shares: 256
+    mem_limit: ${GOTENBERG_MEM_LIMIT:-768m}
+    cpus: ${GOTENBERG_CPUS:-1.0}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -93,6 +148,7 @@ services:
       context: .
       dockerfile: docker/backend.Dockerfile
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,6 +203,12 @@ services:
       GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
       ENABLE_OCR: ${ENABLE_OCR:-false}
       TEMP_JOBS_DIR: ${TEMP_JOBS_DIR:-/tmp/nexdrive-jobs}
+      GOMEMLIMIT: ${BACKEND_GOMEMLIMIT:-256MiB}
+      GOGC: ${BACKEND_GOGC:-50}
+      GOMAXPROCS: ${BACKEND_GOMAXPROCS:-2}
+      PG_MAX_CONNS: ${PG_MAX_CONNS:-12}
+      PG_MIN_CONNS: ${PG_MIN_CONNS:-1}
+      ARGON2_MAX_CONCURRENCY: ${ARGON2_MAX_CONCURRENCY:-2}
     volumes:
       - ./data/storage:/data/storage
       - ./data/thumbnails:/data/thumbnails
@@ -154,13 +216,14 @@ services:
     networks:
       - nexdrive_net
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null || exit 1"]
-      interval: 10s
+      test: ["CMD", "/usr/local/bin/nexdrive", "healthcheck", "--url", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 45s
       timeout: 5s
-      retries: 10
+      retries: 5
       start_period: 15s
-    mem_limit: 1024m
-    cpus: 1.5
+    cpu_shares: 1024
+    mem_limit: ${BACKEND_MEM_LIMIT:-384m}
+    cpus: ${BACKEND_CPUS:-1.5}
     read_only: true
     tmpfs:
       - /tmp:uid=1000,gid=1000,mode=1777
@@ -177,6 +240,7 @@ services:
       args:
         INSTALL_OCR: ${INSTALL_OCR:-false}
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       postgres:
         condition: service_healthy
@@ -210,12 +274,18 @@ services:
       UPLOADS_DIR: ${UPLOADS_DIR:-/data/uploads}
       CONVERTER_SIDECAR_URL: ${CONVERTER_SIDECAR_URL:-}
       GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
-      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
       FFMPEG_THREADS: ${FFMPEG_THREADS:-2}
       JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-300}
       TEMP_JOBS_DIR: ${TEMP_JOBS_DIR:-/tmp/nexdrive-jobs}
       ENABLE_OCR: ${ENABLE_OCR:-false}
       WORKER_HEALTH_PORT: ${WORKER_HEALTH_PORT:-8081}
+      GOMEMLIMIT: ${WORKER_GOMEMLIMIT:-384MiB}
+      GOGC: ${WORKER_GOGC:-50}
+      GOMAXPROCS: ${WORKER_GOMAXPROCS:-2}
+      PG_MAX_CONNS: ${WORKER_PG_MAX_CONNS:-4}
+      PG_MIN_CONNS: ${WORKER_PG_MIN_CONNS:-0}
+      ASYNQ_POLL_INTERVAL_SECONDS: ${ASYNQ_POLL_INTERVAL_SECONDS:-5}
     volumes:
       - ./data/storage:/data/storage
       - ./data/thumbnails:/data/thumbnails
@@ -224,13 +294,14 @@ services:
     networks:
       - nexdrive_net
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${WORKER_HEALTH_PORT:-8081}/healthz >/dev/null || exit 1"]
-      interval: 10s
+      test: ["CMD", "/usr/local/bin/nexdrive", "healthcheck", "--url", "http://127.0.0.1:${WORKER_HEALTH_PORT:-8081}/healthz"]
+      interval: 45s
       timeout: 5s
-      retries: 10
+      retries: 5
       start_period: 20s
-    mem_limit: 2048m
-    cpus: 2.0
+    cpu_shares: 256
+    mem_limit: ${WORKER_MEM_LIMIT:-768m}
+    cpus: ${WORKER_CPUS:-1.5}
     read_only: true
     tmpfs:
       - /tmp:uid=1000,gid=1000,mode=1777
@@ -245,6 +316,7 @@ services:
       context: .
       dockerfile: docker/frontend.Dockerfile
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       backend:
         condition: service_healthy
@@ -256,12 +328,13 @@ services:
       - nexdrive_net
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
-      interval: 10s
-      timeout: 3s
+      interval: 45s
+      timeout: 5s
       retries: 5
       start_period: 5s
-    mem_limit: 256m
-    cpus: 0.5
+    cpu_shares: 1024
+    mem_limit: ${PROXY_MEM_LIMIT:-96m}
+    cpus: ${PROXY_CPUS:-0.5}
     read_only: true
     tmpfs:
       - /tmp:uid=101,gid=101,mode=1777
@@ -277,6 +350,7 @@ services:
     profiles:
       - antivirus
     restart: unless-stopped
+    logging: *default-logging
     environment:
       TZ: ${TZ:-UTC}
     volumes:
@@ -285,7 +359,7 @@ services:
       - nexdrive_net
     healthcheck:
       test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
-      interval: 30s
+      interval: 45s
       timeout: 10s
       retries: 5
       start_period: 120s
@@ -338,6 +412,7 @@ services:
     image: ${ONLYOFFICE_IMAGE:-onlyoffice/documentserver:latest}
     profiles: ["office"]
     restart: unless-stopped
+    logging: *default-logging
     environment:
       TZ: ${TZ:-Europe/Madrid}
       JWT_ENABLED: "true"
@@ -353,14 +428,15 @@ services:
       - ./data/onlyoffice/fonts:/usr/share/fonts/truetype/custom
     networks:
       - nexdrive_net
-    shm_size: "1gb"
+    shm_size: ${ONLYOFFICE_SHM_SIZE:-512m}
+    cpu_shares: 512
     mem_limit: ${ONLYOFFICE_MEM_LIMIT:-2g}
-    cpus: ${ONLYOFFICE_CPUS:-2}
+    cpus: ${ONLYOFFICE_CPUS:-1.5}
     security_opt:
       - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/healthcheck | grep -q true || exit 1"]
-      interval: 30s
+      interval: 45s
       timeout: 10s
       retries: 5
       start_period: 90s
