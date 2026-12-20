@@ -77,6 +77,7 @@ export const NodeThumbnail: React.FC<NodeThumbnailProps> = ({
         src={thumbnailUrl}
         alt={node.name}
         loading="lazy"
+        decoding="async"
         onError={() => setImgFailed(true)}
         className={cn('w-full h-full object-cover', className)}
       />

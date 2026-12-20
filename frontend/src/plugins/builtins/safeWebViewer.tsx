@@ -1,10 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import hljs from 'highlight.js';
-import 'highlight.js/styles/github-dark.css';
+import React, { useEffect, useState } from 'react';
 import { Check, Code2, Copy, Download, Eye, Loader2, ShieldCheck } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { formatBytes, getFileExtension } from '@/lib/format';
 import type { FilePlugin, PluginViewerProps } from '../types';
+
+type HljsApi = typeof import('highlight.js')['default'];
+let hljsLoader: Promise<HljsApi> | null = null;
+function loadHljs(): Promise<HljsApi> {
+  if (!hljsLoader) {
+    hljsLoader = Promise.all([
+      import('highlight.js'),
+      import('highlight.js/styles/github-dark.css'),
+    ]).then(([mod]) => mod.default);
+  }
+  return hljsLoader;
+}
+
+function escapeHtml(raw: string): string {
+  return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MiB safe text limit
 
@@ -73,19 +87,29 @@ const SafeWebViewerComponent: React.FC<PluginViewerProps> = ({
     return () => controller.abort();
   }, [inlineUrl, node.size_bytes]);
 
-  const highlightedHtml = useMemo(() => {
-    if (!content) return '';
-    try {
-      if (hljs.getLanguage('xml')) {
-        return hljs.highlight(content, { language: 'xml' }).value;
-      }
-      return hljs.highlightAuto(content).value;
-    } catch {
-      return content
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+  const [highlightedHtml, setHighlightedHtml] = useState('');
+
+  useEffect(() => {
+    if (!content) {
+      setHighlightedHtml('');
+      return;
     }
+    let cancelled = false;
+    setHighlightedHtml(escapeHtml(content));
+    void loadHljs()
+      .then((hljs) => {
+        if (cancelled) return;
+        const result = hljs.getLanguage('xml')
+          ? hljs.highlight(content, { language: 'xml' }).value
+          : hljs.highlightAuto(content).value;
+        setHighlightedHtml(result);
+      })
+      .catch(() => {
+        // Keep escaped plain text fallback
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [content]);
 
   const handleCopy = async () => {
