@@ -14,6 +14,7 @@ import {
   KeyRound,
   Loader2,
   LogIn,
+  Server,
   ShieldCheck,
   Smartphone,
   UserCheck,
@@ -29,7 +30,7 @@ import { QrLoginPanel } from '@/components/auth/QrLoginPanel';
 import { TwoFactorChallenge } from '@/components/auth/TwoFactorChallenge';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 import { evaluatePasswordStrength, formatLockoutCountdown } from '@/lib/passwordPolicy';
-import { isNativeApp } from '@/lib/platform';
+import { getApiBaseUrl, isNativeApp } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
 import type { AuthResponse, BrowserSessionSlot, Mandatory2FASetupResponse } from '@/types/api';
 
@@ -65,6 +66,11 @@ export const LoginPage: React.FC = () => {
   const [switchingSlotId, setSwitchingSlotId] = useState<string | null>(null);
   const [removingSlotId, setRemovingSlotId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const nativeApp = isNativeApp();
+  const currentServerUrl = nativeApp
+    ? getApiBaseUrl().replace(/\/api\/v1$/, '')
+    : '';
 
   // Mobile responsive tab switch (<md)
   const [mobileTab, setMobileTab] = useState<'credentials' | 'qr'>('credentials');
@@ -105,7 +111,7 @@ export const LoginPage: React.FC = () => {
   const browserSessionsQuery = useQuery({
     queryKey: ['auth', 'browser-sessions'],
     queryFn: () => api.listBrowserSessions(),
-    enabled: !isNativeApp(),
+    enabled: !nativeApp,
     staleTime: 15_000,
     retry: false,
   });
@@ -489,41 +495,73 @@ export const LoginPage: React.FC = () => {
           </div>
         ) : (
           <div className="px-6 sm:px-8 pb-8 pt-1">
-            {/* Mobile compact tab bar */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-muted/60 mb-5 md:hidden">
-              <button
-                type="button"
-                onClick={() => setMobileTab('credentials')}
-                className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                  mobileTab === 'credentials'
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                Contraseña
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileTab('qr')}
-                className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                  mobileTab === 'qr'
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                Código QR
-              </button>
-            </div>
+            {/* Mobile compact tab bar (web only; native app uses single-column credentials + server bar) */}
+            {!nativeApp && (
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-muted/60 mb-5 md:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileTab('credentials')}
+                  className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                    mobileTab === 'credentials'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  Contraseña
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTab('qr')}
+                  className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                    mobileTab === 'qr'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  Código QR
+                </button>
+              </div>
+            )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-0 items-stretch">
+            <div
+              className={
+                nativeApp
+                  ? 'max-w-md mx-auto flex flex-col justify-center'
+                  : 'grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-0 items-stretch'
+              }
+            >
               {/* LEFT COLUMN: Browser sessions + Password + OAuth */}
               <div
-                className={`md:pr-8 flex flex-col justify-center space-y-5 ${
-                  mobileTab !== 'credentials' ? 'hidden md:flex' : 'flex'
-                }`}
+                className={
+                  nativeApp
+                    ? 'flex flex-col justify-center space-y-5'
+                    : `md:pr-8 flex flex-col justify-center space-y-5 ${
+                        mobileTab !== 'credentials' ? 'hidden md:flex' : 'flex'
+                      }`
+                }
               >
+                {nativeApp && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-muted/50 border text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Server className="w-3.5 h-3.5 text-primary shrink-0" />
+                      <span className="truncate font-mono text-[11px] text-foreground">
+                        {currentServerUrl || 'Servidor no configurado'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent('nexdrive:open-server-switcher'))
+                      }
+                      className="shrink-0 font-semibold text-primary hover:underline"
+                    >
+                      Cambiar servidor
+                    </button>
+                  </div>
+                )}
+
                 <div className="space-y-1">
                   <h1 className="text-2xl font-bold tracking-tight">Iniciar sesión</h1>
                   <p className="text-xs text-muted-foreground">
@@ -736,14 +774,16 @@ export const LoginPage: React.FC = () => {
                 )}
               </div>
 
-              {/* RIGHT COLUMN: QR login panel separated by subtle vertical divider */}
-              <div
-                className={`md:pl-8 md:border-l border-border flex flex-col justify-center ${
-                  mobileTab !== 'qr' ? 'hidden md:flex' : 'flex'
-                }`}
-              >
-                <QrLoginPanel onAuthenticated={finishAuthenticated} />
-              </div>
+              {/* RIGHT COLUMN: QR login panel separated by subtle vertical divider (web only) */}
+              {!nativeApp && (
+                <div
+                  className={`md:pl-8 md:border-l border-border flex flex-col justify-center ${
+                    mobileTab !== 'qr' ? 'hidden md:flex' : 'flex'
+                  }`}
+                >
+                  <QrLoginPanel onAuthenticated={finishAuthenticated} />
+                </div>
+              )}
             </div>
           </div>
         )}

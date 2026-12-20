@@ -322,8 +322,8 @@ function parseDeepLink(rawUrl: string): DeepLinkEvent {
 }
 
 const webAdapter: PlatformAdapter = {
-  isNativeApp: () => false,
-  getPlatform: () => 'web',
+  isNativeApp: () => isCapacitorRuntime(),
+  getPlatform: () => getCapacitorRuntimePlatform(),
   getApiBaseUrl: () => API_VERSION_PREFIX,
   getConfiguredServers: async () => {
     const stored = readWebStoredServers();

@@ -8,7 +8,7 @@
     if you intentionally connect over HTTP inside a trusted private network.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />

@@ -10,7 +10,9 @@ import {
 } from '@/components/auth/accountSwitch';
 import {
   getAccessToken,
+  getPlatform,
   getRefreshToken,
+  isNativeApp,
   registerPlatformAdapter,
   resetPlatformAdapter,
 } from '@/lib/platform';
@@ -226,5 +228,27 @@ describe('Phase 6 web auth & platform integration', () => {
 
     const confirmRes = await api.post2FAConfirm({ code: '123456' }, 'temp-setup-token');
     expect(confirmRes.enabled).toBe(true);
+  });
+
+  it('detects native Capacitor runtime before registerPlatformAdapter is called', () => {
+    const win = window as unknown as {
+      Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
+    };
+    const prev = win.Capacitor;
+    try {
+      resetPlatformAdapter();
+      win.Capacitor = {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+      };
+      expect(isNativeApp()).toBe(true);
+      expect(getPlatform()).toBe('android');
+    } finally {
+      if (prev === undefined) {
+        delete win.Capacitor;
+      } else {
+        win.Capacitor = prev;
+      }
+    }
   });
 });

@@ -148,6 +148,16 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
     });
   }, [nativeActive, setNetwork, user]);
 
+  // Listen for server switcher trigger dispatched from LoginPage on native
+  useEffect(() => {
+    if (!nativeActive || typeof window === 'undefined') return;
+    const onOpenSwitcher = () => openModal('serverSwitcher');
+    window.addEventListener('nexdrive:open-server-switcher', onOpenSwitcher);
+    return () => {
+      window.removeEventListener('nexdrive:open-server-switcher', onOpenSwitcher);
+    };
+  }, [nativeActive, openModal]);
+
   // Subscribe to Android ACTION_SEND / ACTION_SEND_MULTIPLE share intents
   useEffect(() => {
     if (!nativeActive) return;
@@ -260,7 +270,7 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
         paddingRight: 'env(safe-area-inset-right)',
       }}
     >
-      {children}
+      <div key={activeServer?.id ?? 'none'}>{children}</div>
 
       {user && (
         <MobileBottomNav

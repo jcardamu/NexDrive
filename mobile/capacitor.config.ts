@@ -5,9 +5,9 @@ const config: CapacitorConfig = {
   appName: 'NexDrive',
   webDir: '../frontend/dist',
   server: {
-    androidScheme: 'https',
+    androidScheme: 'http',
     iosScheme: 'capacitor',
-    cleartext: false,
+    cleartext: true,
   },
   plugins: {
     StatusBar: {
@@ -21,7 +21,7 @@ const config: CapacitorConfig = {
     },
   },
   android: {
-    allowMixedContent: false,
+    allowMixedContent: true,
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
