@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +35,72 @@ func TestHashAndVerifyPassword(t *testing.T) {
 
 	if _, err := VerifyPassword("anything", "not-a-phc-hash"); err == nil {
 		t.Fatal("expected error for malformed hash")
+	}
+}
+
+func TestArgon2ConcurrencySemaphore(t *testing.T) {
+	prev := Argon2MaxConcurrency()
+	ConfigureArgon2Concurrency(0)
+	if got := Argon2MaxConcurrency(); got != 1 {
+		t.Fatalf("expected concurrency clamped to 1, got %d", got)
+	}
+	defer func() {
+		argon2SemMu.Lock()
+		argon2TestFn = nil
+		argon2SemMu.Unlock()
+		ConfigureArgon2Concurrency(prev)
+	}()
+
+	var peak atomic.Int64
+	argon2SemMu.Lock()
+	argon2TestFn = func(active int64) {
+		for {
+			cur := peak.Load()
+			if active <= cur || peak.CompareAndSwap(cur, active) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	argon2SemMu.Unlock()
+
+	seedHash, err := HashPassword("seed-password-123")
+	if err != nil {
+		t.Fatalf("seed HashPassword failed: %v", err)
+	}
+	peak.Store(0)
+
+	const workers = 4
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				h, hErr := HashPassword("correct-horse-battery-staple")
+				if hErr != nil {
+					errCh <- hErr
+					return
+				}
+				if !strings.HasPrefix(h, "$argon2id$v=19$m=65536,t=3,p=2$") {
+					errCh <- ErrInvalidHash
+				}
+			} else {
+				ok, vErr := VerifyPassword("seed-password-123", seedHash)
+				if vErr != nil || !ok {
+					errCh <- ErrInvalidHash
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent argon2 worker failed: %v", e)
+	}
+	if got := peak.Load(); got != 1 {
+		t.Fatalf("expected max concurrency 1, observed peak %d", got)
 	}
 }
 

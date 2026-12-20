@@ -22,16 +22,49 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Connect initializes a pgxpool connection pool and verifies connectivity.
+// PoolOptions configures pgxpool sizing and connection lifetime bounds.
+type PoolOptions struct {
+	MaxConns        int32
+	MinConns        int32
+	MaxConnLifetime time.Duration
+	MaxConnIdleTime time.Duration
+}
+
+// Connect initializes a pgxpool connection pool with default API sizing and verifies connectivity.
 func Connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return ConnectWithOptions(ctx, dsn, PoolOptions{})
+}
+
+// ConnectWithOptions initializes a pgxpool connection pool with explicit sizing and verifies connectivity.
+func ConnectWithOptions(ctx context.Context, dsn string, opts PoolOptions) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres dsn: %w", err)
 	}
-	poolCfg.MaxConns = 25
-	poolCfg.MinConns = 2
-	poolCfg.MaxConnLifetime = 30 * time.Minute
-	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	maxConns := opts.MaxConns
+	if maxConns <= 0 {
+		maxConns = 12
+	}
+	minConns := opts.MinConns
+	if minConns < 0 {
+		minConns = 0
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	maxLifetime := opts.MaxConnLifetime
+	if maxLifetime <= 0 {
+		maxLifetime = 30 * time.Minute
+	}
+	maxIdleTime := opts.MaxConnIdleTime
+	if maxIdleTime <= 0 {
+		maxIdleTime = 2 * time.Minute
+	}
+
+	poolCfg.MaxConns = maxConns
+	poolCfg.MinConns = minConns
+	poolCfg.MaxConnLifetime = maxLifetime
+	poolCfg.MaxConnIdleTime = maxIdleTime
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {

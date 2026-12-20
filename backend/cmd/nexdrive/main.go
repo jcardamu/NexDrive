@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,8 +34,13 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	if len(os.Args) > 1 && os.Args[1] == "unlock" {
-		os.Exit(runUnlockCLI(os.Args[2:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(runHealthcheckCLI(os.Args[2:]))
+		case "unlock":
+			os.Exit(runUnlockCLI(os.Args[2:]))
+		}
 	}
 
 	cfg, err := config.Load()
@@ -42,6 +48,7 @@ func main() {
 		slog.Error("configuration error", "err", err)
 		os.Exit(1)
 	}
+	auth.ConfigureArgon2Concurrency(cfg.Argon2MaxConcurrency)
 
 	cryptoSvc, err := security.NewCrypto(cfg.AppEncryptionKey)
 	if err != nil {
@@ -68,15 +75,22 @@ func main() {
 	}
 
 	var pool *pgxpool.Pool
+	poolOpts := database.PoolOptions{
+		MaxConns:        int32(cfg.PGMaxConns),
+		MinConns:        int32(cfg.PGMinConns),
+		MaxConnLifetime: 30 * time.Minute,
+		MaxConnIdleTime: 2 * time.Minute,
+	}
 	if err := retryStartup(rootCtx, "postgres connection", 15, time.Second, func() error {
 		var cErr error
-		pool, cErr = database.Connect(rootCtx, cfg.PostgresDSN())
+		pool, cErr = database.ConnectWithOptions(rootCtx, cfg.PostgresDSN(), poolOpts)
 		return cErr
 	}); err != nil {
 		slog.Error("postgres connection failed", "err", err)
 		os.Exit(1)
 	}
 	defer pool.Close()
+	slog.Info("postgres pool initialized", "mode", cfg.Mode, "max_conns", poolOpts.MaxConns, "min_conns", poolOpts.MinConns)
 
 	if err := database.EnsureBootstrap(rootCtx, pool, cfg, auth.HashPassword); err != nil {
 		slog.Error("bootstrap failed", "err", err)
@@ -282,6 +296,36 @@ func main() {
 	slog.Info("nexdrive exited cleanly")
 }
 
+func runHealthcheckCLI(args []string) int {
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	var targetURL string
+	fs.StringVar(&targetURL, "url", "http://127.0.0.1:8080/api/v1/health", "Healthcheck endpoint URL")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	targetURL = strings.TrimSpace(targetURL)
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		fmt.Fprintf(os.Stderr, "Invalid healthcheck URL scheme: %q\n", targetURL)
+		return 1
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(targetURL)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Healthcheck request failed: %v\n", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "Healthcheck returned HTTP %d\n", resp.StatusCode)
+		return 1
+	}
+	return 0
+}
+
 func runUnlockCLI(args []string) int {
 	fs := flag.NewFlagSet("unlock", flag.ContinueOnError)
 	var userFlag string
@@ -364,7 +408,11 @@ func runUnlockCLI(args []string) int {
 		return 1
 	}
 
-	if pool, dbErr := database.Connect(ctx, cfg.PostgresDSN()); dbErr == nil {
+	if pool, dbErr := database.ConnectWithOptions(ctx, cfg.PostgresDSN(), database.PoolOptions{
+		MaxConns:        2,
+		MinConns:        0,
+		MaxConnIdleTime: 30 * time.Second,
+	}); dbErr == nil {
 		defer pool.Close()
 		audit := security.NewAuditLogger(pool, nil)
 		_ = audit.Log(ctx, security.AuditEvent{

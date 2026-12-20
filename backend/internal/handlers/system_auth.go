@@ -48,21 +48,23 @@ func (h *Handler) GetHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetSystemStatus(w http.ResponseWriter, r *http.Request) {
-	var userCount int64
-	if err := h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to read system status")
-		return
-	}
-	settings, err := h.getSystemSettings(r.Context())
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load system settings")
+	var hasUsers, registrationOpen bool
+	var maxUploadChunkMB int
+	if err := h.Pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM users),
+		       s.registration_open,
+		       s.max_upload_chunk_mb
+		FROM system_settings s
+		WHERE s.id = 1
+	`).Scan(&hasUsers, &registrationOpen, &maxUploadChunkMB); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load system status")
 		return
 	}
 
 	models.WriteJSON(w, http.StatusOK, models.SystemStatus{
-		NeedsSetup:       userCount == 0,
-		RegistrationOpen: settings.RegistrationOpen,
-		MaxUploadChunkMB: settings.MaxUploadChunkMB,
+		NeedsSetup:       !hasUsers,
+		RegistrationOpen: registrationOpen,
+		MaxUploadChunkMB: maxUploadChunkMB,
 		PublicURL:        h.Cfg.PublicURL,
 	})
 }

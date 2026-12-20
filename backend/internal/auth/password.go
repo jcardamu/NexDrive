@@ -8,17 +8,63 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/argon2"
 )
 
 const (
-	argonMemory      uint32 = 65536
-	argonIterations  uint32 = 3
-	argonParallelism uint8  = 2
-	argonSaltLen            = 16
-	argonKeyLen      uint32 = 32
+	argonMemory                 uint32 = 65536
+	argonIterations             uint32 = 3
+	argonParallelism            uint8  = 2
+	argonSaltLen                       = 16
+	argonKeyLen                 uint32 = 32
+	defaultArgon2MaxConcurrency        = 2
 )
+
+var (
+	argon2SemMu   sync.RWMutex
+	argon2Sem     = make(chan struct{}, defaultArgon2MaxConcurrency)
+	argon2Active  atomic.Int64
+	argon2TestFn  func(active int64) // optional hook used only by unit tests
+)
+
+// ConfigureArgon2Concurrency sets the maximum number of concurrent Argon2id hash/verify calls.
+// Values < 1 are clamped to 1. Safe to call at startup or before issuing requests.
+func ConfigureArgon2Concurrency(max int) {
+	if max < 1 {
+		max = 1
+	}
+	argon2SemMu.Lock()
+	argon2Sem = make(chan struct{}, max)
+	argon2SemMu.Unlock()
+}
+
+// Argon2MaxConcurrency returns the currently configured semaphore capacity.
+func Argon2MaxConcurrency() int {
+	argon2SemMu.RLock()
+	capVal := cap(argon2Sem)
+	argon2SemMu.RUnlock()
+	return capVal
+}
+
+func acquireArgon2Slot() func() {
+	argon2SemMu.RLock()
+	sem := argon2Sem
+	hook := argon2TestFn
+	argon2SemMu.RUnlock()
+
+	sem <- struct{}{}
+	active := argon2Active.Add(1)
+	if hook != nil {
+		hook(active)
+	}
+	return func() {
+		argon2Active.Add(-1)
+		<-sem
+	}
+}
 
 var ErrInvalidHash = errors.New("invalid password hash format")
 
@@ -32,7 +78,9 @@ func HashPassword(password string) (string, error) {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
 
+	release := acquireArgon2Slot()
 	hash := argon2.IDKey([]byte(password), salt, argonIterations, argonMemory, argonParallelism, argonKeyLen)
+	release()
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
 
@@ -88,6 +136,8 @@ func VerifyPassword(password, encoded string) (bool, error) {
 		return false, ErrInvalidHash
 	}
 
+	release := acquireArgon2Slot()
 	computed := argon2.IDKey([]byte(password), salt, iter, mem, par, uint32(len(expectedHash)))
+	release()
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
 }
