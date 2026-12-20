@@ -52,6 +52,8 @@ export interface CapabilitiesState {
   officeEnabled: boolean;
   officeReady: boolean;
   officeStarting: boolean;
+  officeSleeping: boolean;
+  officeAutosleep: boolean;
   markdownEditorEnabled: boolean;
   pdfStudioEnabled: boolean;
   imageStudioEnabled: boolean;
@@ -72,6 +74,8 @@ const DEFAULT_FLAGS = {
   officeEnabled: false,
   officeReady: false,
   officeStarting: false,
+  officeSleeping: false,
+  officeAutosleep: false,
   markdownEditorEnabled: true,
   pdfStudioEnabled: true,
   imageStudioEnabled: true,
@@ -118,7 +122,12 @@ export const useCapabilitiesStore = create<CapabilitiesState>((set, get) => ({
   setCapabilities: (caps) => {
     const officeEnabled = Boolean(caps.office_enabled);
     const officeReady = Boolean(officeEnabled && caps.office_ready);
-    const officeStarting = Boolean(officeEnabled && (caps.office_starting || !caps.office_ready));
+    const officeAutosleep = Boolean(officeEnabled && caps.office_autosleep);
+    const officeSleeping = Boolean(officeEnabled && caps.office_sleeping && !officeReady);
+    // CRITICAL: Keep officeStarting=false while sleeping so App.tsx never polls at idle.
+    const officeStarting = Boolean(
+      officeEnabled && !officeSleeping && (caps.office_starting || !caps.office_ready)
+    );
     const officeExtensions = officeEnabled
       ? (caps.office_extensions ?? []).map((e) => normalizeExtension(e)).filter(Boolean)
       : [];
@@ -129,6 +138,8 @@ export const useCapabilitiesStore = create<CapabilitiesState>((set, get) => ({
       officeEnabled,
       officeReady,
       officeStarting,
+      officeSleeping,
+      officeAutosleep,
       markdownEditorEnabled: caps.markdown_editor_enabled !== false,
       pdfStudioEnabled: caps.pdf_studio_enabled !== false,
       imageStudioEnabled: caps.image_studio_enabled !== false,

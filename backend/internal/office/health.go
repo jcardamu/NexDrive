@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	healthCacheTTL = 10 * time.Second
-	healthTimeout  = 2 * time.Second
+	healthCacheTTL         = 10 * time.Second
+	autoSleepCacheTTL      = 5 * time.Second
+	autoSleepStartingTTL   = 2 * time.Second
+	healthTimeout          = 2 * time.Second
 )
 
 // StatusResponse matches OpenAPI OfficeStatusResponse.
@@ -19,18 +21,23 @@ type StatusResponse struct {
 	Enabled             bool     `json:"enabled"`
 	Ready               bool     `json:"ready"`
 	Starting            bool     `json:"starting"`
-	Status              string   `json:"status"` // "disabled" | "starting" | "ready" | "unavailable"
+	Sleeping            bool     `json:"sleeping"`
+	AutoSleepEnabled    bool     `json:"autosleep_enabled"`
+	IdleShutdownMinutes int      `json:"idle_shutdown_minutes,omitempty"`
+	SecondsUntilSleep   *int     `json:"seconds_until_sleep,omitempty"`
+	Status              string   `json:"status"` // "disabled" | "sleeping" | "starting" | "ready" | "unavailable"
 	Message             string   `json:"message"`
 	CheckedAt           *string  `json:"checked_at"`
 	SupportedExtensions []string `json:"supported_extensions"`
 }
 
-// HealthCache caches ONLYOFFICE /healthcheck results for 10 seconds.
+// HealthCache caches ONLYOFFICE /healthcheck results (and optional Auto-Sleep controller state).
 // When enabled is false, it NEVER sends outbound HTTP requests.
 type HealthCache struct {
 	enabled     bool
 	internalURL string
 	client      *http.Client
+	autoSleep   *AutoSleepClient
 
 	mu        sync.RWMutex
 	lastCheck time.Time
@@ -50,6 +57,27 @@ func NewHealthCache(enabled bool, internalURL string, allowedHosts []string) *He
 	}
 }
 
+// SetAutoSleep attaches an AutoSleepClient so sleeping containers are reported cleanly without dialing ONLYOFFICE.
+func (hc *HealthCache) SetAutoSleep(client *AutoSleepClient) {
+	if hc == nil {
+		return
+	}
+	hc.mu.Lock()
+	hc.autoSleep = client
+	hc.lastCheck = time.Time{}
+	hc.mu.Unlock()
+}
+
+// Invalidate clears the cached status so the next call re-probes immediately.
+func (hc *HealthCache) Invalidate() {
+	if hc == nil {
+		return
+	}
+	hc.mu.Lock()
+	hc.lastCheck = time.Time{}
+	hc.mu.Unlock()
+}
+
 // Status returns the cached Office Suite health status.
 // When disabled, returns immediately with status="disabled" and zero network I/O.
 func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
@@ -58,6 +86,8 @@ func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
 			Enabled:             false,
 			Ready:               false,
 			Starting:            false,
+			Sleeping:            false,
+			AutoSleepEnabled:    false,
 			Status:              "disabled",
 			Message:             "Office suite is disabled (ENABLE_OFFICE_SUITE=false)",
 			CheckedAt:           nil,
@@ -67,14 +97,23 @@ func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
 
 	now := time.Now().UTC()
 	hc.mu.RLock()
-	if !hc.lastCheck.IsZero() && now.Sub(hc.lastCheck) < healthCacheTTL {
+	ttl := healthCacheTTL
+	if hc.autoSleep != nil && hc.autoSleep.Enabled() {
+		if hc.cached.Starting {
+			ttl = autoSleepStartingTTL
+		} else {
+			ttl = autoSleepCacheTTL
+		}
+	}
+	if !hc.lastCheck.IsZero() && now.Sub(hc.lastCheck) < ttl {
 		resp := hc.cached
 		hc.mu.RUnlock()
 		return resp
 	}
+	autoSleep := hc.autoSleep
 	hc.mu.RUnlock()
 
-	resp := hc.probe(ctx, now)
+	resp := hc.probe(ctx, now, autoSleep)
 
 	hc.mu.Lock()
 	hc.lastCheck = now
@@ -83,9 +122,36 @@ func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
 	return resp
 }
 
-func (hc *HealthCache) probe(ctx context.Context, now time.Time) StatusResponse {
+func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *AutoSleepClient) StatusResponse {
 	checkedStr := now.Format(time.RFC3339)
 	exts := append([]string(nil), SupportedExtensions...)
+
+	var autoSleepEnabled bool
+	var idleMins int
+	var secsUntilSleep *int
+
+	if autoSleep != nil && autoSleep.Enabled() {
+		autoSleepEnabled = true
+		if cst, err := autoSleep.Status(ctx); err == nil && cst != nil && cst.Found {
+			idleMins = cst.IdleShutdownMinutes
+			secsUntilSleep = cst.SecondsUntilSleep
+			if cst.Sleeping {
+				return StatusResponse{
+					Enabled:             true,
+					Ready:               false,
+					Starting:            false,
+					Sleeping:            true,
+					AutoSleepEnabled:    true,
+					IdleShutdownMinutes: idleMins,
+					SecondsUntilSleep:   nil,
+					Status:              "sleeping",
+					Message:             "ONLYOFFICE is sleeping (0 MB RAM) and will wake automatically when you open a document",
+					CheckedAt:           &checkedStr,
+					SupportedExtensions: exts,
+				}
+			}
+		}
+	}
 
 	healthURL := hc.internalURL + "/healthcheck"
 	if hc.internalURL == "" || hc.client == nil {
@@ -93,6 +159,10 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time) StatusResponse 
 			Enabled:             true,
 			Ready:               false,
 			Starting:            true,
+			Sleeping:            false,
+			AutoSleepEnabled:    autoSleepEnabled,
+			IdleShutdownMinutes: idleMins,
+			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "starting",
 			Message:             "ONLYOFFICE internal URL is not configured",
 			CheckedAt:           &checkedStr,
@@ -109,6 +179,10 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time) StatusResponse 
 			Enabled:             true,
 			Ready:               false,
 			Starting:            false,
+			Sleeping:            false,
+			AutoSleepEnabled:    autoSleepEnabled,
+			IdleShutdownMinutes: idleMins,
+			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "unavailable",
 			Message:             "Failed to construct healthcheck request",
 			CheckedAt:           &checkedStr,
@@ -122,6 +196,10 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time) StatusResponse 
 			Enabled:             true,
 			Ready:               false,
 			Starting:            true,
+			Sleeping:            false,
+			AutoSleepEnabled:    autoSleepEnabled,
+			IdleShutdownMinutes: idleMins,
+			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "starting",
 			Message:             "ONLYOFFICE Document Server is starting or unreachable",
 			CheckedAt:           &checkedStr,
@@ -138,6 +216,10 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time) StatusResponse 
 			Enabled:             true,
 			Ready:               true,
 			Starting:            false,
+			Sleeping:            false,
+			AutoSleepEnabled:    autoSleepEnabled,
+			IdleShutdownMinutes: idleMins,
+			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "ready",
 			Message:             "ONLYOFFICE Document Server is ready",
 			CheckedAt:           &checkedStr,
@@ -149,6 +231,10 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time) StatusResponse 
 		Enabled:             true,
 		Ready:               false,
 		Starting:            true,
+		Sleeping:            false,
+		AutoSleepEnabled:    autoSleepEnabled,
+		IdleShutdownMinutes: idleMins,
+		SecondsUntilSleep:   secsUntilSleep,
 		Status:              "starting",
 		Message:             "ONLYOFFICE Document Server is still initializing",
 		CheckedAt:           &checkedStr,

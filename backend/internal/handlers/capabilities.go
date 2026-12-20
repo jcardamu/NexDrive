@@ -12,6 +12,8 @@ type CapabilitiesResponse struct {
 	OfficeEnabled         bool     `json:"office_enabled"`
 	OfficeReady           bool     `json:"office_ready"`
 	OfficeStarting        bool     `json:"office_starting"`
+	OfficeSleeping        bool     `json:"office_sleeping"`
+	OfficeAutoSleep       bool     `json:"office_autosleep"`
 	MarkdownEditorEnabled bool     `json:"markdown_editor_enabled"`
 	PDFStudioEnabled      bool     `json:"pdf_studio_enabled"`
 	ImageStudioEnabled    bool     `json:"image_studio_enabled"`
@@ -25,12 +27,17 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 	officeEnabled := h.Office != nil && h.Office.Enabled()
 	officeReady := false
 	officeStarting := false
+	officeSleeping := false
+	officeAutoSleep := false
 	exts := []string{}
 
 	if officeEnabled {
 		st := h.Office.HealthCache.Status(r.Context())
 		officeReady = st.Ready
-		officeStarting = st.Starting
+		officeSleeping = st.Sleeping
+		officeAutoSleep = st.AutoSleepEnabled
+		// CRITICAL: Never report office_starting=true while sleeping so clients do not poll at rest.
+		officeStarting = st.Starting && !st.Sleeping
 		exts = append([]string(nil), office.SupportedExtensions...)
 	}
 
@@ -41,6 +48,8 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 		OfficeEnabled:         officeEnabled,
 		OfficeReady:           officeReady,
 		OfficeStarting:        officeStarting,
+		OfficeSleeping:        officeSleeping,
+		OfficeAutoSleep:       officeAutoSleep,
 		MarkdownEditorEnabled: true,
 		PDFStudioEnabled:      true,
 		ImageStudioEnabled:    true,

@@ -36,6 +36,7 @@ type Service struct {
 	Events       *events.Publisher
 	Audit        *security.AuditLogger
 	HealthCache  *HealthCache
+	AutoSleep    *AutoSleepClient
 	HTTPClient   *http.Client
 	AllowedHosts []string
 }
@@ -54,10 +55,18 @@ func NewService(
 	var allowed []string
 	var baseURL string
 	var enabled bool
+	var autoSleep *AutoSleepClient
 	if cfg != nil {
 		enabled = cfg.EnableOfficeSuite
 		baseURL = cfg.OnlyOfficeInternalURL
 		allowed = ParseAllowedHosts(cfg.OnlyOfficeInternalHost)
+		if enabled && cfg.OfficeAutoSleep {
+			autoSleep = NewAutoSleepClient(true, cfg.OfficeAutoSleepURL, cfg.OfficeJWTSecret)
+		}
+	}
+	hc := NewHealthCache(enabled, baseURL, allowed)
+	if autoSleep != nil {
+		hc.SetAutoSleep(autoSleep)
 	}
 	return &Service{
 		Cfg:          cfg,
@@ -67,7 +76,8 @@ func NewService(
 		Perm:         perm,
 		Events:       evtPub,
 		Audit:        audit,
-		HealthCache:  NewHealthCache(enabled, baseURL, allowed),
+		HealthCache:  hc,
+		AutoSleep:    autoSleep,
 		HTTPClient:   NewSafeHTTPClient(allowed, 60*time.Second),
 		AllowedHosts: allowed,
 	}
@@ -76,6 +86,26 @@ func NewService(
 // Enabled reports whether the Office suite runtime toggle is active.
 func (s *Service) Enabled() bool {
 	return s != nil && s.Cfg != nil && s.Cfg.EnableOfficeSuite
+}
+
+// AutoSleepEnabled reports whether on-demand ONLYOFFICE Auto-Sleep is active.
+func (s *Service) AutoSleepEnabled() bool {
+	return s.Enabled() && s.AutoSleep != nil && s.AutoSleep.Enabled()
+}
+
+// TouchAsync resets the Auto-Sleep idle countdown in the background (rate-limited).
+func (s *Service) TouchAsync() {
+	if s.AutoSleepEnabled() {
+		s.AutoSleep.TouchAsync()
+	}
+}
+
+// WakeAsync starts a sleeping ONLYOFFICE container in the background.
+func (s *Service) WakeAsync() {
+	if s.AutoSleepEnabled() {
+		s.AutoSleep.WakeAsync()
+		s.HealthCache.Invalidate()
+	}
 }
 
 // DocumentKey computes the deterministic 40-char lowercase hex ONLYOFFICE document.key:

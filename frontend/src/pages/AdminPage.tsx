@@ -72,11 +72,13 @@ export const AdminPage: React.FC = () => {
     enabled: isAdmin,
   });
 
+  const [officeActionBusy, setOfficeActionBusy] = useState<'wake' | 'sleep' | null>(null);
+
   const officeStatusQuery = useQuery({
     queryKey: ['office', 'status'],
     queryFn: () => api.getOfficeStatus(),
     refetchInterval: (query) =>
-      query.state.data?.status === 'starting' ? 5_000 : 30_000,
+      query.state.data?.status === 'starting' ? 3_000 : 30_000,
     enabled: isAdmin,
   });
 
@@ -273,6 +275,13 @@ export const AdminPage: React.FC = () => {
         dot: 'bg-emerald-500',
       };
     }
+    if (st === 'sleeping') {
+      return {
+        label: 'En suspensión · 0 MB RAM',
+        cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+        dot: 'bg-sky-500',
+      };
+    }
     if (st === 'starting') {
       return {
         label: 'Iniciando...',
@@ -432,6 +441,66 @@ export const AdminPage: React.FC = () => {
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
                     {officeStatus.message}
                   </p>
+                )}
+                {officeStatus?.autosleep_enabled && (
+                  <div className="pt-1 space-y-2">
+                    <p className="text-[11px] text-muted-foreground">
+                      Auto-Sleep: {officeStatus.idle_shutdown_minutes ?? 20} min sin uso
+                      {typeof officeStatus.seconds_until_sleep === 'number' && officeStatus.ready
+                        ? ` · Se suspende en ${Math.ceil(officeStatus.seconds_until_sleep / 60)} min`
+                        : ''}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(officeStatus.status === 'sleeping' || !officeStatus.ready) && (
+                        <button
+                          type="button"
+                          disabled={officeActionBusy !== null}
+                          onClick={async () => {
+                            setOfficeActionBusy('wake');
+                            try {
+                              await api.wakeOfficeSuite();
+                              toast.success('Despertando ONLYOFFICE…');
+                              await Promise.all([
+                                officeStatusQuery.refetch(),
+                                capabilities.fetchCapabilities(),
+                              ]);
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : 'No se pudo despertar ONLYOFFICE');
+                            } finally {
+                              setOfficeActionBusy(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg border bg-background text-[11px] font-medium hover:bg-accent disabled:opacity-50"
+                        >
+                          {officeActionBusy === 'wake' ? 'Despertando…' : 'Despertar ahora'}
+                        </button>
+                      )}
+                      {officeStatus.ready && (
+                        <button
+                          type="button"
+                          disabled={officeActionBusy !== null}
+                          onClick={async () => {
+                            setOfficeActionBusy('sleep');
+                            try {
+                              await api.sleepOfficeSuite(false);
+                              toast.success('ONLYOFFICE suspendido (0 MB RAM)');
+                              await Promise.all([
+                                officeStatusQuery.refetch(),
+                                capabilities.fetchCapabilities(),
+                              ]);
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : 'No se pudo suspender ONLYOFFICE');
+                            } finally {
+                              setOfficeActionBusy(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg border bg-background text-[11px] font-medium hover:bg-accent disabled:opacity-50"
+                        >
+                          {officeActionBusy === 'sleep' ? 'Suspendiendo…' : 'Suspender ahora'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
 

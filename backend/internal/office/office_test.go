@@ -391,3 +391,81 @@ func TestResolveOnlyOfficeDownloadURLAndHostHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoSleepControllerAuthAndHealthCacheSleeping(t *testing.T) {
+	secret := "test-controller-secret-at-least-32-chars-long"
+	ct := newController(secret, 20*time.Minute, false, "", newDockerSockClient("/nonexistent.sock"), nil)
+	h := ct.handler()
+
+	// /healthz is unauthenticated
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /healthz, got %d", rec.Code)
+	}
+
+	// /status, /wake, /touch, /sleep require Bearer secret
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/status"},
+		{http.MethodPost, "/wake"},
+		{http.MethodPost, "/touch"},
+		{http.MethodPost, "/sleep"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without Bearer on %s %s, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// /touch with valid secret succeeds
+	touchReq := httptest.NewRequest(http.MethodPost, "/touch", nil)
+	touchReq.Header.Set("Authorization", "Bearer "+secret)
+	touchRec := httptest.NewRecorder()
+	h.ServeHTTP(touchRec, touchReq)
+	if touchRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authorized /touch, got %d", touchRec.Code)
+	}
+
+	// Countdown calculation
+	now := time.Now().UTC()
+	if got := computeSecondsUntilSleep(now.Add(-5*time.Minute), 20*time.Minute, true, now); got == nil || *got < 899 || *got > 901 {
+		t.Fatalf("unexpected countdown: %v", got)
+	}
+	if got := computeSecondsUntilSleep(now.Add(-25*time.Minute), 20*time.Minute, true, now); got == nil || *got != 0 {
+		t.Fatalf("expected clamped 0 countdown, got %v", got)
+	}
+	if got := computeSecondsUntilSleep(now, 20*time.Minute, false, now); got != nil {
+		t.Fatalf("expected nil countdown when stopped, got %v", *got)
+	}
+
+	// HealthCache MUST NOT dial ONLYOFFICE when AutoSleep controller reports sleeping
+	ooCalled := false
+	ooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ooCalled = true
+		_, _ = w.Write([]byte("true"))
+	}))
+	defer ooSrv.Close()
+
+	ctrlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"found":true,"running":false,"sleeping":true,"idle_shutdown_minutes":20}`))
+	}))
+	defer ctrlSrv.Close()
+
+	hc := NewHealthCache(true, ooSrv.URL, []string{"127.0.0.1"})
+	hc.SetAutoSleep(NewAutoSleepClient(true, ctrlSrv.URL, secret))
+	st := hc.Status(context.Background())
+	if !st.Enabled || !st.Sleeping || st.Ready || st.Starting || st.Status != "sleeping" || !st.AutoSleepEnabled {
+		t.Fatalf("unexpected sleeping status: %+v", st)
+	}
+	if ooCalled {
+		t.Fatal("HealthCache dialed ONLYOFFICE while Auto-Sleep reported sleeping")
+	}
+}

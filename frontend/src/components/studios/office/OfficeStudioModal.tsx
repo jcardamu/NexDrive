@@ -83,7 +83,10 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const sessionExpiresAt = useAuthStore((s) => s.sessionExpiresAt);
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
   const officeReady = useCapabilitiesStore((s) => s.officeReady);
+  const officeSleeping = useCapabilitiesStore((s) => s.officeSleeping);
+  const officeAutosleep = useCapabilitiesStore((s) => s.officeAutosleep);
   const fetchCapabilities = useCapabilitiesStore((s) => s.fetchCapabilities);
+  const wakeRequestedRef = useRef(false);
 
   const sseEditors = useOfficeStore((s) => s.activeEditorsByNode[node.id]);
   const sseSaveState = useOfficeStore((s) => s.saveStateByNode[node.id]);
@@ -149,21 +152,48 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Poll capabilities every 5s while Office suite is enabled but still booting
+  // Auto-wake sleeping ONLYOFFICE when a user opens a document, then poll every 3s until ready
   useEffect(() => {
-    if (!officeEnabled || officeReady) return;
+    if (!officeEnabled || officeReady) {
+      wakeRequestedRef.current = false;
+      return;
+    }
     let active = true;
-    const poll = () => {
-      if (!active) return;
-      void fetchCapabilities();
+    const wakeIfNeeded = async () => {
+      if (wakeRequestedRef.current) return;
+      wakeRequestedRef.current = true;
+      try {
+        if (isPublic) {
+          // Public endpoint wakes ONLYOFFICE on backend when returning 503 OFFICE_STARTING
+          await api.getPublicOfficeConfig(publicShareToken!, node.id, publicAccessToken);
+        } else if (officeSleeping || officeAutosleep) {
+          await api.wakeOfficeSuite();
+        }
+      } catch {
+        // Ignore 503 OFFICE_STARTING — polling below will pick up readiness
+      } finally {
+        if (active) void fetchCapabilities();
+      }
     };
-    poll();
-    const timer = window.setInterval(poll, 5000);
+    void wakeIfNeeded();
+    const timer = window.setInterval(() => {
+      if (active) void fetchCapabilities();
+    }, 3000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [officeEnabled, officeReady, fetchCapabilities]);
+  }, [
+    officeEnabled,
+    officeReady,
+    officeSleeping,
+    officeAutosleep,
+    isPublic,
+    publicShareToken,
+    publicAccessToken,
+    node.id,
+    fetchCapabilities,
+  ]);
 
   const isDark = resolveEffectiveDark(themeMode);
 
@@ -680,9 +710,15 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
                 <Loader2 className="w-7 h-7 animate-spin" />
               </div>
               <div className="space-y-1.5">
-                <h2 className="text-base font-semibold">Iniciando Office Studio</h2>
+                <h2 className="text-base font-semibold">
+                  {officeAutosleep || officeSleeping
+                    ? 'Despertando Office Studio…'
+                    : 'Iniciando Office Studio'}
+                </h2>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  La suite ofimática se está iniciando, espera unos segundos... Comprobando disponibilidad automáticamente cada 5 segundos.
+                  {officeAutosleep || officeSleeping
+                    ? 'ONLYOFFICE estaba en suspensión para ahorrar memoria (0 MB RAM) y se está arrancando automáticamente. El documento se abrirá en unos segundos…'
+                    : 'La suite ofimática se está iniciando, espera unos segundos... Comprobando disponibilidad automáticamente cada 3 segundos.'}
                 </p>
               </div>
               <button

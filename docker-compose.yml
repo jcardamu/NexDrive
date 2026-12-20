@@ -181,6 +181,9 @@ services:
       CLAMAV_ADDR: ${CLAMAV_ADDR:-clamav:3310}
       ENABLE_OFFICE_SUITE: ${ENABLE_OFFICE_SUITE:-false}
       OFFICE_JWT_SECRET: ${OFFICE_JWT_SECRET:-}
+      OFFICE_AUTOSLEEP: ${OFFICE_AUTOSLEEP:-false}
+      OFFICE_AUTOSLEEP_URL: ${OFFICE_AUTOSLEEP_URL:-http://office-autosleep:8082}
+      OFFICE_IDLE_SHUTDOWN_MINUTES: ${OFFICE_IDLE_SHUTDOWN_MINUTES:-20}
       ONLYOFFICE_INTERNAL_URL: ${ONLYOFFICE_INTERNAL_URL:-http://onlyoffice:80}
       ONLYOFFICE_INTERNAL_HOST: ${ONLYOFFICE_INTERNAL_HOST:-onlyoffice}
       INTERNAL_BACKEND_URL: ${INTERNAL_BACKEND_URL:-http://backend:8080}
@@ -408,10 +411,52 @@ services:
   #        docker compose up -d
   #        docker compose rm -sf onlyoffice
   # ============================================================================
+  office-autosleep:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    profiles: ["office"]
+    restart: unless-stopped
+    logging: *default-logging
+    entrypoint: ["/usr/local/bin/nexdrive", "office-controller"]
+    user: "0:0"
+    environment:
+      TZ: ${TZ:-Europe/Madrid}
+      APP_ENV: ${APP_ENV:-development}
+      OFFICE_CONTROLLER_PORT: "8082"
+      OFFICE_JWT_SECRET: ${OFFICE_JWT_SECRET:-nexdrive_dev_only_office_jwt_secret_change_me_32c}
+      OFFICE_IDLE_SHUTDOWN_MINUTES: ${OFFICE_IDLE_SHUTDOWN_MINUTES:-20}
+      OFFICE_SLEEP_ON_BOOT: ${OFFICE_SLEEP_ON_BOOT:-true}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      GOMEMLIMIT: "24MiB"
+      GOGC: "50"
+      GOMAXPROCS: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - nexdrive_net
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/nexdrive", "healthcheck", "--url", "http://127.0.0.1:8082/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpu_shares: 512
+    mem_limit: 32m
+    cpus: 0.1
+
   onlyoffice:
     image: ${ONLYOFFICE_IMAGE:-onlyoffice/documentserver:latest}
     profiles: ["office"]
-    restart: unless-stopped
+    restart: ${ONLYOFFICE_RESTART_POLICY:-no}
     logging: *default-logging
     environment:
       TZ: ${TZ:-Europe/Madrid}
@@ -420,6 +465,8 @@ services:
       JWT_HEADER: Authorization
       JWT_IN_BODY: "true"
       WOPI_ENABLED: "false"
+      GENERATE_FONTS: "${ONLYOFFICE_GENERATE_FONTS:-false}"
+      METRICS_ENABLED: "false"
       ALLOW_PRIVATE_IP_ADDRESS: "true"
       ALLOW_META_IP_ADDRESS: "false"
     volumes:
@@ -429,8 +476,8 @@ services:
     networks:
       - nexdrive_net
     shm_size: ${ONLYOFFICE_SHM_SIZE:-512m}
-    cpu_shares: 512
-    mem_limit: ${ONLYOFFICE_MEM_LIMIT:-2g}
+    cpu_shares: 256
+    mem_limit: ${ONLYOFFICE_MEM_LIMIT:-1536m}
     cpus: ${ONLYOFFICE_CPUS:-1.5}
     security_opt:
       - no-new-privileges:true

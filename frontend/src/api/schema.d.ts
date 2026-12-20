@@ -1385,6 +1385,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/office/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Wake a sleeping ONLYOFFICE container on demand (Auto-Sleep mode) */
+        post: operations["wakeOfficeSuite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/office/sleep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gracefully stop ONLYOFFICE immediately to free RAM/CPU (admin only) */
+        post: operations["sleepOfficeSuite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/office/templates": {
         parameters: {
             query?: never;
@@ -2384,6 +2418,10 @@ export interface components {
             office_enabled: boolean;
             office_ready: boolean;
             office_starting: boolean;
+            /** @description True when OFFICE_AUTOSLEEP is enabled and ONLYOFFICE is stopped to use 0 MB RAM */
+            office_sleeping?: boolean;
+            /** @description True when on-demand ONLYOFFICE Auto-Sleep is active */
+            office_autosleep?: boolean;
             markdown_editor_enabled: boolean;
             pdf_studio_enabled: boolean;
             image_studio_enabled: boolean;
@@ -2410,8 +2448,12 @@ export interface components {
             enabled: boolean;
             ready: boolean;
             starting: boolean;
+            sleeping?: boolean;
+            autosleep_enabled?: boolean;
+            idle_shutdown_minutes?: number;
+            seconds_until_sleep?: number | null;
             /** @enum {string} */
-            status: "disabled" | "starting" | "ready" | "unavailable";
+            status: "disabled" | "sleeping" | "starting" | "ready" | "unavailable";
             message?: string;
             /** Format: date-time */
             checked_at?: string | null;
@@ -5162,6 +5204,69 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    wakeOfficeSuite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ONLYOFFICE is already running and ready */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeStatusResponse"];
+                };
+            };
+            /** @description ONLYOFFICE container start requested and warming up */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeStatusResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    sleepOfficeSuite: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ONLYOFFICE stopped (0 MB RAM) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfficeStatusResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Active editing sessions exist and force=true was not passed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listOfficeTemplates: {

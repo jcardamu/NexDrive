@@ -40,6 +40,14 @@ func main() {
 			os.Exit(runHealthcheckCLI(os.Args[2:]))
 		case "unlock":
 			os.Exit(runUnlockCLI(os.Args[2:]))
+		case "office-controller":
+			ctrlCtx, ctrlStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer ctrlStop()
+			if err := office.RunController(ctrlCtx); err != nil {
+				slog.Error("office-controller exited with error", "err", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 

@@ -174,6 +174,51 @@ func (h *Handler) GetOfficeStatus(w http.ResponseWriter, r *http.Request) {
 	models.WriteJSON(w, http.StatusOK, h.Office.HealthCache.Status(r.Context()))
 }
 
+// PostOfficeWake serves POST /api/v1/office/wake (authenticated).
+// Wakes a sleeping ONLYOFFICE container on demand and invalidates the health cache.
+func (h *Handler) PostOfficeWake(w http.ResponseWriter, r *http.Request) {
+	if h.Office.AutoSleepEnabled() {
+		if _, err := h.Office.AutoSleep.Wake(r.Context()); err != nil {
+			slog.Warn("office wake request failed", "err", err)
+			models.WriteError(w, http.StatusBadGateway, "OFFICE_WAKE_FAILED", "No se pudo iniciar la suite ofimática: "+err.Error())
+			return
+		}
+		h.Office.HealthCache.Invalidate()
+	}
+	st := h.Office.HealthCache.Status(r.Context())
+	code := http.StatusAccepted
+	if st.Ready {
+		code = http.StatusOK
+	}
+	models.WriteJSON(w, code, st)
+}
+
+// PostOfficeSleep serves POST /api/v1/office/sleep (admin-only).
+// Gracefully stops ONLYOFFICE immediately to free RAM/CPU.
+func (h *Handler) PostOfficeSleep(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	if u.Role != "admin" {
+		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Admin permission required")
+		return
+	}
+	if !h.Office.AutoSleepEnabled() {
+		models.WriteError(w, http.StatusBadRequest, "AUTOSLEEP_DISABLED", "OFFICE_AUTOSLEEP is not enabled")
+		return
+	}
+	force := strings.EqualFold(r.URL.Query().Get("force"), "true") || r.URL.Query().Get("force") == "1"
+	if _, err := h.Office.AutoSleep.Sleep(r.Context(), force); err != nil {
+		if errors.Is(err, office.ErrActiveEditors) {
+			models.WriteError(w, http.StatusConflict, "ACTIVE_EDITORS", "Hay usuarios editando documentos ahora mismo. Usa force=true para suspender igualmente.")
+			return
+		}
+		slog.Warn("office sleep request failed", "err", err)
+		models.WriteError(w, http.StatusBadGateway, "OFFICE_SLEEP_FAILED", "No se pudo suspender la suite ofimática: "+err.Error())
+		return
+	}
+	h.Office.HealthCache.Invalidate()
+	models.WriteJSON(w, http.StatusOK, h.Office.HealthCache.Status(r.Context()))
+}
+
 // ListOfficeTemplates serves GET /api/v1/office/templates.
 func (h *Handler) ListOfficeTemplates(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
@@ -518,6 +563,9 @@ func (h *Handler) CreateOfficeDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if ext != "md" {
+		h.Office.WakeAsync()
+	}
 	h.logActivity(r.Context(), h.Pool, &nodeRec.SpaceID, &nodeRec.ID, &u.ID, "office.document_created", map[string]any{
 		"name":      nodeRec.Name,
 		"extension": ext,
@@ -561,6 +609,16 @@ func (h *Handler) ConvertOfficeEditable(w http.ResponseWriter, r *http.Request) 
 	if !convertible {
 		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_CONVERSION", "File extension cannot be converted to an editable OOXML copy")
 		return
+	}
+
+	if h.Office.AutoSleepEnabled() {
+		st := h.Office.HealthCache.Status(r.Context())
+		if !st.Ready {
+			h.Office.WakeAsync()
+			models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "La suite ofimática se está iniciando automáticamente. Espera unos segundos.")
+			return
+		}
+		h.Office.TouchAsync()
 	}
 
 	contentToken, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
@@ -644,6 +702,16 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 	if !supported || !office.IsOfficeExtension(ext) {
 		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_EXTENSION", "File type is not supported by ONLYOFFICE")
 		return
+	}
+
+	if h.Office.AutoSleepEnabled() {
+		st := h.Office.HealthCache.Status(r.Context())
+		if !st.Ready {
+			h.Office.WakeAsync()
+			models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "La suite ofimática se está iniciando automáticamente. Espera unos segundos.")
+			return
+		}
+		h.Office.TouchAsync()
 	}
 
 	reqMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
@@ -835,6 +903,16 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 	if !supported || !office.IsOfficeExtension(ext) {
 		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_EXTENSION", "File type is not supported by ONLYOFFICE")
 		return
+	}
+
+	if h.Office.AutoSleepEnabled() {
+		st := h.Office.HealthCache.Status(r.Context())
+		if !st.Ready {
+			h.Office.WakeAsync()
+			models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "La suite ofimática se está iniciando automáticamente. Espera unos segundos.")
+			return
+		}
+		h.Office.TouchAsync()
 	}
 
 	uiTheme, editorType := parseOfficeUIThemeAndType(r)
@@ -1050,6 +1128,8 @@ func (h *Handler) PostOfficeCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.Office.TouchAsync()
+
 	// Lookup node space for SSE notifications
 	var spaceID uuid.UUID
 	var nodeName string
@@ -1207,6 +1287,7 @@ func (h *Handler) ForceSaveOfficeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.Office.TouchAsync()
 	requested, docKey, errCode, fsErr := h.Office.ForceSaveNode(r.Context(), nodeID)
 	if fsErr != nil {
 		slog.Warn("manual forcesave failed", "node_id", nodeID, "err", fsErr)

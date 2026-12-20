@@ -71,11 +71,14 @@ type Config struct {
 	TempJobsDir              string
 	EnableOCR               bool
 	WorkerHealthPort        string
-	EnableOfficeSuite       bool
-	OfficeJWTSecret         string
-	OnlyOfficeInternalHost  string
-	OnlyOfficeInternalURL   string
-	InternalBackendURL      string
+	EnableOfficeSuite         bool
+	OfficeJWTSecret           string
+	OfficeAutoSleep           bool
+	OfficeAutoSleepURL        string
+	OfficeIdleShutdownMinutes int
+	OnlyOfficeInternalHost    string
+	OnlyOfficeInternalURL     string
+	InternalBackendURL        string
 	Version                 string
 	IsProduction            bool
 }
@@ -227,6 +230,16 @@ func Load() (*Config, error) {
 		}
 	}
 
+	officeAutoSleep, err := parseBoolEnv("OFFICE_AUTOSLEEP", false)
+	if err != nil {
+		return nil, err
+	}
+	officeAutoSleepURL := strings.TrimRight(getEnv("OFFICE_AUTOSLEEP_URL", "http://office-autosleep:8082"), "/")
+	officeIdleShutdownMinutes, err := parseIntEnv("OFFICE_IDLE_SHUTDOWN_MINUTES", 20, 1, 1440)
+	if err != nil {
+		return nil, err
+	}
+
 	onlyOfficeInternalHost := strings.ToLower(strings.TrimSpace(getEnv("ONLYOFFICE_INTERNAL_HOST", "onlyoffice")))
 	onlyOfficeInternalURL := strings.TrimRight(getEnv("ONLYOFFICE_INTERNAL_URL", "http://onlyoffice:80"), "/")
 	internalBackendURL := strings.TrimRight(getEnv("INTERNAL_BACKEND_URL", "http://backend:8080"), "/")
@@ -360,11 +373,14 @@ func Load() (*Config, error) {
 		TempJobsDir:              getEnv("TEMP_JOBS_DIR", "/tmp/nexdrive-jobs"),
 		EnableOCR:               enableOCR,
 		WorkerHealthPort:        getEnv("WORKER_HEALTH_PORT", "8081"),
-		EnableOfficeSuite:       enableOfficeSuite,
-		OfficeJWTSecret:         officeJWTSecret,
-		OnlyOfficeInternalHost:  onlyOfficeInternalHost,
-		OnlyOfficeInternalURL:   onlyOfficeInternalURL,
-		InternalBackendURL:      internalBackendURL,
+		EnableOfficeSuite:         enableOfficeSuite,
+		OfficeJWTSecret:           officeJWTSecret,
+		OfficeAutoSleep:           officeAutoSleep,
+		OfficeAutoSleepURL:        officeAutoSleepURL,
+		OfficeIdleShutdownMinutes: officeIdleShutdownMinutes,
+		OnlyOfficeInternalHost:    onlyOfficeInternalHost,
+		OnlyOfficeInternalURL:     onlyOfficeInternalURL,
+		InternalBackendURL:        internalBackendURL,
 		Version:                 getEnv("NEXDRIVE_VERSION", "1.0.0"),
 		IsProduction:            isProd,
 	}

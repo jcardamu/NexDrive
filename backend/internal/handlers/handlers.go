@@ -234,6 +234,8 @@ func (h *Handler) Router() http.Handler {
 			r.Get("/office/status", h.GetOfficeStatus)
 			r.Group(func(r chi.Router) {
 				r.Use(h.requireOfficeEnabled)
+				r.Post("/office/wake", h.PostOfficeWake)
+				r.Post("/office/sleep", h.PostOfficeSleep)
 				r.Get("/office/templates", h.ListOfficeTemplates)
 				r.Post("/office/templates/from-node/{nodeId}", h.CreateOfficeTemplateFromNode)
 				r.Delete("/office/templates/{id}", h.DeleteOfficeTemplate)

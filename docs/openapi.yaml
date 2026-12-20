@@ -1848,6 +1848,12 @@ components:
           type: boolean
         office_starting:
           type: boolean
+        office_sleeping:
+          type: boolean
+          description: True when OFFICE_AUTOSLEEP is enabled and ONLYOFFICE is stopped to use 0 MB RAM
+        office_autosleep:
+          type: boolean
+          description: True when on-demand ONLYOFFICE Auto-Sleep is active
         markdown_editor_enabled:
           type: boolean
         pdf_studio_enabled:
@@ -1874,9 +1880,17 @@ components:
           type: boolean
         starting:
           type: boolean
+        sleeping:
+          type: boolean
+        autosleep_enabled:
+          type: boolean
+        idle_shutdown_minutes:
+          type: integer
+        seconds_until_sleep:
+          type: ["integer", "null"]
         status:
           type: string
-          enum: [disabled, starting, ready, unavailable]
+          enum: [disabled, sleeping, starting, ready, unavailable]
         message:
           type: string
         checked_at:
@@ -4684,6 +4698,63 @@ paths:
                 $ref: "#/components/schemas/OfficeStatusResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+
+  /office/wake:
+    post:
+      tags: [Office]
+      summary: Wake a sleeping ONLYOFFICE container on demand (Auto-Sleep mode)
+      operationId: wakeOfficeSuite
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: ONLYOFFICE is already running and ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeStatusResponse"
+        "202":
+          description: ONLYOFFICE container start requested and warming up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /office/sleep:
+    post:
+      tags: [Office]
+      summary: Gracefully stop ONLYOFFICE immediately to free RAM/CPU (admin only)
+      operationId: sleepOfficeSuite
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: ONLYOFFICE stopped (0 MB RAM)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfficeStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Active editing sessions exist and force=true was not passed
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /office/templates:
     get:

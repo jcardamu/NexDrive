@@ -952,6 +952,13 @@ export const api = {
   getCapabilities: () =>
     apiRequest<CapabilitiesResponse>('/capabilities', { skipAuthRefresh: true }),
   getOfficeStatus: () => apiRequest<OfficeStatusResponse>('/office/status'),
+  wakeOfficeSuite: () =>
+    apiRequest<OfficeStatusResponse>('/office/wake', { method: 'POST' }),
+  sleepOfficeSuite: (force = false) =>
+    apiRequest<OfficeStatusResponse>(
+      `/office/sleep${buildQuery({ force: force ? 'true' : undefined })}`,
+      { method: 'POST' }
+    ),
   listOfficeTemplates: () => apiRequest<OfficeTemplatesResponse>('/office/templates'),
   createTemplateFromNode: (nodeId: string, body: CreateOfficeTemplateFromNodeRequest) =>
     apiRequest<OfficeTemplate>(
