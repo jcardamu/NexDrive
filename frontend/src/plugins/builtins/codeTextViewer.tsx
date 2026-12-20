@@ -1,11 +1,32 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import hljs from 'highlight.js';
-import 'highlight.js/styles/github-dark.css';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import type { HLJSApi } from 'highlight.js';
 import { Check, Code2, Copy, Download, Eye, Loader2 } from 'lucide-react';
-import { MarkdownPreview } from '@/components/studios/markdown/MarkdownPreview';
 import { useAuthStore } from '@/stores/authStore';
 import { formatBytes, getFileExtension } from '@/lib/format';
 import type { FilePlugin, PluginViewerProps } from '../types';
+
+const LazyMarkdownPreview = React.lazy(() =>
+  import('@/components/studios/markdown/MarkdownPreview').then((m) => ({
+    default: m.MarkdownPreview,
+  }))
+);
+
+let hljsLoadPromise: Promise<HLJSApi> | null = null;
+let cachedHljs: HLJSApi | null = null;
+
+function loadHljs(): Promise<HLJSApi> {
+  if (cachedHljs) return Promise.resolve(cachedHljs);
+  if (!hljsLoadPromise) {
+    hljsLoadPromise = Promise.all([
+      import('highlight.js'),
+      import('highlight.js/styles/github-dark.css'),
+    ]).then(([mod]) => {
+      cachedHljs = mod.default;
+      return mod.default;
+    });
+  }
+  return hljsLoadPromise;
+}
 
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MiB safe text limit
 
@@ -100,8 +121,27 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
     return () => controller.abort();
   }, [inlineUrl, node.size_bytes]);
 
+  const [hljs, setHljs] = useState<HLJSApi | null>(() => cachedHljs);
+
+  useEffect(() => {
+    if (hljs || (isMarkdown && mdMode === 'rendered')) return;
+    let cancelled = false;
+    void loadHljs().then((api) => {
+      if (!cancelled) setHljs(api);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hljs, isMarkdown, mdMode]);
+
   const highlightedHtml = useMemo(() => {
     if (!content) return '';
+    if (!hljs) {
+      return content
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
     const lang = EXT_TO_LANG[ext];
     try {
       if (lang && hljs.getLanguage(lang)) {
@@ -114,7 +154,7 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
     }
-  }, [content, ext]);
+  }, [content, ext, hljs]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(content);
@@ -205,7 +245,16 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
             </button>
           </div>
         ) : isMarkdown && mdMode === 'rendered' ? (
-          <MarkdownPreview content={content} />
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center h-full gap-2 text-sm text-muted-foreground">
+                <Loader2 className="w-5 h-5 animate-spin" />
+                Cargando vista previa Markdown...
+              </div>
+            }
+          >
+            <LazyMarkdownPreview content={content} />
+          </Suspense>
         ) : (
           <div className="min-h-full bg-[#0d1117] text-zinc-100 p-5 font-mono text-xs sm:text-sm leading-6 overflow-x-auto">
             <pre>
@@ -220,6 +269,23 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
     </div>
   );
 };
+
+const LazyCodeTextViewer = React.lazy(() =>
+  loadHljs().then(() => ({ default: CodeTextViewerComponent }))
+);
+
+const CodeTextViewerWrapper: React.FC<PluginViewerProps> = (props) => (
+  <Suspense
+    fallback={
+      <div className="flex h-full w-full items-center justify-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="w-5 h-5 animate-spin text-primary" />
+        <span>Cargando visor de código...</span>
+      </div>
+    }
+  >
+    <LazyCodeTextViewer {...props} />
+  </Suspense>
+);
 
 export const codeTextViewerPlugin: FilePlugin = {
   id: 'code-text-viewer',
@@ -253,6 +319,6 @@ export const codeTextViewerPlugin: FilePlugin = {
     '.css', '.scss', '.html', '.htm', '.xhtml', '.sql', '.sh', '.toml', '.ini', '.env',
   ],
   priority: 70,
-  Viewer: CodeTextViewerComponent,
-  component: CodeTextViewerComponent,
+  Viewer: CodeTextViewerWrapper,
+  component: CodeTextViewerWrapper,
 };

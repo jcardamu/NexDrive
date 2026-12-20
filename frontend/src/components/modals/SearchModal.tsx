@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2, Search, X } from 'lucide-react';
-import { api } from '@/api/client';
+import { api, apiRequest } from '@/api/client';
 import { formatBytes, formatRelativeDate } from '@/lib/format';
 import { Dialog } from '@/components/ui/Dialog';
 import { FileTypeIcon } from '@/components/ui/FileIcon';
-import type { DriveNode, SearchFileType } from '@/types/api';
+import type { DriveNode, NodeListResponse, SearchFileType } from '@/types/api';
 
 interface SearchModalProps {
   open: boolean;
@@ -26,7 +26,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   const [toDate, setToDate] = useState('');
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 200);
+    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 300);
     return () => window.clearTimeout(timer);
   }, [query]);
 
@@ -56,15 +56,16 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   const searchQuery = useQuery({
     queryKey: ['search', debouncedQuery, typeFilter, spaceId, fromDate, toDate],
-    queryFn: () =>
-      api.searchNodes({
-        q: debouncedQuery || undefined,
-        type: typeFilter,
-        space_id: spaceId || undefined,
-        from: fromDate ? new Date(fromDate).toISOString() : undefined,
-        to: toDate ? new Date(`${toDate}T23:59:59`).toISOString() : undefined,
-        limit: 40,
-      }),
+    queryFn: ({ signal }) => {
+      const sp = new URLSearchParams();
+      if (debouncedQuery) sp.set('q', debouncedQuery);
+      if (typeFilter) sp.set('type', typeFilter);
+      if (spaceId) sp.set('space_id', spaceId);
+      if (fromDate) sp.set('from', new Date(fromDate).toISOString());
+      if (toDate) sp.set('to', new Date(`${toDate}T23:59:59`).toISOString());
+      sp.set('limit', '40');
+      return apiRequest<NodeListResponse>(`/search?${sp.toString()}`, { signal });
+    },
     enabled: open && hasFilters,
   });
 

@@ -125,7 +125,15 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   // Source PDFs (original bytes kept detached-safe)
   const sourceDocsBytesRef = useRef<Uint8Array[]>([]);
   const pdfjsDocsRef = useRef<pdfjsLib.PDFDocumentProxy[]>([]);
+  const isMountedRef = useRef(true);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // AcroForms
   const [acroFields, setAcroFields] = useState<AcroFormFieldInfo[]>([]);
@@ -835,6 +843,10 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
       inspectPdfDocument(rawBytes),
       pdfjsLib.getDocument({ data: new Uint8Array(rawBytes) }).promise,
     ]);
+    if (!isMountedRef.current) {
+      void pdfjsDoc.destroy();
+      return;
+    }
     pdfjsDocsRef.current.push(pdfjsDoc);
 
     const appended: StudioPage[] = inspected.pages.map((p, idx) => ({
@@ -1466,6 +1478,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                       <img
                         src={thumbUrl}
                         alt={`Página ${idx + 1}`}
+                        loading="lazy"
+                        decoding="async"
                         className="max-h-full max-w-full object-contain"
                         draggable={false}
                       />

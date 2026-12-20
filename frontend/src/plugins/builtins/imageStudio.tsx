@@ -1,6 +1,19 @@
-import React from 'react';
-import { ImageStudioModal } from '@/components/studios/image/ImageStudioModal';
+import React, { Suspense } from 'react';
+import { Loader2 } from 'lucide-react';
 import type { FilePlugin, PluginEditorProps } from '../types';
+
+const LazyImageStudioModal = React.lazy(() =>
+  import('@/components/studios/image/ImageStudioModal').then((m) => ({
+    default: m.ImageStudioModal,
+  }))
+);
+
+const ImageStudioFallback: React.FC = () => (
+  <div className="flex h-full w-full items-center justify-center gap-2 text-sm text-muted-foreground">
+    <Loader2 className="w-5 h-5 animate-spin text-primary" />
+    <span>Cargando estudio de imagen...</span>
+  </div>
+);
 
 const ImageStudioEditor: React.FC<PluginEditorProps> = ({
   node,
@@ -8,13 +21,15 @@ const ImageStudioEditor: React.FC<PluginEditorProps> = ({
   ctx,
   canEdit,
 }) => (
-  <ImageStudioModal
-    node={node}
-    inlineUrl={inlineUrl}
-    ctx={ctx}
-    canEdit={canEdit}
-    onClose={ctx.closeModal}
-  />
+  <Suspense fallback={<ImageStudioFallback />}>
+    <LazyImageStudioModal
+      node={node}
+      inlineUrl={inlineUrl}
+      ctx={ctx}
+      canEdit={canEdit}
+      onClose={ctx.closeModal}
+    />
+  </Suspense>
 );
 
 export const imageStudioPlugin: FilePlugin = {

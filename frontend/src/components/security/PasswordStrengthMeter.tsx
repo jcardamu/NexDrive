@@ -1,6 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Circle, XCircle } from 'lucide-react';
-import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 
 interface PasswordStrengthMeterProps {
   password: string;
@@ -8,6 +7,77 @@ interface PasswordStrengthMeterProps {
   name?: string;
   minLength?: number;
   showChecklist?: boolean;
+}
+
+type ZxcvbnFn = (password: string, userInputs?: string[]) => { score: 0 | 1 | 2 | 3 | 4 };
+
+let cachedZxcvbn: ZxcvbnFn | null = null;
+let zxcvbnLoadPromise: Promise<ZxcvbnFn> | null = null;
+
+function loadZxcvbn(): Promise<ZxcvbnFn> {
+  if (cachedZxcvbn) return Promise.resolve(cachedZxcvbn);
+  if (!zxcvbnLoadPromise) {
+    zxcvbnLoadPromise = import('zxcvbn').then((mod) => {
+      const fn = (mod.default ?? mod) as unknown as ZxcvbnFn;
+      cachedZxcvbn = fn;
+      return fn;
+    });
+  }
+  return zxcvbnLoadPromise;
+}
+
+const SCORE_LABELS: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'Muy débil',
+  1: 'Débil',
+  2: 'Aceptable',
+  3: 'Fuerte',
+  4: 'Muy fuerte',
+};
+
+function checkPasswordMatchesUser(
+  password: string,
+  email?: string,
+  name?: string
+): boolean {
+  if (!password) return false;
+  const lower = password.toLowerCase();
+  const normalizedEmail = (email ?? '').trim().toLowerCase();
+  if (normalizedEmail) {
+    if (normalizedEmail.length >= 3 && lower.includes(normalizedEmail)) {
+      return true;
+    }
+    const localPart = normalizedEmail.split('@')[0] ?? '';
+    if (localPart.length >= 3 && lower.includes(localPart)) {
+      return true;
+    }
+  }
+  const tokens = (name ?? '')
+    .trim()
+    .toLowerCase()
+    .split(/[\s._-]+/)
+    .filter((t) => t.length >= 3);
+  for (const tok of tokens) {
+    if (lower.includes(tok)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function estimateHeuristicScore(
+  password: string,
+  classCount: number,
+  minLen: number,
+  matchesUser: boolean
+): 0 | 1 | 2 | 3 | 4 {
+  if (!password) return 0;
+  if (matchesUser) return 0;
+  let score = 0;
+  if (password.length >= 8) score += 1;
+  if (password.length >= minLen) score += 1;
+  if (classCount >= 3) score += 1;
+  if (password.length >= minLen + 4 && classCount >= 4) score += 1;
+  return Math.min(4, score) as 0 | 1 | 2 | 3 | 4;
 }
 
 const SCORE_COLORS: Record<0 | 1 | 2 | 3 | 4, string> = {
@@ -33,10 +103,53 @@ export const PasswordStrengthMeter: React.FC<PasswordStrengthMeterProps> = ({
   minLength = 12,
   showChecklist = true,
 }) => {
-  const result = useMemo(
-    () => evaluatePasswordStrength(password, { email, name, minLength }),
-    [password, email, name, minLength]
-  );
+  const [zxcvbnFn, setZxcvbnFn] = useState<ZxcvbnFn | null>(() => cachedZxcvbn);
+
+  useEffect(() => {
+    if (!password || zxcvbnFn) return;
+    let cancelled = false;
+    void loadZxcvbn().then((fn) => {
+      if (!cancelled) setZxcvbnFn(() => fn);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [password, zxcvbnFn]);
+
+  const result = useMemo(() => {
+    const hasLower = /[a-z]/.test(password);
+    const hasUpper = /[A-Z]/.test(password);
+    const hasDigit = /\d/.test(password);
+    const hasSymbol = /[^A-Za-z0-9]/.test(password);
+    const classCount = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length;
+    const meetsMinLength = password.length >= minLength && password.length <= 256;
+    const hasThreeClasses = classCount >= 3;
+    const matchesUser = checkPasswordMatchesUser(password, email, name);
+    const notMatchesUser = password.length > 0 && !matchesUser;
+
+    let rawScore: 0 | 1 | 2 | 3 | 4 = 0;
+    if (password.length > 0) {
+      if (zxcvbnFn) {
+        const inputs: string[] = [];
+        if (email) inputs.push(email);
+        if (name) inputs.push(name);
+        rawScore = zxcvbnFn(password, inputs).score;
+      } else {
+        rawScore = estimateHeuristicScore(password, classCount, minLength, matchesUser);
+      }
+    }
+
+    return {
+      score: rawScore,
+      label: SCORE_LABELS[rawScore],
+      checks: {
+        minLength: meetsMinLength,
+        hasThreeClasses,
+        classCount,
+        notMatchesUser,
+      },
+    };
+  }, [password, email, name, minLength, zxcvbnFn]);
 
   const hasInput = password.length > 0;
   const activeSegments = hasInput ? result.score + 1 : 0;

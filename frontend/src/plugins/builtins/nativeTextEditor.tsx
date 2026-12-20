@@ -1,8 +1,21 @@
-import React from 'react';
-import { NativeTextEditorModal } from '@/components/studios/markdown/NativeTextEditorModal';
+import React, { Suspense } from 'react';
+import { Loader2 } from 'lucide-react';
 import type { FilePlugin, PluginEditorProps } from '../types';
 
 export const NATIVE_TEXT_EDITOR_PLUGIN_ID = 'native-text-editor';
+
+const LazyNativeTextEditorModal = React.lazy(() =>
+  import('@/components/studios/markdown/NativeTextEditorModal').then((m) => ({
+    default: m.NativeTextEditorModal,
+  }))
+);
+
+const NativeTextEditorFallback: React.FC = () => (
+  <div className="flex h-full w-full items-center justify-center gap-2 text-sm text-muted-foreground">
+    <Loader2 className="w-5 h-5 animate-spin text-primary" />
+    <span>Cargando editor de texto...</span>
+  </div>
+);
 
 const NativeTextEditorWrapper: React.FC<PluginEditorProps> = ({
   node,
@@ -10,14 +23,16 @@ const NativeTextEditorWrapper: React.FC<PluginEditorProps> = ({
   ctx,
   canEdit,
 }) => (
-  <NativeTextEditorModal
-    node={node}
-    inlineUrl={inlineUrl}
-    canEdit={canEdit}
-    onClose={ctx.closeModal}
-    onDownload={(n) => ctx.downloadFile(n)}
-    onNodeUpdated={ctx.onNodeUpdated}
-  />
+  <Suspense fallback={<NativeTextEditorFallback />}>
+    <LazyNativeTextEditorModal
+      node={node}
+      inlineUrl={inlineUrl}
+      canEdit={canEdit}
+      onClose={ctx.closeModal}
+      onDownload={(n) => ctx.downloadFile(n)}
+      onNodeUpdated={ctx.onNodeUpdated}
+    />
+  </Suspense>
 );
 
 /**

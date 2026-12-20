@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -13,25 +13,49 @@ import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { applyThemeToDom, useThemeStore } from '@/stores/themeStore';
 import '@/plugins'; // Register built-in FilePlugins
-import { SetupPage } from '@/pages/SetupPage';
-import { LoginPage } from '@/pages/LoginPage';
-import { RegisterPage } from '@/pages/RegisterPage';
-import { DrivePage } from '@/pages/DrivePage';
-import { SpacesPage } from '@/pages/SpacesPage';
-import { AdminPage } from '@/pages/AdminPage';
-import { PublicSharePage } from '@/pages/PublicSharePage';
-import { SecuritySettingsPage } from '@/pages/SecuritySettingsPage';
 import { GlobalSudoHost } from '@/components/security/SudoModal';
+
+const SetupPage = React.lazy(() =>
+  import('@/pages/SetupPage').then((m) => ({ default: m.SetupPage }))
+);
+const LoginPage = React.lazy(() =>
+  import('@/pages/LoginPage').then((m) => ({ default: m.LoginPage }))
+);
+const RegisterPage = React.lazy(() =>
+  import('@/pages/RegisterPage').then((m) => ({ default: m.RegisterPage }))
+);
+const DrivePage = React.lazy(() =>
+  import('@/pages/DrivePage').then((m) => ({ default: m.DrivePage }))
+);
+const SpacesPage = React.lazy(() =>
+  import('@/pages/SpacesPage').then((m) => ({ default: m.SpacesPage }))
+);
+const AdminPage = React.lazy(() =>
+  import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+const PublicSharePage = React.lazy(() =>
+  import('@/pages/PublicSharePage').then((m) => ({ default: m.PublicSharePage }))
+);
+const SecuritySettingsPage = React.lazy(() =>
+  import('@/pages/SecuritySettingsPage').then((m) => ({ default: m.SecuritySettingsPage }))
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 10_000,
+      staleTime: 45_000,
+      gcTime: 5 * 60_000,
       retry: 1,
       refetchOnWindowFocus: false,
     },
   },
 });
+
+const PageFallback: React.FC = () => (
+  <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-background text-foreground">
+    <Loader2 className="w-6 h-6 animate-spin text-primary" />
+  </div>
+);
 
 const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { initialized, setSystemStatus, clearAuth } = useAuthStore();
@@ -133,7 +157,8 @@ export const App: React.FC = () => {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <BootstrapGate>
-          <Routes>
+          <Suspense fallback={<PageFallback />}>
+            <Routes>
             <Route path="/s/:token" element={<PublicSharePage />} />
             <Route
               path="/setup"
@@ -232,7 +257,8 @@ export const App: React.FC = () => {
               }
             />
             <Route path="*" element={<Navigate to="/drive" replace />} />
-          </Routes>
+            </Routes>
+          </Suspense>
           <GlobalSudoHost />
         </BootstrapGate>
       </BrowserRouter>
