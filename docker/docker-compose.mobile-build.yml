@@ -1,0 +1,28 @@
+# Optional Docker Compose file for building NexDrive Android APK/AAB reproducibly
+# without installing Android Studio, JDK 17, or Android SDK on the host machine.
+#
+# Quick start:
+#   docker compose -f docker/docker-compose.mobile-build.yml run --rm android-builder
+#
+# Release bundle (requires signing keystore env vars configured in android/app/build.gradle):
+#   docker compose -f docker/docker-compose.mobile-build.yml run --rm android-builder \
+#     bash -lc "cd /workspace/mobile/android && ./gradlew bundleRelease"
+
+services:
+  android-builder:
+    build:
+      context: ..
+      dockerfile: docker/android-builder.Dockerfile
+    image: nexdrive-android-builder:sdk34-35
+    volumes:
+      - ..:/workspace
+      - nexdrive-gradle-cache:/gradle-cache
+      - nexdrive-frontend-node-modules:/workspace/frontend/node_modules
+      - nexdrive-mobile-node-modules:/workspace/mobile/node_modules
+    environment:
+      GRADLE_OPTS: "-Dorg.gradle.daemon=false -Xmx3g"
+
+volumes:
+  nexdrive-gradle-cache:
+  nexdrive-frontend-node-modules:
+  nexdrive-mobile-node-modules:

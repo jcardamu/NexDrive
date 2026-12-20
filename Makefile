@@ -1,6 +1,6 @@
 COMPOSE ?= docker compose
 
-.PHONY: help up up-office down-office down restart logs logs-worker ps build build-ocr test clean
+.PHONY: help up up-office down-office down restart logs logs-worker ps build build-ocr mobile-sync mobile-apk test clean
 
 help:
 	@echo "NexDrive Operations"
@@ -14,6 +14,8 @@ help:
 	@echo "  make logs        - Follow container logs"
 	@echo "  make logs-worker - Follow media-worker and gotenberg logs"
 	@echo "  make ps          - Show service status"
+	@echo "  make mobile-sync - Build frontend and sync Capacitor Android/iOS projects"
+	@echo "  make mobile-apk  - Build debug Android APK via docker/docker-compose.mobile-build.yml"
 	@echo "  make test        - Validate compose configs (default/office/antivirus) and checks"
 	@echo "  make clean       - Stop containers, remove orphans/volumes (preserves ./data/)"
 
@@ -46,6 +48,13 @@ build:
 
 build-ocr:
 	$(COMPOSE) build --build-arg INSTALL_OCR=true media-worker
+
+mobile-sync:
+	cd frontend && npm run build
+	cd mobile && npx cap sync
+
+mobile-apk:
+	$(COMPOSE) -f docker/docker-compose.mobile-build.yml run --rm android-builder
 
 test:
 	$(COMPOSE) config -q

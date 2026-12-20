@@ -1,13 +1,40 @@
 /**
- * NexDrive Platform Abstraction Layer (Phase 6 Frozen Contract)
+ * NexDrive Platform Abstraction Layer (Phase 6 Contract + Multi-Server Helpers)
  *
- * Web defaults are implemented here so `web-auth-frontend` and `mobile-app-engineer`
- * can develop in parallel without interface drift. On native Capacitor builds (Android/iOS),
- * `mobile-app-engineer` swaps/registers the native bridge adapter backed by SecureStorage/Keystore,
- * Capacitor Browser, and Capacitor App deep-link listeners (`nexdrive://auth/oauth-callback`).
+ * All Phase 0 exported signatures are preserved verbatim so `web-auth-frontend`
+ * and `mobile-app-engineer` remain 100% interoperable. Zero static `@capacitor/*`
+ * imports are allowed in this file so web `vite build` works without native packages.
  */
 
 export type ClientPlatform = 'web' | 'android' | 'ios';
+
+export interface ServerCapabilitiesSummary {
+  office_enabled?: boolean;
+  office_ready?: boolean;
+  office_starting?: boolean;
+  office_sleeping?: boolean;
+  office_autosleep?: boolean;
+  markdown_editor_enabled?: boolean;
+  pdf_studio_enabled?: boolean;
+  image_studio_enabled?: boolean;
+  converter_enabled?: boolean;
+  antivirus_enabled?: boolean;
+  office_extensions?: string[];
+  oauth_providers?: string[];
+  require_2fa_all_users?: boolean;
+  qr_login_enabled?: boolean;
+  smtp_configured?: boolean;
+  mobile_api_enabled?: boolean;
+}
+
+export interface CapabilitiesProbeResult {
+  ok: boolean;
+  normalizedUrl: string;
+  insecureHttp: boolean;
+  isPrivateHost: boolean;
+  capabilities?: ServerCapabilitiesSummary;
+  error?: string;
+}
 
 export interface ServerConfig {
   /** Stable identifier (e.g. UUID or normalized origin slug). */
@@ -23,7 +50,7 @@ export interface ServerConfig {
 }
 
 export interface DeepLinkEvent {
-  /** Full incoming URL (e.g. "nexdrive://auth/oauth-callback?code=..."). */
+  /** Full incoming URL (e.g. "nexdrive://auth/oauth-callback?exchange_code=..."). */
   url: string;
   /** Parsed path relative to scheme/host (e.g. "/auth/oauth-callback"). */
   path: string;
@@ -39,23 +66,189 @@ export interface PlatformAdapter {
   getApiBaseUrl: () => string;
   getConfiguredServers: () => Promise<ServerConfig[]>;
   setActiveServer: (server: ServerConfig | string) => Promise<ServerConfig | null>;
+  addOrUpdateServer?: (server: Omit<ServerConfig, 'active'> & { active?: boolean }) => Promise<ServerConfig[]>;
+  removeServer?: (serverId: string) => Promise<ServerConfig[]>;
   getAccessToken: () => Promise<string | null>;
   setAccessToken: (token: string | null) => Promise<void>;
   getRefreshToken: () => Promise<string | null>;
   setRefreshToken: (token: string | null) => Promise<void>;
   clearTokens: () => Promise<void>;
+  getSecureItem?: (key: string) => Promise<string | null>;
+  setSecureItem?: (key: string, value: string | null) => Promise<void>;
   openSystemBrowser: (url: string) => Promise<void>;
   registerDeepLinkHandler: (handler: DeepLinkHandler) => () => void;
 }
 
 const API_VERSION_PREFIX = '/api/v1';
+const SERVERS_STORAGE_KEY = 'nexdrive_servers_v1';
 
 // In-memory web defaults (never persist raw tokens in localStorage on web).
 let webMemoryAccessToken: string | null = null;
 let webMemoryRefreshToken: string | null = null;
+const webMemorySecureStore = new Map<string, string>();
+let activeServerOriginCache: string | null = null;
+
+type ServerChangeListener = (server: ServerConfig | null) => void;
+const serverChangeListeners = new Set<ServerChangeListener>();
+
+export function normalizeServerUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
 
 function normalizeServerOrigin(rawUrl: string): string {
   return rawUrl.trim().replace(/\/+$/, '');
+}
+
+export function isInsecureHttpUrl(rawUrl: string): boolean {
+  const normalized = normalizeServerUrl(rawUrl);
+  return /^http:\/\//i.test(normalized);
+}
+
+export function isPrivateLanHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.local')) {
+    return true;
+  }
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ipv4) return false;
+  const a = Number(ipv4[1]);
+  const b = Number(ipv4[2]);
+  if (a === 10) return true;
+  if (a === 127) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+export function makeServerIdFromUrl(url: string): string {
+  const cleaned = normalizeServerUrl(url)
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || `srv-${Date.now()}`;
+}
+
+/**
+ * Validates and probes a self-hosted NexDrive server via `GET {url}/api/v1/capabilities`.
+ */
+export async function probeServerCapabilities(
+  rawUrl: string,
+  timeoutMs = 8000
+): Promise<CapabilitiesProbeResult> {
+  const normalizedUrl = normalizeServerUrl(rawUrl);
+  if (!normalizedUrl) {
+    return {
+      ok: false,
+      normalizedUrl: '',
+      insecureHttp: false,
+      isPrivateHost: false,
+      error: 'Introduce una URL de servidor válida.',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(normalizedUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Protocolo no soportado');
+    }
+  } catch {
+    return {
+      ok: false,
+      normalizedUrl,
+      insecureHttp: false,
+      isPrivateHost: false,
+      error: 'La URL no tiene un formato válido (ej. https://drive.tudominio.es).',
+    };
+  }
+
+  const origin = parsed.origin.replace(/\/+$/, '');
+  const insecureHttp = parsed.protocol === 'http:';
+  const isPrivateHost = isPrivateLanHost(parsed.hostname);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${origin}${API_VERSION_PREFIX}/capabilities`, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+      credentials: 'omit',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        normalizedUrl: origin,
+        insecureHttp,
+        isPrivateHost,
+        error: `El servidor respondió HTTP ${res.status}. Verifica que sea una instancia NexDrive.`,
+      };
+    }
+
+    const data = (await res.json()) as ServerCapabilitiesSummary;
+    if (typeof data !== 'object' || data === null || !('markdown_editor_enabled' in data)) {
+      return {
+        ok: false,
+        normalizedUrl: origin,
+        insecureHttp,
+        isPrivateHost,
+        error: 'La respuesta de /api/v1/capabilities no coincide con un servidor NexDrive.',
+      };
+    }
+
+    return {
+      ok: true,
+      normalizedUrl: origin,
+      insecureHttp,
+      isPrivateHost,
+      capabilities: data,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      normalizedUrl: origin,
+      insecureHttp,
+      isPrivateHost,
+      error: isAbort
+        ? 'Tiempo de espera agotado al conectar con el servidor.'
+        : 'No se pudo conectar con el servidor. Revisa la URL, red o certificado TLS.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runtime detection of Capacitor native bridge without static package imports. */
+export function isCapacitorRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  try {
+    return Boolean(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform());
+  } catch {
+    return false;
+  }
+}
+
+export function getCapacitorRuntimePlatform(): ClientPlatform {
+  if (typeof window === 'undefined') return 'web';
+  const cap = (window as unknown as { Capacitor?: { getPlatform?: () => string; isNativePlatform?: () => boolean } }).Capacitor;
+  if (!cap || typeof cap.isNativePlatform !== 'function' || !cap.isNativePlatform()) {
+    return 'web';
+  }
+  const plat = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'web';
+  if (plat === 'android') return 'android';
+  if (plat === 'ios') return 'ios';
+  return 'web';
 }
 
 function defaultWebOrigin(): string {
@@ -63,6 +256,53 @@ function defaultWebOrigin(): string {
     return window.location.origin.replace(/\/+$/, '');
   }
   return '';
+}
+
+function readWebStoredServers(): ServerConfig[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(SERVERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ServerConfig =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        typeof item.name === 'string' &&
+        typeof item.url === 'string' &&
+        typeof item.active === 'boolean'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeWebStoredServers(servers: ServerConfig[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(SERVERS_STORAGE_KEY, JSON.stringify(servers));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function emitServerChange(server: ServerConfig | null): void {
+  activeServerOriginCache = server ? normalizeServerOrigin(server.url) : null;
+  for (const listener of serverChangeListeners) {
+    try {
+      listener(server);
+    } catch {
+      // keep notifier resilient
+    }
+  }
+}
+
+export function onServerChange(listener: ServerChangeListener): () => void {
+  serverChangeListeners.add(listener);
+  return () => {
+    serverChangeListeners.delete(listener);
+  };
 }
 
 function parseDeepLink(rawUrl: string): DeepLinkEvent {
@@ -86,6 +326,8 @@ const webAdapter: PlatformAdapter = {
   getPlatform: () => 'web',
   getApiBaseUrl: () => API_VERSION_PREFIX,
   getConfiguredServers: async () => {
+    const stored = readWebStoredServers();
+    if (stored.length > 0) return stored;
     const origin = defaultWebOrigin();
     if (!origin) return [];
     return [
@@ -98,17 +340,58 @@ const webAdapter: PlatformAdapter = {
     ];
   },
   setActiveServer: async (server) => {
-    const origin = typeof server === 'string' ? normalizeServerOrigin(server) : normalizeServerOrigin(server.url);
+    const origin =
+      typeof server === 'string'
+        ? normalizeServerOrigin(server)
+        : normalizeServerOrigin(server.url);
     if (!origin) return null;
-    if (typeof server === 'string') {
-      return {
-        id: 'web-origin',
-        name: 'NexDrive Web',
-        url: origin,
-        active: true,
-      };
+    const resolved: ServerConfig =
+      typeof server === 'string'
+        ? {
+            id: 'web-origin',
+            name: 'NexDrive Web',
+            url: origin,
+            active: true,
+          }
+        : { ...server, url: origin, active: true };
+    emitServerChange(resolved);
+    return resolved;
+  },
+  addOrUpdateServer: async (server) => {
+    const url = normalizeServerUrl(server.url);
+    const existing = readWebStoredServers();
+    const shouldActivate = server.active ?? existing.length === 0;
+    const idx = existing.findIndex((s) => s.id === server.id || s.url === url);
+    const nextItem: ServerConfig = {
+      id: server.id || makeServerIdFromUrl(url),
+      name: server.name.trim() || url,
+      url,
+      active: shouldActivate,
+      lastConnectedAt: server.lastConnectedAt ?? new Date().toISOString(),
+    };
+    const nextList = existing.map((s) => (shouldActivate ? { ...s, active: false } : s));
+    if (idx >= 0) {
+      nextList[idx] = nextItem;
+    } else {
+      nextList.push(nextItem);
     }
-    return { ...server, url: origin, active: true };
+    writeWebStoredServers(nextList);
+    if (shouldActivate) {
+      emitServerChange(nextItem);
+    }
+    return nextList;
+  },
+  removeServer: async (serverId) => {
+    const existing = readWebStoredServers();
+    const nextList = existing.filter((s) => s.id !== serverId);
+    if (nextList.length > 0 && !nextList.some((s) => s.active)) {
+      nextList[0] = { ...nextList[0], active: true };
+      emitServerChange(nextList[0]);
+    } else if (nextList.length === 0) {
+      emitServerChange(null);
+    }
+    writeWebStoredServers(nextList);
+    return nextList;
   },
   getAccessToken: async () => webMemoryAccessToken,
   setAccessToken: async (token) => {
@@ -121,6 +404,14 @@ const webAdapter: PlatformAdapter = {
   clearTokens: async () => {
     webMemoryAccessToken = null;
     webMemoryRefreshToken = null;
+  },
+  getSecureItem: async (key) => webMemorySecureStore.get(key) ?? null,
+  setSecureItem: async (key, value) => {
+    if (value === null) {
+      webMemorySecureStore.delete(key);
+    } else {
+      webMemorySecureStore.set(key, value);
+    }
   },
   openSystemBrowser: async (url) => {
     if (typeof window !== 'undefined' && url) {
@@ -151,6 +442,8 @@ export function resetPlatformAdapter(): void {
   activeAdapter = webAdapter;
   webMemoryAccessToken = null;
   webMemoryRefreshToken = null;
+  activeServerOriginCache = null;
+  webMemorySecureStore.clear();
 }
 
 /** Returns true when running inside a native Capacitor shell (Android/iOS). */
@@ -169,7 +462,10 @@ export function getPlatform(): ClientPlatform {
  * - Mobile: "<active-server-origin>/api/v1"
  */
 export function getApiBaseUrl(): string {
-  return activeAdapter.getApiBaseUrl();
+  const fromAdapter = activeAdapter.getApiBaseUrl();
+  if (fromAdapter) return fromAdapter;
+  if (activeServerOriginCache) return `${activeServerOriginCache}${API_VERSION_PREFIX}`;
+  return API_VERSION_PREFIX;
 }
 
 /** Returns all configured NexDrive server endpoints (web always has current origin). */
@@ -177,9 +473,47 @@ export function getConfiguredServers(): Promise<ServerConfig[]> {
   return activeAdapter.getConfiguredServers();
 }
 
+/** Returns the currently active server config, or null if none is configured. */
+export async function getActiveServer(): Promise<ServerConfig | null> {
+  const list = await getConfiguredServers();
+  return list.find((s) => s.active) ?? list[0] ?? null;
+}
+
 /** Persists and activates a server endpoint (no-op single-origin on web). */
-export function setActiveServer(server: ServerConfig | string): Promise<ServerConfig | null> {
-  return activeAdapter.setActiveServer(server);
+export async function setActiveServer(server: ServerConfig | string): Promise<ServerConfig | null> {
+  const result = await activeAdapter.setActiveServer(server);
+  if (result) {
+    activeServerOriginCache = normalizeServerOrigin(result.url);
+    emitServerChange(result);
+  }
+  return result;
+}
+
+/** Adds or updates a saved server configuration. */
+export async function addOrUpdateServer(
+  server: Omit<ServerConfig, 'active'> & { active?: boolean }
+): Promise<ServerConfig[]> {
+  if (activeAdapter.addOrUpdateServer) {
+    const list = await activeAdapter.addOrUpdateServer(server);
+    const active = list.find((s) => s.active) ?? null;
+    if (active) {
+      activeServerOriginCache = normalizeServerOrigin(active.url);
+      emitServerChange(active);
+    }
+    return list;
+  }
+  return webAdapter.addOrUpdateServer!(server);
+}
+
+/** Removes a saved server configuration by ID. */
+export async function removeServer(serverId: string): Promise<ServerConfig[]> {
+  if (activeAdapter.removeServer) {
+    const list = await activeAdapter.removeServer(serverId);
+    const active = list.find((s) => s.active) ?? null;
+    emitServerChange(active);
+    return list;
+  }
+  return webAdapter.removeServer!(serverId);
 }
 
 /** Reads the current access JWT (in-memory on web, secure storage on mobile). */
@@ -205,6 +539,16 @@ export function setRefreshToken(token: string | null): Promise<void> {
 /** Clears stored access and refresh tokens for the active client context. */
 export function clearTokens(): Promise<void> {
   return activeAdapter.clearTokens();
+}
+
+/** Reads a non-token secret item from OS secure storage on native (in-memory on web). */
+export function getSecureStorageItem(key: string): Promise<string | null> {
+  return (activeAdapter.getSecureItem ?? webAdapter.getSecureItem!)(key);
+}
+
+/** Writes or deletes a non-token secret item in OS secure storage on native (in-memory on web). */
+export function setSecureStorageItem(key: string, value: string | null): Promise<void> {
+  return (activeAdapter.setSecureItem ?? webAdapter.setSecureItem!)(key, value);
 }
 
 /** Opens an external URL in the system browser (or navigates directly on web). */

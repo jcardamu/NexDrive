@@ -1,0 +1,319 @@
+import React, { useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { isNativeApp, registerDeepLinkHandler } from '@/lib/platform';
+import { useAuthStore } from '@/stores/authStore';
+import { useThemeStore } from '@/stores/themeStore';
+import { AppLockScreen } from './AppLockScreen';
+import { DocumentScannerModal } from './DocumentScannerModal';
+import { MobileBottomNav } from './MobileBottomNav';
+import { mobileApi } from './mobileApi';
+import { useMobileStore } from './mobileStore';
+import {
+  closeSystemBrowser,
+  getNativeAppInfo,
+  initNativePlatform,
+  subscribeAppStateChange,
+  subscribeNetworkStatus,
+  subscribeShareIntent,
+  syncStatusBarTheme,
+} from './nativeAdapter';
+import { OfflineFilesManager } from './OfflineFilesManager';
+import { OfflineFilesModal } from './OfflineFilesModal';
+import { PhotoBackupSettingsModal } from './PhotoBackupSettingsModal';
+import { QRScannerApproveModal } from './QRScannerApproveModal';
+import { ServerOnboarding } from './ServerOnboarding';
+import { ShareIntentHandler } from './ShareIntentHandler';
+import type { MobileNavTab } from './types';
+
+export interface MobileShellProviderProps {
+  children: React.ReactNode;
+  /** Optional override for previewing mobile shell on narrow viewports during web QA */
+  forceMobileShell?: boolean;
+  /** Active destination space/folder for scanner & quick uploads */
+  activeSpaceId?: string | null;
+  activeFolderId?: string | null;
+  /** Optional navigation callback integrated with React Router in App.tsx */
+  onNavigateTab?: (tab: MobileNavTab) => void;
+  /** Optional host callbacks for shared Drive creation actions */
+  onHostAction?: (
+    action: 'uploadMedia' | 'uploadFile' | 'newFolder' | 'newMarkdown' | 'newWord' | 'newExcel' | 'newPowerPoint'
+  ) => void;
+}
+
+export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
+  children,
+  forceMobileShell = false,
+  activeSpaceId = null,
+  activeFolderId = null,
+  onNavigateTab,
+  onHostAction,
+}) => {
+  const user = useAuthStore((s) => s.user);
+  const themeMode = useThemeStore((s) => s.mode);
+
+  const ready = useMobileStore((s) => s.ready);
+  const activeServer = useMobileStore((s) => s.activeServer);
+  const activeTab = useMobileStore((s) => s.activeTab);
+  const activeModal = useMobileStore((s) => s.activeModal);
+  const fabSheetOpen = useMobileStore((s) => s.fabSheetOpen);
+  const isLocked = useMobileStore((s) => s.isLocked);
+  const pendingShareFiles = useMobileStore((s) => s.pendingShareFiles);
+  const pendingQRChallengeId = useMobileStore((s) => s.pendingQRChallengeId);
+
+  const hydrate = useMobileStore((s) => s.hydrate);
+  const setActiveTab = useMobileStore((s) => s.setActiveTab);
+  const openModal = useMobileStore((s) => s.openModal);
+  const closeModal = useMobileStore((s) => s.closeModal);
+  const setFabSheetOpen = useMobileStore((s) => s.setFabSheetOpen);
+  const setNetwork = useMobileStore((s) => s.setNetwork);
+  const setPendingShareFiles = useMobileStore((s) => s.setPendingShareFiles);
+  const clearPendingShareFiles = useMobileStore((s) => s.clearPendingShareFiles);
+  const setPendingQRChallengeId = useMobileStore((s) => s.setPendingQRChallengeId);
+  const markBackgrounded = useMobileStore((s) => s.markBackgrounded);
+  const handleResumeCheckLock = useMobileStore((s) => s.handleResumeCheckLock);
+
+  const [nativeActive, setNativeActive] = useState(() => isNativeApp() || forceMobileShell);
+
+  // Initialize native adapter + hydrate server list / lock config
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      const initialized = await initNativePlatform();
+      if (!mounted) return;
+      const shouldActivate = initialized || isNativeApp() || forceMobileShell;
+      setNativeActive(shouldActivate);
+      if (shouldActivate) {
+        await hydrate();
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [forceMobileShell, hydrate]);
+
+  // Sync Capacitor StatusBar with NexDrive dark/light theme
+  useEffect(() => {
+    if (!nativeActive) return;
+    const isDark =
+      themeMode === 'dark' ||
+      (themeMode === 'system' &&
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+    void syncStatusBarTheme(isDark);
+  }, [nativeActive, themeMode]);
+
+  // Subscribe to deep links (`nexdrive://auth/oauth-callback`, `nexdrive-qr://login`)
+  useEffect(() => {
+    if (!nativeActive) return;
+    return registerDeepLinkHandler((event) => {
+      if (event.path.includes('oauth-callback')) {
+        void closeSystemBrowser();
+        const code = event.params.exchange_code || event.params.oauth_code;
+        if (code && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('nexdrive:oauth-callback', {
+              detail: { exchange_code: code, error: event.params.error },
+            })
+          );
+        }
+      } else if (event.url.startsWith('nexdrive-qr://')) {
+        const challengeId = event.params.c || event.params.challenge_id;
+        if (challengeId) {
+          setPendingQRChallengeId(challengeId);
+        }
+      }
+    });
+  }, [nativeActive, setPendingQRChallengeId]);
+
+  // Subscribe to app foreground/background for configurable PIN/biometric lock
+  useEffect(() => {
+    if (!nativeActive) return;
+    return subscribeAppStateChange((isActive) => {
+      if (!isActive) {
+        markBackgrounded();
+      } else {
+        handleResumeCheckLock();
+      }
+    });
+  }, [nativeActive, markBackgrounded, handleResumeCheckLock]);
+
+  // Subscribe to network changes & auto-sync offline pinned files on reconnect
+  useEffect(() => {
+    if (!nativeActive) return;
+    return subscribeNetworkStatus((status) => {
+      setNetwork(status);
+      if (status.connected && user) {
+        void OfflineFilesManager.syncPending();
+      }
+    });
+  }, [nativeActive, setNetwork, user]);
+
+  // Subscribe to Android ACTION_SEND / ACTION_SEND_MULTIPLE share intents
+  useEffect(() => {
+    if (!nativeActive) return;
+    return subscribeShareIntent((files) => {
+      setPendingShareFiles(files);
+    });
+  }, [nativeActive, setPendingShareFiles]);
+
+  // Register device token metadata with backend when authenticated on native
+  useEffect(() => {
+    if (!nativeActive || !isNativeApp() || !user) return;
+    const plat = navigator.userAgent.toLowerCase().includes('android') ? 'android' : 'ios';
+    void getNativeAppInfo().then((info) => {
+      void mobileApi
+        .registerMobileDevice({
+          platform: plat,
+          device_name: info.name,
+          app_version: info.version,
+        })
+        .catch(() => {});
+    });
+  }, [nativeActive, user]);
+
+  // Desktop web pass-through (zero DOM overhead)
+  if (!nativeActive) {
+    return <>{children}</>;
+  }
+
+  // Wait for native server preferences hydration before mounting routes
+  if (!ready) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-background text-foreground">
+        <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+      </div>
+    );
+  }
+
+  // Require self-hosted server URL onboarding before login on native
+  if (!activeServer && isNativeApp()) {
+    return <ServerOnboarding mode="onboarding" />;
+  }
+
+  const handleSelectTab = (tab: MobileNavTab) => {
+    setActiveTab(tab);
+    if (onNavigateTab) {
+      onNavigateTab(tab);
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      const routeMap: Record<MobileNavTab, string> = {
+        drive: '/drive',
+        spaces: '/spaces',
+        shared: '/drive?view=shared',
+        jobs: '/drive?jobs=1',
+        account: '/settings/security',
+      };
+      window.history.pushState({}, '', routeMap[tab]);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+  };
+
+  const handleAction = (
+    action:
+      | 'uploadMedia'
+      | 'uploadFile'
+      | 'scanDocument'
+      | 'newFolder'
+      | 'newMarkdown'
+      | 'newWord'
+      | 'newExcel'
+      | 'newPowerPoint'
+      | 'qrScanner'
+      | 'offlineFiles'
+      | 'photoBackup'
+      | 'serverSwitcher'
+  ) => {
+    switch (action) {
+      case 'scanDocument':
+        openModal('docScanner');
+        break;
+      case 'qrScanner':
+        openModal('qrScanner');
+        break;
+      case 'offlineFiles':
+        openModal('offlineFiles');
+        break;
+      case 'photoBackup':
+        openModal('photoBackup');
+        break;
+      case 'serverSwitcher':
+        openModal('serverSwitcher');
+        break;
+      default:
+        if (onHostAction) {
+          onHostAction(action);
+        } else {
+          toast.info('Abre tu unidad para completar esta acción.');
+        }
+        break;
+    }
+  };
+
+  return (
+    <div
+      className="min-h-screen bg-background text-foreground"
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: user ? 'calc(4.25rem + env(safe-area-inset-bottom))' : 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
+    >
+      {children}
+
+      {user && (
+        <MobileBottomNav
+          activeTab={activeTab}
+          fabOpen={fabSheetOpen}
+          onSelectTab={handleSelectTab}
+          onToggleFab={setFabSheetOpen}
+          onAction={handleAction}
+        />
+      )}
+
+      {/* App Lock Overlay */}
+      {isLocked && <AppLockScreen />}
+
+      {/* Modals */}
+      {activeModal === 'serverSwitcher' && (
+        <ServerOnboarding mode="switcher" onClose={closeModal} />
+      )}
+
+      <QRScannerApproveModal
+        open={activeModal === 'qrScanner'}
+        initialChallengeId={pendingQRChallengeId}
+        onClose={() => {
+          setPendingQRChallengeId(null);
+          closeModal();
+        }}
+      />
+
+      <DocumentScannerModal
+        open={activeModal === 'docScanner'}
+        spaceId={activeSpaceId}
+        parentId={activeFolderId}
+        onClose={closeModal}
+      />
+
+      <OfflineFilesModal
+        open={activeModal === 'offlineFiles'}
+        onClose={closeModal}
+      />
+
+      <PhotoBackupSettingsModal
+        open={activeModal === 'photoBackup'}
+        onClose={closeModal}
+      />
+
+      <ShareIntentHandler
+        open={activeModal === 'shareIntent' && pendingShareFiles.length > 0}
+        files={pendingShareFiles}
+        onClose={() => {
+          clearPendingShareFiles();
+          closeModal();
+        }}
+      />
+    </div>
+  );
+};
