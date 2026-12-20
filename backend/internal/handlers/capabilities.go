@@ -20,6 +20,11 @@ type CapabilitiesResponse struct {
 	ConverterEnabled      bool     `json:"converter_enabled"`
 	AntivirusEnabled      bool     `json:"antivirus_enabled"`
 	OfficeExtensions      []string `json:"office_extensions"`
+	OAuthProviders        []string `json:"oauth_providers"`
+	Require2FAAllUsers    bool     `json:"require_2fa_all_users"`
+	QRLoginEnabled        bool     `json:"qr_login_enabled"`
+	SMTPConfigured        bool     `json:"smtp_configured"`
+	MobileAPIEnabled      bool     `json:"mobile_api_enabled"`
 }
 
 // GetCapabilities serves GET /api/v1/capabilities (public, unauthenticated, always 200 OK).
@@ -43,6 +48,24 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 
 	converterEnabled := h.Cfg != nil && h.Cfg.GotenbergURL != ""
 	antivirusEnabled := h.Cfg != nil && h.Cfg.EnableAntivirus
+	oauthProviders := []string{}
+	require2FAAll := false
+	qrLoginEnabled := true
+	smtpConfigured := false
+	mobileAPIEnabled := true
+	if h.Cfg != nil {
+		oauthProviders = h.Cfg.EnabledOAuthProviders()
+		require2FAAll = h.Cfg.Require2FAAllUsers
+		qrLoginEnabled = h.Cfg.QRLoginEnabled
+		smtpConfigured = h.Cfg.SMTPConfigured()
+		mobileAPIEnabled = h.Cfg.EnableMobileAPI
+	}
+	if !require2FAAll && h.Pool != nil {
+		var dbReqAll bool
+		if err := h.Pool.QueryRow(r.Context(), `SELECT require_2fa_for_all FROM system_settings WHERE id = 1`).Scan(&dbReqAll); err == nil && dbReqAll {
+			require2FAAll = true
+		}
+	}
 
 	models.WriteJSON(w, http.StatusOK, CapabilitiesResponse{
 		OfficeEnabled:         officeEnabled,
@@ -56,5 +79,10 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 		ConverterEnabled:      converterEnabled,
 		AntivirusEnabled:      antivirusEnabled,
 		OfficeExtensions:      exts,
+		OAuthProviders:        oauthProviders,
+		Require2FAAllUsers:    require2FAAll,
+		QRLoginEnabled:        qrLoginEnabled,
+		SMTPConfigured:        smtpConfigured,
+		MobileAPIEnabled:      mobileAPIEnabled,
 	})
 }

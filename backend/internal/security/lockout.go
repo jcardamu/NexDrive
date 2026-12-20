@@ -86,6 +86,34 @@ func (s *LockoutService) ResetShare(ctx context.Context, token, ip string) error
 	return s.resetDual(ctx, "share_token", strings.TrimSpace(token), "share_ip", normalizeIP(ip))
 }
 
+func (s *LockoutService) CheckPIN(ctx context.Context, userID, ip string) (LockoutStatus, error) {
+	return s.checkDual(ctx, "pin_user", strings.TrimSpace(userID), "pin", "pin_ip", normalizeIP(ip))
+}
+
+func (s *LockoutService) RecordPINFailure(ctx context.Context, userID, ip string) (LockoutStatus, error) {
+	return s.recordDualFailure(ctx, "pin_user", strings.TrimSpace(userID), "pin", "pin_ip", normalizeIP(ip))
+}
+
+func (s *LockoutService) ResetPIN(ctx context.Context, userID, ip string) error {
+	return s.resetDual(ctx, "pin_user", strings.TrimSpace(userID), "pin_ip", normalizeIP(ip))
+}
+
+func (s *LockoutService) UnlockPINUser(ctx context.Context, userID string) (int64, error) {
+	if s.rdb == nil {
+		return 0, nil
+	}
+	sub := strings.TrimSpace(userID)
+	if sub == "" {
+		return 0, nil
+	}
+	cleared, err := s.rdb.Del(ctx, lockKey("pin_user", sub)).Result()
+	if err != nil {
+		return 0, err
+	}
+	_, _ = s.rdb.Del(ctx, failKey("pin_user", sub), escKey("pin_user", sub)).Result()
+	return cleared, nil
+}
+
 func (s *LockoutService) ListLockouts(ctx context.Context) ([]LockoutRecord, error) {
 	if s.rdb == nil {
 		return []LockoutRecord{}, nil

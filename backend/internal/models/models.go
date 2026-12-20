@@ -72,6 +72,8 @@ type User struct {
 	StorageQuotaBytes *int64    `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64     `json:"storage_used_bytes"`
 	TOTPEnabled       bool      `json:"totp_enabled"`
+	HasPassword       bool      `json:"has_password"`
+	HasSecurityPIN    bool      `json:"has_security_pin"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -92,6 +94,171 @@ type AuthResponse struct {
 	Requires2FASetup bool       `json:"requires_2fa_setup,omitempty"`
 	SessionExpiresAt *time.Time `json:"session_expires_at,omitempty"`
 	IdleTimeoutAt    *time.Time `json:"idle_timeout_at,omitempty"`
+	RefreshToken     string     `json:"refresh_token,omitempty"`
+	MFAVerified      bool       `json:"mfa_verified"`
+	ClientType       string     `json:"client_type,omitempty"`
+	AuthMethod       string     `json:"auth_method,omitempty"`
+}
+
+type Mandatory2FASetupResponse struct {
+	MFASetupRequired bool         `json:"mfa_setup_required"`
+	SetupToken       string       `json:"setup_token"`
+	ExpiresIn        int          `json:"expires_in"`
+	User             *UserSummary `json:"user,omitempty"`
+}
+
+type TwoFactorRotateStartResponse struct {
+	Secret     string `json:"secret"`
+	OtpauthURL string `json:"otpauth_url"`
+}
+
+type TwoFactorRotateConfirmRequest struct {
+	CurrentCode string `json:"current_code"`
+	NewCode     string `json:"new_code"`
+}
+
+type TwoFactorRotateConfirmResponse struct {
+	Rotated       bool     `json:"rotated"`
+	RecoveryCodes []string `json:"recovery_codes"`
+}
+
+type BrowserSessionSlot struct {
+	SlotID            uuid.UUID   `json:"slot_id"`
+	User              UserSummary `json:"user"`
+	IsActive          bool        `json:"is_active"`
+	MFAVerified       bool        `json:"mfa_verified"`
+	AuthMethod        string      `json:"auth_method"`
+	CreatedAt         time.Time   `json:"created_at"`
+	LastUsedAt        time.Time   `json:"last_used_at"`
+	AbsoluteExpiresAt time.Time   `json:"absolute_expires_at"`
+	ExpiresInSeconds  int         `json:"expires_in_seconds"`
+}
+
+type BrowserSessionsResponse struct {
+	Items []BrowserSessionSlot `json:"items"`
+}
+
+type SwitchBrowserSessionRequest struct {
+	SlotID uuid.UUID `json:"slot_id"`
+}
+
+type OAuthExchangeRequest struct {
+	ExchangeCode string `json:"exchange_code"`
+	ClientType   string `json:"client_type"`
+}
+
+type OAuthAccount struct {
+	ID            uuid.UUID `json:"id"`
+	Provider      string    `json:"provider"`
+	ProviderEmail string    `json:"provider_email"`
+	AvatarURL     string    `json:"avatar_url"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type OAuthAccountsResponse struct {
+	Items       []OAuthAccount `json:"items"`
+	HasPassword bool           `json:"has_password"`
+}
+
+type QRInitResponse struct {
+	ChallengeID string     `json:"challenge_id"`
+	QRPayload   string     `json:"qr_payload"`
+	ExpiresIn   int        `json:"expires_in"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+}
+
+type QRScanRequest struct {
+	ChallengeID string `json:"challenge_id"`
+}
+
+type QRScanResponse struct {
+	ChallengeID        string `json:"challenge_id"`
+	Status             string `json:"status"`
+	RequesterIP        string `json:"requester_ip"`
+	RequesterUserAgent string `json:"requester_user_agent"`
+	ExpiresIn          int    `json:"expires_in"`
+	HasSecurityPIN     bool   `json:"has_security_pin"`
+}
+
+type QRApproveRequest struct {
+	ChallengeID string `json:"challenge_id"`
+	PIN         string `json:"pin"`
+}
+
+type QRRejectRequest struct {
+	ChallengeID string `json:"challenge_id"`
+}
+
+type QRStatusResponse struct {
+	ChallengeID string `json:"challenge_id"`
+	Status      string `json:"status"`
+}
+
+type QRExchangeRequest struct {
+	ChallengeID  string `json:"challenge_id"`
+	ExchangeCode string `json:"exchange_code"`
+	ClientType   string `json:"client_type"`
+}
+
+type QREventPayload struct {
+	Event        string     `json:"event"`
+	ChallengeID  string     `json:"challenge_id"`
+	Status       string     `json:"status"`
+	ExchangeCode string     `json:"exchange_code,omitempty"`
+	Timestamp    *time.Time `json:"timestamp,omitempty"`
+}
+
+type PinStatusResponse struct {
+	Configured  bool       `json:"configured"`
+	Locked      bool       `json:"locked"`
+	LockedUntil *time.Time `json:"locked_until,omitempty"`
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+}
+
+type SetPinRequest struct {
+	PIN string `json:"pin"`
+}
+
+type VerifyPinRequest struct {
+	PIN string `json:"pin"`
+}
+
+type VerifyPinResponse struct {
+	Valid bool `json:"valid"`
+}
+
+type ForgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+type ResetPasswordRequest struct {
+	Token       string `json:"token"`
+	NewPassword string `json:"new_password"`
+}
+
+type RefreshTokenRequest struct {
+	RefreshToken string `json:"refresh_token"`
+	ClientType   string `json:"client_type"`
+}
+
+type RegisterDeviceRequest struct {
+	Platform   string  `json:"platform"`
+	DeviceName string  `json:"device_name"`
+	AppVersion string  `json:"app_version"`
+	PushToken  *string `json:"push_token"`
+}
+
+type DeviceToken struct {
+	ID         uuid.UUID  `json:"id"`
+	UserID     uuid.UUID  `json:"user_id"`
+	SessionID  *uuid.UUID `json:"session_id"`
+	Platform   string     `json:"platform"`
+	DeviceName string     `json:"device_name"`
+	AppVersion string     `json:"app_version"`
+	PushToken  *string    `json:"push_token"`
+	LastSeenAt time.Time  `json:"last_seen_at"`
+	CreatedAt  time.Time  `json:"created_at"`
 }
 
 type TwoFactorChallengeResponse struct {
@@ -104,6 +271,7 @@ type TwoFactorVerifyRequest struct {
 	ChallengeToken string `json:"challenge_token"`
 	Code           string `json:"code"`
 	RecoveryCode   string `json:"recovery_code"`
+	ClientType     string `json:"client_type"`
 }
 
 type TwoFactorSetupResponse struct {
@@ -112,12 +280,14 @@ type TwoFactorSetupResponse struct {
 }
 
 type TwoFactorConfirmRequest struct {
-	Code string `json:"code"`
+	Code       string `json:"code"`
+	ClientType string `json:"client_type"`
 }
 
 type TwoFactorConfirmResponse struct {
-	Enabled       bool     `json:"enabled"`
-	RecoveryCodes []string `json:"recovery_codes"`
+	Enabled       bool          `json:"enabled"`
+	RecoveryCodes []string      `json:"recovery_codes"`
+	Auth          *AuthResponse `json:"auth,omitempty"`
 }
 
 type TwoFactorDisableRequest struct {
@@ -167,8 +337,9 @@ type RegisterRequest struct {
 }
 
 type LoginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	ClientType string `json:"client_type"`
 }
 
 type UpdateMeRequest struct {

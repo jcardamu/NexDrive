@@ -18,20 +18,42 @@ const (
 	RefreshTokenTTL   = 30 * 24 * time.Hour
 	PublicTokenTTL    = 4 * time.Hour
 	ChallengeTokenTTL = 5 * time.Minute
+	SetupTokenTTL     = 10 * time.Minute
 	jwtIssuer         = "nexdrive"
+
+	TokenTypAccess    = "access"
+	TokenTypChallenge = "2fa_challenge"
+	TokenTypSetupOnly = "2fa_setup_only"
+	TokenTypPublic    = "public_link"
 )
 
 // AccessClaims are the HS256 JWT claims for authenticated users.
 type AccessClaims struct {
-	Role      string `json:"role"`
-	Email     string `json:"email"`
-	SessionID string `json:"sid,omitempty"`
+	Typ         string `json:"typ,omitempty"`
+	Role        string `json:"role"`
+	Email       string `json:"email"`
+	SessionID   string `json:"sid,omitempty"`
+	MFAVerified bool   `json:"mfa_verified,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	ClientType  string `json:"client_type,omitempty"`
 	jwt.RegisteredClaims
 }
 
 // ChallengeClaims are the short-lived HS256 JWT claims for 2FA verification.
 type ChallengeClaims struct {
-	Typ string `json:"typ"`
+	Typ        string `json:"typ"`
+	AuthMethod string `json:"auth_method,omitempty"`
+	ClientType string `json:"client_type,omitempty"`
+	jwt.RegisteredClaims
+}
+
+// SetupClaims are the short-lived HS256 JWT claims scoped strictly to mandatory 2FA enrollment.
+type SetupClaims struct {
+	Typ        string `json:"typ"`
+	Scope      string `json:"scope"`
+	Email      string `json:"email,omitempty"`
+	AuthMethod string `json:"auth_method,omitempty"`
+	ClientType string `json:"client_type,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -66,9 +88,52 @@ func (m *JWTManager) GenerateAccessTokenWithTTL(userID uuid.UUID, role, email st
 		sid = sessionID[0].String()
 	}
 	claims := AccessClaims{
+		Typ:       TokenTypAccess,
 		Role:      role,
 		Email:     email,
 		SessionID: sid,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    jwtIssuer,
+			Subject:   userID.String(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return tok.SignedString(m.secret)
+}
+
+// AccessTokenOptions specifies optional Phase 6 claims embedded into an access JWT.
+type AccessTokenOptions struct {
+	SessionID   uuid.UUID
+	TTL         time.Duration
+	MFAVerified bool
+	Scope       string
+	ClientType  string
+}
+
+func (m *JWTManager) GenerateAccessTokenWithOptions(userID uuid.UUID, role, email string, opts AccessTokenOptions) (string, error) {
+	ttl := opts.TTL
+	if ttl <= 0 {
+		ttl = AccessTokenTTL
+	}
+	now := time.Now().UTC()
+	var sid string
+	if opts.SessionID != uuid.Nil {
+		sid = opts.SessionID.String()
+	}
+	clientType := opts.ClientType
+	if clientType == "" {
+		clientType = "web"
+	}
+	claims := AccessClaims{
+		Typ:         TokenTypAccess,
+		Role:        role,
+		Email:       email,
+		SessionID:   sid,
+		MFAVerified: opts.MFAVerified,
+		Scope:       opts.Scope,
+		ClientType:  clientType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Subject:   userID.String(),
@@ -91,6 +156,12 @@ func (m *JWTManager) ParseAccessToken(tokenStr string) (*AccessClaims, error) {
 	if err != nil || !tok.Valid {
 		return nil, errors.New("invalid or expired access token")
 	}
+	if claims.Typ != "" && claims.Typ != TokenTypAccess {
+		return nil, errors.New("invalid token type")
+	}
+	if claims.Scope == TokenTypSetupOnly {
+		return nil, errors.New("setup-only token cannot be used as access token")
+	}
 	if _, err := uuid.Parse(claims.Subject); err != nil {
 		return nil, errors.New("invalid token subject")
 	}
@@ -102,10 +173,19 @@ func (m *JWTManager) ParseAccessToken(tokenStr string) (*AccessClaims, error) {
 	return claims, nil
 }
 
-func (m *JWTManager) GenerateChallengeToken(userID uuid.UUID) (string, error) {
+func (m *JWTManager) GenerateChallengeToken(userID uuid.UUID, meta ...string) (string, error) {
 	now := time.Now().UTC()
+	var authMethod, clientType string
+	if len(meta) > 0 {
+		authMethod = meta[0]
+	}
+	if len(meta) > 1 {
+		clientType = meta[1]
+	}
 	claims := ChallengeClaims{
-		Typ: "2fa_challenge",
+		Typ:        TokenTypChallenge,
+		AuthMethod: authMethod,
+		ClientType: clientType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Subject:   userID.String(),
@@ -117,7 +197,7 @@ func (m *JWTManager) GenerateChallengeToken(userID uuid.UUID) (string, error) {
 	return tok.SignedString(m.secret)
 }
 
-func (m *JWTManager) ParseChallengeToken(tokenStr string) (uuid.UUID, error) {
+func (m *JWTManager) ParseChallengeTokenClaims(tokenStr string) (*ChallengeClaims, uuid.UUID, error) {
 	claims := &ChallengeClaims{}
 	tok, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok || t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
@@ -125,14 +205,62 @@ func (m *JWTManager) ParseChallengeToken(tokenStr string) (uuid.UUID, error) {
 		}
 		return m.secret, nil
 	}, jwt.WithIssuer(jwtIssuer))
-	if err != nil || !tok.Valid || claims.Typ != "2fa_challenge" {
-		return uuid.Nil, errors.New("invalid or expired 2fa challenge token")
+	if err != nil || !tok.Valid || claims.Typ != TokenTypChallenge {
+		return nil, uuid.Nil, errors.New("invalid or expired 2fa challenge token")
 	}
 	uid, err := uuid.Parse(claims.Subject)
 	if err != nil {
-		return uuid.Nil, errors.New("invalid challenge token subject")
+		return nil, uuid.Nil, errors.New("invalid challenge token subject")
 	}
-	return uid, nil
+	return claims, uid, nil
+}
+
+func (m *JWTManager) ParseChallengeToken(tokenStr string) (uuid.UUID, error) {
+	_, uid, err := m.ParseChallengeTokenClaims(tokenStr)
+	return uid, err
+}
+
+func (m *JWTManager) GenerateSetupToken(userID uuid.UUID, email, authMethod, clientType string) (string, error) {
+	now := time.Now().UTC()
+	if clientType == "" {
+		clientType = "web"
+	}
+	if authMethod == "" {
+		authMethod = "password"
+	}
+	claims := SetupClaims{
+		Typ:        TokenTypSetupOnly,
+		Scope:      TokenTypSetupOnly,
+		Email:      email,
+		AuthMethod: authMethod,
+		ClientType: clientType,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    jwtIssuer,
+			Subject:   userID.String(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(SetupTokenTTL)),
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return tok.SignedString(m.secret)
+}
+
+func (m *JWTManager) ParseSetupToken(tokenStr string) (*SetupClaims, uuid.UUID, error) {
+	claims := &SetupClaims{}
+	tok, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok || t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return m.secret, nil
+	}, jwt.WithIssuer(jwtIssuer))
+	if err != nil || !tok.Valid || claims.Typ != TokenTypSetupOnly {
+		return nil, uuid.Nil, errors.New("invalid or expired 2fa setup token")
+	}
+	uid, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return nil, uuid.Nil, errors.New("invalid setup token subject")
+	}
+	return claims, uid, nil
 }
 
 func (m *JWTManager) GeneratePublicToken(linkID uuid.UUID, linkToken string) (string, error) {

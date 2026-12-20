@@ -38,6 +38,22 @@ const (
 	EventOfficeCallbackRejected = "OFFICE_CALLBACK_REJECTED"
 	EventOfficeDocSaved         = "OFFICE_DOC_SAVED"
 	EventOfficeTemplateCreated  = "OFFICE_TEMPLATE_CREATED"
+
+	// Phase 6 Ultra-Secure Auth events
+	EventOAuthLoginSuccess      = "OAUTH_LOGIN_SUCCESS"
+	EventOAuthLoginDenied       = "OAUTH_LOGIN_DENIED"
+	EventOAuthLinked            = "OAUTH_LINKED"
+	EventOAuthUnlinked          = "OAUTH_UNLINKED"
+	EventQRInit                 = "QR_INIT"
+	EventQRApproved             = "QR_APPROVED"
+	EventQRRejected             = "QR_REJECTED"
+	EventQRPINLocked            = "QR_PIN_LOCKED"
+	Event2FARotated             = "2FA_ROTATED"
+	EventPasswordResetRequested = "PASSWORD_RESET_REQUESTED"
+	EventPasswordResetCompleted = "PASSWORD_RESET_COMPLETED"
+	EventSessionSlotSwitched    = "SESSION_SLOT_SWITCHED"
+	EventMFAResetCLI            = "MFA_RESET_CLI"
+	EventPasswordResetCLI       = "PASSWORD_RESET_CLI"
 )
 
 // AuditEvent represents a single immutable security audit log entry.
@@ -115,13 +131,13 @@ func (a *AuditLogger) Log(ctx context.Context, evt AuditEvent) error {
 
 func defaultSeverityForEvent(eventType string) Severity {
 	switch eventType {
-	case EventTokenReuseDetected:
+	case EventTokenReuseDetected, EventMFAResetCLI, EventPasswordResetCLI:
 		return SeverityCritical
-	case EventAccountLocked, EventPublicShareLocked, Event2FADisabled, EventMassDelete, EventOfficeCallbackRejected:
+	case EventAccountLocked, EventPublicShareLocked, Event2FADisabled, EventMassDelete, EventOfficeCallbackRejected, EventQRPINLocked, EventOAuthLoginDenied, EventPasswordResetCompleted:
 		return SeverityHigh
-	case EventLoginFailed, Event2FAEnabled, EventPasswordChanged, EventPermissionChanged, EventAdminAction:
+	case EventLoginFailed, Event2FAEnabled, Event2FARotated, EventPasswordChanged, EventPermissionChanged, EventAdminAction, EventOAuthUnlinked, EventQRRejected:
 		return SeverityMedium
-	case EventSessionRevoked, EventAccountUnlocked:
+	case EventSessionRevoked, EventAccountUnlocked, EventOAuthLinked, EventPasswordResetRequested, EventSessionSlotSwitched:
 		return SeverityLow
 	default:
 		return SeverityInfo

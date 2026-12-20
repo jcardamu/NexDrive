@@ -27,8 +27,10 @@ var authCookieNames = []string{
 
 // CSRFConfig configures Origin/Referer checking and CSRF double-submit cookies.
 type CSRFConfig struct {
-	PublicURL    string
-	CookieSecure bool
+	PublicURL            string
+	CookieSecure         bool
+	EnableMobileAPI      bool
+	MobileAllowedOrigins []string
 }
 
 // GenerateCSRFToken returns a 32-byte base64url CSPRNG token.
@@ -52,6 +54,14 @@ func GenerateCSRFToken() (string, error) {
 func CSRFMiddleware(cfg CSRFConfig) func(http.Handler) http.Handler {
 	expectedOrigin := normalizeOrigin(cfg.PublicURL)
 	cookieName := csrfCookieName(cfg.CookieSecure)
+	mobileOrigins := make(map[string]struct{})
+	if cfg.EnableMobileAPI {
+		for _, raw := range cfg.MobileAllowedOrigins {
+			if norm := normalizeOrigin(raw); norm != "" && norm != "*" {
+				mobileOrigins[norm] = struct{}{}
+			}
+		}
+	}
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -67,21 +77,29 @@ func CSRFMiddleware(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Allow pure Authorization: Bearer requests when NO auth cookies are attached.
+			// Allow pure Authorization: Bearer requests when NO auth cookies are attached,
+			// strictly when Origin is empty or matches PublicURL / allowed mobile origins.
 			if hasBearerAuthorization(r) && !hasAnyAuthCookie(r) {
+				if !validateRequestOriginWithMobile(r, expectedOrigin, mobileOrigins) {
+					models.WriteError(w, http.StatusForbidden, "CSRF_ORIGIN_MISMATCH", "Origin or Referer header does not match allowed origin")
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			// Verify Origin or Referer against PublicURL when present.
+			// Verify Origin or Referer against PublicURL (or explicit mobile origins on bootstrap paths when enabled).
+			if isCSRFBootstrapPath(r.URL.Path) {
+				if !validateRequestOriginWithMobile(r, expectedOrigin, mobileOrigins) {
+					models.WriteError(w, http.StatusForbidden, "CSRF_ORIGIN_MISMATCH", "Origin or Referer header does not match allowed origin")
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			if !validateRequestOrigin(r, expectedOrigin) {
 				models.WriteError(w, http.StatusForbidden, "CSRF_ORIGIN_MISMATCH", "Origin or Referer header does not match allowed origin")
-				return
-			}
-
-			// Exempt bootstrap / pre-session routes from pre-existing CSRF cookie check.
-			if isCSRFBootstrapPath(r.URL.Path) {
-				next.ServeHTTP(w, r)
 				return
 			}
 
@@ -161,6 +179,11 @@ func isCSRFBootstrapPath(reqPath string) bool {
 		"/api/v1/auth/login",
 		"/api/v1/auth/register",
 		"/api/v1/auth/2fa/verify",
+		"/api/v1/auth/oauth/exchange",
+		"/api/v1/auth/qr/init",
+		"/api/v1/auth/qr/exchange",
+		"/api/v1/auth/password/forgot",
+		"/api/v1/auth/password/reset",
 		"/api/v1/office/callback":
 		return true
 	}
@@ -172,6 +195,38 @@ func isCSRFBootstrapPath(reqPath string) bool {
 		return rest != "" && !strings.Contains(rest, "/")
 	}
 	return false
+}
+
+func validateRequestOriginWithMobile(r *http.Request, expectedPublicOrigin string, mobileOrigins map[string]struct{}) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return false
+		}
+		got := normalizeOrigin(origin)
+		if got == "" {
+			return false
+		}
+		if originMatchesAllowed(r, got, expectedPublicOrigin) {
+			return true
+		}
+		_, ok := mobileOrigins[got]
+		return ok
+	}
+
+	referer := strings.TrimSpace(r.Header.Get("Referer"))
+	if referer != "" {
+		got := normalizeOrigin(referer)
+		if got == "" {
+			return false
+		}
+		if originMatchesAllowed(r, got, expectedPublicOrigin) {
+			return true
+		}
+		_, ok := mobileOrigins[got]
+		return ok
+	}
+	return true
 }
 
 func validateRequestOrigin(r *http.Request, expectedPublicOrigin string) bool {

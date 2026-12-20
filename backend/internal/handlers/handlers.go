@@ -26,6 +26,7 @@ import (
 	"github.com/nexdrive/backend/internal/config"
 	"github.com/nexdrive/backend/internal/events"
 	"github.com/nexdrive/backend/internal/jobs"
+	"github.com/nexdrive/backend/internal/mailer"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/office"
 	"github.com/nexdrive/backend/internal/permissions"
@@ -52,6 +53,8 @@ type Handler struct {
 	TOTP        *security.TOTPService
 	Passwords   *security.PasswordPolicy
 	Office      *office.Service
+	OAuth       *OAuthService
+	Mailer      *mailer.Mailer
 }
 
 // Router builds the Chi v5 HTTP router implementing docs/openapi.yaml.
@@ -64,10 +67,14 @@ func (h *Handler) Router() http.Handler {
 
 	var publicURL string
 	var cookieSecure bool
+	var enableMobileAPI = true
+	var mobileOrigins []string
 	var idleTimeout time.Duration = 6 * time.Hour
 	if h.Cfg != nil {
 		publicURL = h.Cfg.PublicURL
 		cookieSecure = h.Cfg.CookieSecure
+		enableMobileAPI = h.Cfg.EnableMobileAPI
+		mobileOrigins = h.Cfg.MobileAllowedOrigins
 		if h.Cfg.SessionIdleTimeoutHours > 0 {
 			idleTimeout = time.Duration(h.Cfg.SessionIdleTimeoutHours) * time.Hour
 		}
@@ -75,9 +82,16 @@ func (h *Handler) Router() http.Handler {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(security.SecurityHeadersMiddleware)
+		r.Use(security.CORSMiddleware(security.CORSConfig{
+			PublicURL:            publicURL,
+			EnableMobileAPI:      enableMobileAPI,
+			MobileAllowedOrigins: mobileOrigins,
+		}))
 		r.Use(security.CSRFMiddleware(security.CSRFConfig{
-			PublicURL:    publicURL,
-			CookieSecure: cookieSecure,
+			PublicURL:            publicURL,
+			CookieSecure:         cookieSecure,
+			EnableMobileAPI:      enableMobileAPI,
+			MobileAllowedOrigins: mobileOrigins,
 		}))
 
 		// Public / bootstrap endpoints
@@ -92,7 +106,34 @@ func (h *Handler) Router() http.Handler {
 		r.With(h.rateLimit("auth_2fa", 10, 1*time.Minute, ipRateLimitKey)).Post("/auth/2fa/verify", h.PostAuth2FAVerify)
 		r.With(h.rateLimit("auth_refresh", 30, 1*time.Minute, ipRateLimitKey)).Post("/auth/refresh", h.PostAuthRefresh)
 		r.Get("/auth/csrf", h.GetAuthCSRF)
+
+		// Phase 6: OAuth2 + PKCE public flow
+		r.Get("/auth/oauth/{provider}/start", h.StartOAuthFlow)
+		r.Get("/auth/oauth/{provider}/callback", h.HandleOAuthCallback)
+		r.With(h.rateLimit("auth_oauth_exchange", 20, 1*time.Minute, ipRateLimitKey)).Post("/auth/oauth/exchange", h.PostOAuthExchange)
+
+		// Phase 6: Multi-account browser session slots
+		r.Get("/auth/browser-sessions", h.ListBrowserSessions)
+		r.Post("/auth/browser-sessions/switch", h.SwitchBrowserSession)
+		r.Delete("/auth/browser-sessions/{slot_id}", h.DeleteBrowserSession)
+
+		// Phase 6: QR login public init & SSE
+		r.With(h.rateLimit("auth_qr_init", 10, 1*time.Minute, ipRateLimitKey)).Post("/auth/qr/init", h.PostQRInit)
+		r.Get("/auth/qr/{challenge_id}/events", h.StreamQREvents)
+		r.With(h.rateLimit("auth_qr_exchange", 20, 1*time.Minute, ipRateLimitKey)).Post("/auth/qr/exchange", h.PostQRExchange)
+
+		// Phase 6: Password reset (optional SMTP + anti-enumeration)
+		r.With(h.rateLimit("auth_password_forgot", 5, 15*time.Minute, ipRateLimitKey)).Post("/auth/password/forgot", h.PostForgotPassword)
+		r.With(h.rateLimit("auth_password_reset", 10, 15*time.Minute, ipRateLimitKey)).Post("/auth/password/reset", h.PostResetPassword)
+
+		// Scoped 2fa_setup_only-compatible auth endpoints
 		r.Post("/auth/logout", h.PostAuthLogout)
+		r.Group(func(r chi.Router) {
+			r.Use(auth.AuthenticateOrSetup(h.JWT, h.Pool, idleTimeout))
+			r.Get("/auth/me", h.GetAuthMe)
+			r.Post("/auth/2fa/setup", h.PostAuth2FASetup)
+			r.Post("/auth/2fa/confirm", h.PostAuth2FAConfirm)
+		})
 
 		// Public share endpoints
 		r.Get("/public/{token}", h.GetPublicLinkInfo)
@@ -112,21 +153,39 @@ func (h *Handler) Router() http.Handler {
 		r.With(h.requireOfficeEnabled).Post("/office/callback", h.PostOfficeCallback)
 		r.With(h.requireOfficeEnabled).Get("/office/public/{token}/config", h.GetPublicOfficeConfig)
 
-		// Authenticated endpoints
+		// Authenticated & MFA-enforced endpoints
 		r.Group(func(r chi.Router) {
 			r.Use(auth.Authenticate(h.JWT, h.Pool, idleTimeout))
+			r.Use(auth.RequireMFAVerified(func(ctx context.Context, u auth.AuthUser) bool {
+				return h.is2FAMandatoryForRole(ctx, h.Pool, u.Role)
+			}))
 
-			r.Get("/auth/me", h.GetAuthMe)
 			r.Patch("/auth/me", h.PatchAuthMe)
-			r.Post("/auth/2fa/setup", h.PostAuth2FASetup)
-			r.Post("/auth/2fa/confirm", h.PostAuth2FAConfirm)
 			r.Post("/auth/2fa/disable", h.PostAuth2FADisable)
+			r.Post("/auth/2fa/rotate/start", h.PostAuth2FARotateStart)
+			r.Post("/auth/2fa/rotate/confirm", h.PostAuth2FARotateConfirm)
 			r.Post("/auth/2fa/recovery-codes/regenerate", h.PostAuth2FARecoveryRegenerate)
 			r.Get("/auth/sessions", h.ListAuthSessions)
 			r.Delete("/auth/sessions", h.RevokeOtherAuthSessions)
 			r.Delete("/auth/sessions/{id}", h.RevokeAuthSession)
 			r.Post("/auth/sudo", h.PostAuthSudo)
 			r.Post("/auth/password", h.PostAuthPassword)
+
+			// Phase 6: OAuth account linking management
+			r.Get("/auth/oauth/accounts", h.ListOAuthAccounts)
+			r.Delete("/auth/oauth/accounts/{provider}", h.UnlinkOAuthAccount)
+
+			// Phase 6: QR login approver actions & 6-digit Security PIN
+			r.Post("/auth/qr/scan", h.PostQRScan)
+			r.Post("/auth/qr/approve", h.PostQRApprove)
+			r.Post("/auth/qr/reject", h.PostQRReject)
+			r.Get("/auth/pin/status", h.GetPinStatus)
+			r.Post("/auth/pin", h.SetSecurityPIN)
+			r.Post("/auth/pin/verify", h.VerifySecurityPIN)
+
+			// Phase 6: Mobile device registration
+			r.Post("/mobile/devices", h.RegisterMobileDevice)
+			r.Delete("/mobile/devices/{id}", h.DeleteMobileDevice)
 
 			// Admin
 			r.Route("/admin", func(r chi.Router) {
