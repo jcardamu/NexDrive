@@ -16,6 +16,14 @@ import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { applyThemeToDom, useThemeStore } from '@/stores/themeStore';
 import '@/plugins'; // Register built-in FilePlugins
 import { GlobalSudoHost } from '@/components/security/SudoModal';
+import { isNativeApp } from '@/lib/platform';
+import type { MobileNavTab } from '@/mobile/types';
+
+const LazyMobileShellProvider = React.lazy(() =>
+  import('@/mobile/MobileShellProvider').then((m) => ({
+    default: m.MobileShellProvider,
+  }))
+);
 
 const SetupPage = React.lazy(() =>
   import('@/pages/SetupPage').then((m) => ({ default: m.SetupPage }))
@@ -191,11 +199,45 @@ const SetupGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return <>{children}</>;
 };
 
+const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const navigate = useNavigate();
+  if (!isNativeApp()) {
+    return <>{children}</>;
+  }
+  const handleNavigateTab = (tab: MobileNavTab) => {
+    switch (tab) {
+      case 'drive':
+        navigate('/drive');
+        break;
+      case 'spaces':
+        navigate('/spaces');
+        break;
+      case 'shared':
+        navigate('/shared');
+        break;
+      case 'jobs':
+        navigate('/drive');
+        window.dispatchEvent(new CustomEvent('nexdrive:open-jobs'));
+        break;
+      case 'account':
+        navigate('/settings/security');
+        break;
+    }
+  };
+  return (
+    <Suspense fallback={<PageFallback />}>
+      <LazyMobileShellProvider onNavigateTab={handleNavigateTab}>
+        {children}
+      </LazyMobileShellProvider>
+    </Suspense>
+  );
+};
+
 export const App: React.FC = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        {/* Phase 6 mobile shell mount slot (MobileShellProvider wraps BootstrapGate here when integrated) */}
+        <AppShell>
         <BootstrapGate>
           <Suspense fallback={<PageFallback />}>
             <Routes>
@@ -321,6 +363,7 @@ export const App: React.FC = () => {
           </Suspense>
           <GlobalSudoHost />
         </BootstrapGate>
+        </AppShell>
       </BrowserRouter>
       <Toaster richColors position="bottom-left" />
     </QueryClientProvider>
