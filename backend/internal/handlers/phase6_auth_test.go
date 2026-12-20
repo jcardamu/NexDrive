@@ -332,4 +332,63 @@ func TestCORSAndCSRFPhase6Mobile(t *testing.T) {
 			t.Fatalf("expected Phase 6 bootstrap path %s to return 200, got %d", p, rec.Code)
 		}
 	}
+
+	// Mobile cookie-less POST /auth/refresh with Origin: capacitor://localhost passes CSRF.
+	mobRefresh := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", strings.NewReader(`{"refresh_token":"tok","client_type":"mobile"}`))
+	mobRefresh.Header.Set("Content-Type", "application/json")
+	mobRefresh.Header.Set("Origin", "capacitor://localhost")
+	mobRefreshRec := httptest.NewRecorder()
+	chain.ServeHTTP(mobRefreshRec, mobRefresh)
+	if mobRefreshRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for mobile cookie-less refresh, got %d: %s", mobRefreshRec.Code, mobRefreshRec.Body.String())
+	}
+
+	// Mobile cookie-less POST /auth/refresh with empty Origin (native client) passes CSRF.
+	mobRefreshNoOrig := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", strings.NewReader(`{"refresh_token":"tok","client_type":"mobile"}`))
+	mobRefreshNoOrig.Header.Set("Content-Type", "application/json")
+	mobRefreshNoOrigRec := httptest.NewRecorder()
+	chain.ServeHTTP(mobRefreshNoOrigRec, mobRefreshNoOrig)
+	if mobRefreshNoOrigRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for mobile cookie-less refresh without Origin, got %d: %s", mobRefreshNoOrigRec.Code, mobRefreshNoOrigRec.Body.String())
+	}
+
+	// Mobile cookie-less POST /auth/refresh with evil Origin -> 403 CSRF_ORIGIN_MISMATCH.
+	evilRefresh := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", strings.NewReader(`{"refresh_token":"tok","client_type":"mobile"}`))
+	evilRefresh.Header.Set("Content-Type", "application/json")
+	evilRefresh.Header.Set("Origin", "https://evil.example")
+	evilRefreshRec := httptest.NewRecorder()
+	chain.ServeHTTP(evilRefreshRec, evilRefresh)
+	if evilRefreshRec.Code != http.StatusForbidden || !strings.Contains(evilRefreshRec.Body.String(), "CSRF_ORIGIN_MISMATCH") {
+		t.Fatalf("expected 403 CSRF_ORIGIN_MISMATCH for evil-origin refresh, got %d: %s", evilRefreshRec.Code, evilRefreshRec.Body.String())
+	}
+
+	// Web cookie-based POST /auth/refresh WITHOUT X-CSRF-Token -> still 403 CSRF_TOKEN_INVALID.
+	webRefresh := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	webRefresh.Header.Set("Origin", "https://drive.example.com")
+	webRefresh.AddCookie(&http.Cookie{Name: "__Host-nexdrive_refresh", Value: "cookie-ref"})
+	webRefreshRec := httptest.NewRecorder()
+	chain.ServeHTTP(webRefreshRec, webRefresh)
+	if webRefreshRec.Code != http.StatusForbidden || !strings.Contains(webRefreshRec.Body.String(), "CSRF_TOKEN_INVALID") {
+		t.Fatalf("expected 403 CSRF_TOKEN_INVALID for web cookie refresh without CSRF, got %d: %s", webRefreshRec.Code, webRefreshRec.Body.String())
+	}
+
+	// Mobile cookie-less POST /auth/logout with Origin: capacitor://localhost passes CSRF.
+	mobLogout := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(`{"refresh_token":"tok"}`))
+	mobLogout.Header.Set("Content-Type", "application/json")
+	mobLogout.Header.Set("Origin", "capacitor://localhost")
+	mobLogoutRec := httptest.NewRecorder()
+	chain.ServeHTTP(mobLogoutRec, mobLogout)
+	if mobLogoutRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for mobile cookie-less logout, got %d: %s", mobLogoutRec.Code, mobLogoutRec.Body.String())
+	}
+
+	// Web cookie-based POST /auth/logout WITHOUT X-CSRF-Token -> still 403 CSRF_TOKEN_INVALID.
+	webLogout := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	webLogout.Header.Set("Origin", "https://drive.example.com")
+	webLogout.AddCookie(&http.Cookie{Name: "__Host-nexdrive_refresh", Value: "cookie-ref"})
+	webLogoutRec := httptest.NewRecorder()
+	chain.ServeHTTP(webLogoutRec, webLogout)
+	if webLogoutRec.Code != http.StatusForbidden || !strings.Contains(webLogoutRec.Body.String(), "CSRF_TOKEN_INVALID") {
+		t.Fatalf("expected 403 CSRF_TOKEN_INVALID for web cookie logout without CSRF, got %d: %s", webLogoutRec.Code, webLogoutRec.Body.String())
+	}
 }
