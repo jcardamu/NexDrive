@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -22,7 +23,12 @@ import (
 	"github.com/nexdrive/backend/internal/events"
 )
 
-const MaxThumbnailDim = 300
+const (
+	MaxThumbnailDim     = 300
+	thumbnailWebPQual   = "75"
+	pdfThumbScaleToPx   = "600"
+	pdfThumbDPI         = "72"
+)
 
 // WebPEncoder encodes a PNG byte slice into a WebP file at dstPath.
 type WebPEncoder func(ctx context.Context, pngBytes []byte, dstPath string) error
@@ -36,14 +42,16 @@ type ThumbnailGenerator struct {
 	EncodeWebP  WebPEncoder
 	RenderPDF   PDFRenderer
 	MaxDim      int
+	DirectCwebp bool
 }
 
 func NewThumbnailGenerator(deps ProcessorDeps) *ThumbnailGenerator {
 	return &ThumbnailGenerator{
-		Deps:       deps,
-		EncodeWebP: encodeWithCwebp,
-		RenderPDF:  renderPDFWithPdftoppm,
-		MaxDim:     MaxThumbnailDim,
+		Deps:        deps,
+		EncodeWebP:  encodeWithCwebp,
+		RenderPDF:   renderPDFWithPdftoppm,
+		MaxDim:      MaxThumbnailDim,
+		DirectCwebp: true,
 	}
 }
 
@@ -58,19 +66,16 @@ func IsPreviewableMime(mimeType string) bool {
 	}
 }
 
-// ResizeFit scales src to fit inside maxDim x maxDim while preserving aspect ratio.
-func ResizeFit(src image.Image, maxDim int) image.Image {
+// fitDimensions computes aspect-ratio-preserving dimensions inside maxDim x maxDim without upscaling.
+func fitDimensions(w, h, maxDim int) (int, int, bool) {
 	if maxDim <= 0 {
 		maxDim = MaxThumbnailDim
 	}
-	b := src.Bounds()
-	w := b.Dx()
-	h := b.Dy()
 	if w <= 0 || h <= 0 {
-		return src
+		return w, h, false
 	}
 	if w <= maxDim && h <= maxDim {
-		return src
+		return w, h, false
 	}
 
 	var newW, newH int
@@ -87,10 +92,66 @@ func ResizeFit(src image.Image, maxDim int) image.Image {
 	if newH < 1 {
 		newH = 1
 	}
+	return newW, newH, true
+}
+
+// ResizeFit scales src to fit inside maxDim x maxDim while preserving aspect ratio.
+func ResizeFit(src image.Image, maxDim int) image.Image {
+	b := src.Bounds()
+	newW, newH, needsResize := fitDimensions(b.Dx(), b.Dy(), maxDim)
+	if !needsResize {
+		return src
+	}
 
 	dst := image.NewNRGBA(image.Rect(0, 0, newW, newH))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 	return dst
+}
+
+func isDirectCwebpMime(mime string) bool {
+	switch mime {
+	case "image/jpeg", "image/jpg", "image/png", "image/tiff", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildDirectCwebpArgs(srcPath, dstPath string, maxDim int, width, height int) []string {
+	args := []string{"-quiet", "-q", thumbnailWebPQual, "-low_memory"}
+	if newW, newH, needsResize := fitDimensions(width, height, maxDim); needsResize {
+		args = append(args, "-resize", strconv.Itoa(newW), strconv.Itoa(newH))
+	}
+	args = append(args, srcPath, "-o", dstPath)
+	return args
+}
+
+func decodeImageDimensions(srcPath string) (int, int, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0, err
+	}
+	return cfg.Width, cfg.Height, nil
+}
+
+func encodeFileDirectWithCwebp(ctx context.Context, srcPath, dstPath string, maxDim int) error {
+	w, h, err := decodeImageDimensions(srcPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	args := buildDirectCwebpArgs(srcPath, dstPath, maxDim, w, h)
+	if _, err := RunCommand(ctx, "", "cwebp", args...); err != nil {
+		return err
+	}
+	return nil
 }
 
 // GenerateFromFile decodes srcPath (image or PDF), resizes to max 300px, and writes WebP to dstPath.
@@ -100,18 +161,52 @@ func (g *ThumbnailGenerator) GenerateFromFile(ctx context.Context, srcPath, mime
 	var err error
 
 	if m == "application/pdf" {
-		if g.RenderPDF == nil {
-			return fmt.Errorf("pdf renderer unavailable")
-		}
-		pngBytes, rErr := g.RenderPDF(ctx, srcPath)
-		if rErr != nil {
-			return rErr
-		}
-		img, _, err = image.Decode(bytes.NewReader(pngBytes))
-		if err != nil {
-			return fmt.Errorf("decode rendered pdf png: %w", err)
+		// Fast direct path: pdftoppm (-r 72 -scale-to 600) -> cwebp (-resize) without Go pixel decode/re-encode.
+		if g.DirectCwebp {
+			if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+				return err
+			}
+			tmpDir, tErr := os.MkdirTemp("", "nexdrive-pdf-*")
+			if tErr != nil {
+				return tErr
+			}
+			defer os.RemoveAll(tmpDir)
+			prefix := filepath.Join(tmpDir, "page")
+			if _, rErr := RunCommand(ctx, tmpDir, "pdftoppm", "-png", "-r", pdfThumbDPI, "-scale-to", pdfThumbScaleToPx, "-f", "1", "-l", "1", "-singlefile", srcPath, prefix); rErr != nil {
+				return rErr
+			}
+			if cErr := encodeFileDirectWithCwebp(ctx, prefix+".png", dstPath, g.MaxDim); cErr == nil {
+				return nil
+			}
+			// Fall back to Go decode + BiLinear + EncodeWebP if direct cwebp path fails.
+			pngBytes, rErr := os.ReadFile(prefix + ".png")
+			if rErr != nil {
+				return rErr
+			}
+			img, _, err = image.Decode(bytes.NewReader(pngBytes))
+			if err != nil {
+				return fmt.Errorf("decode rendered pdf png: %w", err)
+			}
+		} else {
+			if g.RenderPDF == nil {
+				return fmt.Errorf("pdf renderer unavailable")
+			}
+			pngBytes, rErr := g.RenderPDF(ctx, srcPath)
+			if rErr != nil {
+				return rErr
+			}
+			img, _, err = image.Decode(bytes.NewReader(pngBytes))
+			if err != nil {
+				return fmt.Errorf("decode rendered pdf png: %w", err)
+			}
 		}
 	} else {
+		// Fast direct path for formats natively supported by cwebp (avoids full Go decode + PNG re-encode).
+		if g.DirectCwebp && isDirectCwebpMime(m) {
+			if cErr := encodeFileDirectWithCwebp(ctx, srcPath, dstPath, g.MaxDim); cErr == nil {
+				return nil
+			}
+		}
 		f, oErr := os.Open(srcPath)
 		if oErr != nil {
 			return oErr
@@ -209,7 +304,8 @@ func (g *ThumbnailGenerator) markFailed(ctx context.Context, spaceID, nodeID, ve
 }
 
 func encodeWithCwebp(ctx context.Context, pngBytes []byte, dstPath string) error {
-	cmd := exec.CommandContext(ctx, "cwebp", "-quiet", "-q", "80", "-o", dstPath, "--", "-")
+	execBin, execArgs := wrapLowPriority("cwebp", []string{"-quiet", "-q", thumbnailWebPQual, "-low_memory", "-o", dstPath, "--", "-"})
+	cmd := exec.CommandContext(ctx, execBin, execArgs...)
 	cmd.Stdin = bytes.NewReader(pngBytes)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -227,11 +323,8 @@ func renderPDFWithPdftoppm(ctx context.Context, pdfPath string) ([]byte, error) 
 	defer os.RemoveAll(tmpDir)
 
 	prefix := filepath.Join(tmpDir, "page")
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-png", "-r", "150", "-f", "1", "-l", "1", "-singlefile", pdfPath, prefix)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("pdftoppm failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	if _, err := RunCommand(ctx, tmpDir, "pdftoppm", "-png", "-r", pdfThumbDPI, "-scale-to", pdfThumbScaleToPx, "-f", "1", "-l", "1", "-singlefile", pdfPath, prefix); err != nil {
+		return nil, err
 	}
 	return os.ReadFile(prefix + ".png")
 }

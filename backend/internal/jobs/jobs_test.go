@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -118,5 +119,51 @@ func TestThumbnailGenerateFromFile(t *testing.T) {
 	}
 	if _, err := os.Stat(dstWebP); err != nil {
 		t.Fatalf("expected output thumbnail file: %v", err)
+	}
+}
+
+func TestWrapLowPriorityWithPaths(t *testing.T) {
+	bin, args := wrapLowPriorityWithPaths("ffmpeg", []string{"-i", "in.mkv", "out.mp4"}, "/usr/bin/nice", "/usr/bin/ionice")
+	wantArgs := []string{"-n", "15", "/usr/bin/ionice", "-c", "2", "-n", "7", "ffmpeg", "-i", "in.mkv", "out.mp4"}
+	if bin != "/usr/bin/nice" || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("both wrappers: got bin=%q args=%v, want %v", bin, args, wantArgs)
+	}
+
+	bin, args = wrapLowPriorityWithPaths("gs", []string{"-dBATCH"}, "/usr/bin/nice", "")
+	wantArgs = []string{"-n", "15", "gs", "-dBATCH"}
+	if bin != "/usr/bin/nice" || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("nice only: got bin=%q args=%v, want %v", bin, args, wantArgs)
+	}
+
+	bin, args = wrapLowPriorityWithPaths("/usr/bin/pdftoppm", []string{"-r", "72"}, "", "/usr/bin/ionice")
+	wantArgs = []string{"-c", "2", "-n", "7", "/usr/bin/pdftoppm", "-r", "72"}
+	if bin != "/usr/bin/ionice" || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("ionice only: got bin=%q args=%v, want %v", bin, args, wantArgs)
+	}
+
+	bin, args = wrapLowPriorityWithPaths("cwebp", []string{"-q", "75"}, "", "")
+	wantArgs = []string{"-q", "75"}
+	if bin != "cwebp" || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("no wrappers: got bin=%q args=%v, want %v", bin, args, wantArgs)
+	}
+
+	bin, args = wrapLowPriorityWithPaths("ffprobe", []string{"-v", "error"}, "/usr/bin/nice", "/usr/bin/ionice")
+	wantArgs = []string{"-v", "error"}
+	if bin != "ffprobe" || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("lightweight bin must not be wrapped: got bin=%q args=%v", bin, args)
+	}
+}
+
+func TestBuildDirectCwebpArgs(t *testing.T) {
+	large := buildDirectCwebpArgs("/in.jpg", "/out.webp", 300, 1200, 600)
+	wantLarge := []string{"-quiet", "-q", "75", "-low_memory", "-resize", "300", "150", "/in.jpg", "-o", "/out.webp"}
+	if !reflect.DeepEqual(large, wantLarge) {
+		t.Fatalf("large image args: got %v, want %v", large, wantLarge)
+	}
+
+	small := buildDirectCwebpArgs("/small.png", "/out.webp", 300, 200, 100)
+	wantSmall := []string{"-quiet", "-q", "75", "-low_memory", "/small.png", "-o", "/out.webp"}
+	if !reflect.DeepEqual(small, wantSmall) {
+		t.Fatalf("small image must not upscale: got %v, want %v", small, wantSmall)
 	}
 }
