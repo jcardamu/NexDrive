@@ -1,4 +1,13 @@
 import { toast } from 'sonner';
+import {
+  clearTokens as clearPlatformTokens,
+  getAccessToken as getPlatformAccessToken,
+  getApiBaseUrl,
+  getRefreshToken as getPlatformRefreshToken,
+  isNativeApp,
+  setAccessToken as setPlatformAccessToken,
+  setRefreshToken as setPlatformRefreshToken,
+} from '@/lib/platform';
 import { SESSION_EXPIRED_MESSAGE, useAuthStore } from '@/stores/authStore';
 import type {
   AddSpaceMemberRequest,
@@ -12,6 +21,7 @@ import type {
   BackgroundJob,
   BatchNodesRequest,
   BatchNodesResponse,
+  BrowserSessionsResponse,
   CapabilitiesResponse,
   ChangePasswordRequest,
   ConvertFormatsResponse,
@@ -29,9 +39,11 @@ import type {
   CreateSpaceRequest,
   CreateUploadRequest,
   CSRFTokenResponse,
+  DeviceToken,
   DriveNode,
   DriveView,
   ErrorEnvelope,
+  ForgotPasswordRequest,
   HealthResponse,
   LockoutRecord,
   LoginRequest,
@@ -39,6 +51,10 @@ import type {
   NodeListResponse,
   NodeShare,
   NodeVersion,
+  OAuthAccountsResponse,
+  OAuthExchangeRequest,
+  OAuthExchangeResult,
+  OAuthProvider,
   OfficeEditorConfigResponse,
   OfficeForceSaveResponse,
   OfficeStatusResponse,
@@ -53,16 +69,28 @@ import type {
   PdfProtectRequest,
   PdfUnlockRequest,
   PdfWatermarkRequest,
+  PinStatusResponse,
   ProcessorDescriptor,
   PublicLink,
   PublicLinkInfo,
   PublicVerifyResponse,
+  QRApproveRequest,
+  QRExchangeRequest,
+  QRInitResponse,
+  QRRejectRequest,
+  QRScanRequest,
+  QRScanResponse,
+  QRStatusResponse,
   RecoveryCodesRegenerateResponse,
+  RegisterDeviceRequest,
   RegisterRequest,
+  ResetPasswordRequest,
   SearchFileType,
   SecurityAuditLog,
   SecuritySummary,
+  SetPinRequest,
   SetupRequest,
+  SetupResult,
   SortField,
   SortOrder,
   Space,
@@ -74,6 +102,9 @@ import type {
   TwoFactorConfirmRequest,
   TwoFactorConfirmResponse,
   TwoFactorDisableRequest,
+  TwoFactorRotateConfirmRequest,
+  TwoFactorRotateConfirmResponse,
+  TwoFactorRotateStartResponse,
   TwoFactorSetupResponse,
   TwoFactorVerifyRequest,
   UpdateMeRequest,
@@ -88,9 +119,19 @@ import type {
   UserSessionInfo,
   UserSignature,
   UserSummary,
+  VerifyPinRequest,
+  VerifyPinResponse,
 } from '@/types/api';
 
 export const API_BASE = '/api/v1';
+
+function apiBase(): string {
+  return getApiBaseUrl();
+}
+
+function requestCredentials(): RequestCredentials {
+  return isNativeApp() ? 'omit' : 'include';
+}
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const SESSION_EXPIRY_CODES = new Set(['TOKEN_REUSE_DETECTED', 'SESSION_EXPIRED']);
@@ -151,6 +192,7 @@ export function getCsrfTokenFromCookie(cookieStr?: string): string | null {
 let csrfPromise: Promise<string | null> | null = null;
 
 export async function ensureCsrfToken(forceRefresh = false): Promise<string | null> {
+  if (isNativeApp()) return null;
   if (!forceRefresh) {
     const existing = getCsrfTokenFromCookie();
     if (existing) return existing;
@@ -159,9 +201,9 @@ export async function ensureCsrfToken(forceRefresh = false): Promise<string | nu
   if (csrfPromise) return csrfPromise;
   csrfPromise = (async () => {
     try {
-      const res = await fetch(`${API_BASE}/auth/csrf`, {
+      const res = await fetch(`${apiBase()}/auth/csrf`, {
         method: 'GET',
-        credentials: 'include',
+        credentials: requestCredentials(),
       });
       const fromCookie = getCsrfTokenFromCookie();
       if (fromCookie) return fromCookie;
@@ -200,6 +242,7 @@ async function promptSudoIfRegistered(): Promise<boolean> {
 let lastSessionExpiredToastAt = 0;
 
 function notifyAndClearSession(forceNotice = true): void {
+  void clearPlatformTokens();
   const store = useAuthStore.getState();
   store.clearAuth(forceNotice ? SESSION_EXPIRED_MESSAGE : undefined);
   if (forceNotice) {
@@ -218,16 +261,33 @@ export async function refreshAccessToken(opts?: { silentOnNoSession?: boolean })
   const hadUserSession = Boolean(useAuthStore.getState().user);
   refreshPromise = (async () => {
     try {
+      const native = isNativeApp();
       const headers = new Headers();
-      const csrfToken = await ensureCsrfToken();
-      if (csrfToken) {
-        headers.set('X-CSRF-Token', csrfToken);
+      let body: string | undefined;
+
+      if (native) {
+        const storedRefresh = await getPlatformRefreshToken();
+        if (!storedRefresh) {
+          notifyAndClearSession(hadUserSession && !opts?.silentOnNoSession);
+          return null;
+        }
+        headers.set('Content-Type', 'application/json');
+        body = JSON.stringify({
+          refresh_token: storedRefresh,
+          client_type: 'mobile',
+        });
+      } else {
+        const csrfToken = await ensureCsrfToken();
+        if (csrfToken) {
+          headers.set('X-CSRF-Token', csrfToken);
+        }
       }
 
-      const res = await fetch(`${API_BASE}/auth/refresh`, {
+      const res = await fetch(`${apiBase()}/auth/refresh`, {
         method: 'POST',
-        credentials: 'include',
+        credentials: requestCredentials(),
         headers,
+        body,
       });
 
       if (!res.ok) {
@@ -246,6 +306,10 @@ export async function refreshAccessToken(opts?: { silentOnNoSession?: boolean })
       }
 
       const data = (await res.json()) as AuthResponse;
+      await setPlatformAccessToken(data.access_token);
+      if (data.refresh_token) {
+        await setPlatformRefreshToken(data.refresh_token);
+      }
       useAuthStore.getState().setAuth(data);
       return data.access_token;
     } catch {
@@ -262,6 +326,12 @@ const SKIP_REFRESH_PATHS = [
   '/auth/login',
   '/auth/register',
   '/auth/2fa/verify',
+  '/auth/2fa/setup',
+  '/auth/2fa/confirm',
+  '/auth/oauth/',
+  '/auth/qr/',
+  '/auth/password/forgot',
+  '/auth/password/reset',
   '/auth/refresh',
   '/auth/logout',
   '/auth/csrf',
@@ -322,14 +392,29 @@ export interface RequestOptions extends RequestInit {
   skipAuthRefresh?: boolean;
   skipSudoPrompt?: boolean;
   publicToken?: string;
+  bearerOverride?: string;
 }
 
 export async function apiFetchRaw(path: string, options: RequestOptions = {}): Promise<Response> {
-  const { skipAuthRefresh, skipSudoPrompt, publicToken, headers: rawHeaders, ...init } = options;
+  const {
+    skipAuthRefresh,
+    skipSudoPrompt,
+    publicToken,
+    bearerOverride,
+    headers: rawHeaders,
+    ...init
+  } = options;
   const method = (init.method ?? 'GET').toUpperCase();
   const isMutation = MUTATING_METHODS.has(method);
+  const native = isNativeApp();
+  const base = apiBase();
+  const creds = requestCredentials();
 
-  const csrfToken = isMutation ? await ensureCsrfToken() : getCsrfTokenFromCookie();
+  const csrfToken = native
+    ? null
+    : isMutation
+      ? await ensureCsrfToken()
+      : getCsrfTokenFromCookie();
 
   const makeHeaders = (bearer?: string | null, csrf?: string | null) => {
     const h = new Headers(rawHeaders);
@@ -339,7 +424,7 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
     if (publicToken) {
       h.set('X-Public-Token', publicToken);
     }
-    if (isMutation && csrf && !h.has('X-CSRF-Token')) {
+    if (!native && isMutation && csrf && !h.has('X-CSRF-Token')) {
       h.set('X-CSRF-Token', csrf);
     }
     if (init.body && typeof init.body === 'string' && !h.has('Content-Type')) {
@@ -348,10 +433,13 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
     return h;
   };
 
-  const token = useAuthStore.getState().accessToken;
-  let res = await fetch(`${API_BASE}${path}`, {
+  const token =
+    bearerOverride ??
+    useAuthStore.getState().accessToken ??
+    (native ? await getPlatformAccessToken() : null);
+  let res = await fetch(`${base}${path}`, {
     ...init,
-    credentials: 'include',
+    credentials: creds,
     headers: makeHeaders(token, csrfToken),
   });
 
@@ -365,10 +453,10 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
     if (shouldAttemptRefresh(path, skipAuthRefresh)) {
       const newToken = await refreshAccessToken();
       if (newToken) {
-        const freshCsrf = isMutation ? await ensureCsrfToken() : csrfToken;
-        res = await fetch(`${API_BASE}${path}`, {
+        const freshCsrf = !native && isMutation ? await ensureCsrfToken() : csrfToken;
+        res = await fetch(`${base}${path}`, {
           ...init,
-          credentials: 'include',
+          credentials: creds,
           headers: makeHeaders(newToken, freshCsrf),
         });
         if (res.status === 401) {
@@ -381,15 +469,15 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
     }
   }
 
-  if (res.status === 403) {
+  if (res.status === 403 && !native) {
     const errCode = await peekErrorCode(res);
     if (errCode === 'CSRF_TOKEN_INVALID' && isMutation && !(init.body instanceof ReadableStream)) {
       const freshCsrf = await ensureCsrfToken(true);
       if (freshCsrf) {
-        const retryToken = useAuthStore.getState().accessToken;
-        res = await fetch(`${API_BASE}${path}`, {
+        const retryToken = bearerOverride ?? useAuthStore.getState().accessToken;
+        res = await fetch(`${base}${path}`, {
           ...init,
-          credentials: 'include',
+          credentials: creds,
           headers: makeHeaders(retryToken, freshCsrf),
         });
       }
@@ -404,11 +492,14 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
       }
       const verified = await promptSudoIfRegistered();
       if (verified) {
-        const freshToken = useAuthStore.getState().accessToken;
-        const freshCsrf = isMutation ? await ensureCsrfToken() : csrfToken;
-        res = await fetch(`${API_BASE}${path}`, {
+        const freshToken =
+          bearerOverride ??
+          useAuthStore.getState().accessToken ??
+          (native ? await getPlatformAccessToken() : null);
+        const freshCsrf = !native && isMutation ? await ensureCsrfToken() : csrfToken;
+        res = await fetch(`${base}${path}`, {
           ...init,
-          credentials: 'include',
+          credentials: creds,
           headers: makeHeaders(freshToken, freshCsrf),
         });
       }
@@ -465,7 +556,7 @@ export const api = {
   getHealth: () => apiRequest<HealthResponse>('/health', { skipAuthRefresh: true }),
   getSystemStatus: () => apiRequest<SystemStatus>('/system/status', { skipAuthRefresh: true }),
   postSetup: (body: SetupRequest) =>
-    apiRequest<AuthResponse>('/setup', {
+    apiRequest<SetupResult>('/setup', {
       method: 'POST',
       body: JSON.stringify(body),
       skipAuthRefresh: true,
@@ -474,31 +565,47 @@ export const api = {
   // Auth & Security
   getCsrfToken: () => apiRequest<CSRFTokenResponse>('/auth/csrf', { skipAuthRefresh: true }),
   postRegister: (body: RegisterRequest) =>
-    apiRequest<AuthResponse>('/auth/register', {
+    apiRequest<SetupResult>('/auth/register', {
       method: 'POST',
       body: JSON.stringify(body),
       skipAuthRefresh: true,
     }),
-  postLogin: (body: LoginRequest) =>
+  postLogin: (body: Omit<LoginRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }) =>
     apiRequest<LoginResult>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+      }),
       skipAuthRefresh: true,
     }),
-  post2FAVerify: (body: TwoFactorVerifyRequest) =>
+  post2FAVerify: (
+    body: Omit<TwoFactorVerifyRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }
+  ) =>
     apiRequest<AuthResponse>('/auth/2fa/verify', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+      }),
       skipAuthRefresh: true,
     }),
-  post2FASetup: () =>
+  post2FASetup: (setupToken?: string) =>
     apiRequest<TwoFactorSetupResponse>('/auth/2fa/setup', {
       method: 'POST',
+      ...(setupToken ? { bearerOverride: setupToken, skipAuthRefresh: true, skipSudoPrompt: true } : {}),
     }),
-  post2FAConfirm: (body: TwoFactorConfirmRequest) =>
+  post2FAConfirm: (
+    body: Omit<TwoFactorConfirmRequest, 'client_type'> & { client_type?: 'web' | 'mobile' },
+    setupToken?: string
+  ) =>
     apiRequest<TwoFactorConfirmResponse>('/auth/2fa/confirm', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+      }),
+      ...(setupToken ? { bearerOverride: setupToken, skipAuthRefresh: true, skipSudoPrompt: true } : {}),
     }),
   post2FADisable: (body?: TwoFactorDisableRequest) =>
     apiRequest<void>('/auth/2fa/disable', {
@@ -508,6 +615,130 @@ export const api = {
   post2FARecoveryRegenerate: () =>
     apiRequest<RecoveryCodesRegenerateResponse>('/auth/2fa/recovery-codes/regenerate', {
       method: 'POST',
+    }),
+  post2FARotateStart: () =>
+    apiRequest<TwoFactorRotateStartResponse>('/auth/2fa/rotate/start', {
+      method: 'POST',
+    }),
+  post2FARotateConfirm: (body: TwoFactorRotateConfirmRequest) =>
+    apiRequest<TwoFactorRotateConfirmResponse>('/auth/2fa/rotate/confirm', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Phase 6: Browser Multi-Account Session Slots
+  listBrowserSessions: () =>
+    apiRequest<BrowserSessionsResponse>('/auth/browser-sessions', {
+      skipAuthRefresh: true,
+    }),
+  switchBrowserSession: (slotId: string) =>
+    apiRequest<AuthResponse>('/auth/browser-sessions/switch', {
+      method: 'POST',
+      body: JSON.stringify({ slot_id: slotId }),
+      skipAuthRefresh: true,
+    }),
+  deleteBrowserSession: (slotId: string) =>
+    apiRequest<void>(`/auth/browser-sessions/${encodeURIComponent(slotId)}`, {
+      method: 'DELETE',
+      skipAuthRefresh: true,
+    }),
+
+  // Phase 6: OAuth2 + PKCE
+  getOAuthStartUrl: (
+    provider: OAuthProvider,
+    opts?: { clientType?: 'web' | 'mobile'; mode?: 'login' | 'link'; redirectUri?: string }
+  ) =>
+    `${apiBase()}/auth/oauth/${encodeURIComponent(provider)}/start${buildQuery({
+      client_type: opts?.clientType ?? (isNativeApp() ? 'mobile' : 'web'),
+      mode: opts?.mode ?? 'login',
+      redirect_uri: opts?.redirectUri,
+    })}`,
+  postOAuthExchange: (
+    body: Omit<OAuthExchangeRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }
+  ) =>
+    apiRequest<OAuthExchangeResult>('/auth/oauth/exchange', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...body,
+        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+      }),
+      skipAuthRefresh: true,
+    }),
+  listOAuthAccounts: () => apiRequest<OAuthAccountsResponse>('/auth/oauth/accounts'),
+  unlinkOAuthAccount: (provider: OAuthProvider) =>
+    apiRequest<void>(`/auth/oauth/accounts/${encodeURIComponent(provider)}`, {
+      method: 'DELETE',
+    }),
+
+  // Phase 6: QR Login + 6-digit Security PIN
+  postQRInit: () =>
+    apiRequest<QRInitResponse>('/auth/qr/init', {
+      method: 'POST',
+      skipAuthRefresh: true,
+    }),
+  getQREventsUrl: (challengeId: string) =>
+    `${apiBase()}/auth/qr/${encodeURIComponent(challengeId)}/events`,
+  postQRScan: (body: QRScanRequest) =>
+    apiRequest<QRScanResponse>('/auth/qr/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  postQRApprove: (body: QRApproveRequest) =>
+    apiRequest<QRStatusResponse>('/auth/qr/approve', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  postQRReject: (body: QRRejectRequest) =>
+    apiRequest<QRStatusResponse>('/auth/qr/reject', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  postQRExchange: (
+    body: Omit<QRExchangeRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }
+  ) =>
+    apiRequest<AuthResponse>('/auth/qr/exchange', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...body,
+        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+      }),
+      skipAuthRefresh: true,
+    }),
+  getPinStatus: () => apiRequest<PinStatusResponse>('/auth/pin/status'),
+  setSecurityPin: (body: SetPinRequest) =>
+    apiRequest<PinStatusResponse>('/auth/pin', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifySecurityPin: (body: VerifyPinRequest) =>
+    apiRequest<VerifyPinResponse>('/auth/pin/verify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Phase 6: Password Reset
+  postForgotPassword: (body: ForgotPasswordRequest) =>
+    apiRequest<{ ok: true; message: string }>('/auth/password/forgot', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipAuthRefresh: true,
+    }),
+  postResetPassword: (body: ResetPasswordRequest) =>
+    apiRequest<void>('/auth/password/reset', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipAuthRefresh: true,
+    }),
+
+  // Phase 6: Mobile Devices
+  registerMobileDevice: (body: RegisterDeviceRequest) =>
+    apiRequest<DeviceToken>('/mobile/devices', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteMobileDevice: (id: string) =>
+    apiRequest<void>(`/mobile/devices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
   listAuthSessions: () => apiRequest<{ items: UserSessionInfo[] }>('/auth/sessions'),
   revokeOtherAuthSessions: () =>
@@ -529,9 +760,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  postRefresh: () =>
+  postRefresh: (body?: { refresh_token?: string; client_type?: 'web' | 'mobile' }) =>
     apiRequest<AuthResponse>('/auth/refresh', {
       method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
       skipAuthRefresh: true,
     }),
   postLogout: () =>
@@ -720,12 +952,12 @@ export const api = {
     if (inline) q.set('inline', 'true');
     if (versionTag) q.set('v', versionTag);
     const qs = q.toString();
-    return `${API_BASE}/nodes/${encodeURIComponent(id)}/download${qs ? `?${qs}` : ''}`;
+    return `${apiBase()}/nodes/${encodeURIComponent(id)}/download${qs ? `?${qs}` : ''}`;
   },
   getNodeVersionDownloadUrl: (id: string, versionId: string, inline = false) =>
-    `${API_BASE}/nodes/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/download${inline ? '?inline=true' : ''}`,
+    `${apiBase()}/nodes/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/download${inline ? '?inline=true' : ''}`,
   getNodeThumbnailUrl: (id: string, versionTag?: string | null) =>
-    `${API_BASE}/nodes/${encodeURIComponent(id)}/thumbnail${versionTag ? `?v=${encodeURIComponent(versionTag)}` : ''}`,
+    `${apiBase()}/nodes/${encodeURIComponent(id)}/thumbnail${versionTag ? `?v=${encodeURIComponent(versionTag)}` : ''}`,
   downloadNodesZip: async (nodeIds: string[], archiveName = 'nexdrive-archive.zip') => {
     const res = await apiFetchRaw('/nodes/download-zip', {
       method: 'POST',
@@ -842,12 +1074,12 @@ export const api = {
       skipAuthRefresh: true,
     }),
   getPublicDownloadUrl: (token: string, nodeId?: string, inline = false) =>
-    `${API_BASE}/public/${encodeURIComponent(token)}/download${buildQuery({
+    `${apiBase()}/public/${encodeURIComponent(token)}/download${buildQuery({
       node_id: nodeId,
       inline: inline ? true : undefined,
     })}`,
   getPublicThumbnailUrl: (token: string, nodeId?: string) =>
-    `${API_BASE}/public/${encodeURIComponent(token)}/thumbnail${buildQuery({
+    `${apiBase()}/public/${encodeURIComponent(token)}/thumbnail${buildQuery({
       node_id: nodeId,
     })}`,
   createPublicUploadSession: (

@@ -1,35 +1,94 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Popover from '@radix-ui/react-popover';
 import {
   AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
   Clock,
   Cloud,
+  Eye,
+  EyeOff,
+  HelpCircle,
   KeyRound,
   Loader2,
   LogIn,
   ShieldCheck,
   Smartphone,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError } from '@/api/client';
-import { formatLockoutCountdown } from '@/lib/passwordPolicy';
+import { completeAccountSwitch, getInitials } from '@/components/auth/accountSwitch';
+import { ForgotPasswordModal } from '@/components/auth/ForgotPasswordModal';
+import { Mandatory2FASetup } from '@/components/auth/Mandatory2FASetup';
+import { OAuthButtons } from '@/components/auth/OAuthButtons';
+import { QrLoginPanel } from '@/components/auth/QrLoginPanel';
+import { TwoFactorChallenge } from '@/components/auth/TwoFactorChallenge';
+import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
+import { evaluatePasswordStrength, formatLockoutCountdown } from '@/lib/passwordPolicy';
+import { isNativeApp } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
+import type { AuthResponse, BrowserSessionSlot, Mandatory2FASetupResponse } from '@/types/api';
+
+const OAUTH_ERROR_LABELS: Record<string, string> = {
+  invalid_state: 'La sesión OAuth ha caducado o no es válida. Inténtalo de nuevo.',
+  oauth_denied: 'Has cancelado el inicio de sesión con el proveedor externo.',
+  email_not_verified:
+    'El correo de tu cuenta externa no está verificado. Verifica tu email e inténtalo de nuevo.',
+  account_not_authorized:
+    'Esta cuenta externa no está autorizada para acceder a este servidor privado.',
+  provider_disabled: 'Este proveedor de inicio de sesión no está habilitado.',
+};
+
+function formatSlotExpiry(secs: number): string {
+  if (secs <= 0) return 'Expirada';
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  if (h >= 1) return `Activa · ${h} h ${m} min`;
+  return `Activa · ${Math.max(1, m)} min`;
+}
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { setAuth, systemStatus, sessionNotice, setSessionNotice } = useAuthStore();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const { setMfaSetup, systemStatus, sessionNotice, setSessionNotice } = useAuthStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [switchingSlotId, setSwitchingSlotId] = useState<string | null>(null);
+  const [removingSlotId, setRemovingSlotId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Mobile responsive tab switch (<md)
+  const [mobileTab, setMobileTab] = useState<'credentials' | 'qr'>('credentials');
+
+  // Forgot password modal
+  const [forgotOpen, setForgotOpen] = useState(false);
 
   // 2FA challenge state
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
-  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
-  const [totpCode, setTotpCode] = useState('');
-  const [recoveryCode, setRecoveryCode] = useState('');
+
+  // Mandatory 2FA setup inline state
+  const [localMfaSetup, setLocalMfaSetup] = useState<Mandatory2FASetupResponse | null>(null);
+
+  // OAuth exchange progress state
+  const [exchangingOAuth, setExchangingOAuth] = useState(false);
+  const oauthExchangedRef = useRef<string | null>(null);
+
+  // Password reset state (`?reset_token=...` or `/login/reset-password?token=...`)
+  const resetToken =
+    searchParams.get('reset_token') ??
+    (location.pathname.endsWith('/reset-password') ? searchParams.get('token') : null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetDone, setResetDone] = useState(false);
 
   // 429 Lockout live countdown state (seconds)
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
@@ -42,14 +101,142 @@ export const LoginPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [lockoutRemaining]);
 
+  // Browser multi-account session slots (web only)
+  const browserSessionsQuery = useQuery({
+    queryKey: ['auth', 'browser-sessions'],
+    queryFn: () => api.listBrowserSessions(),
+    enabled: !isNativeApp(),
+    staleTime: 15_000,
+    retry: false,
+  });
+
+  const browserSlots = useMemo<BrowserSessionSlot[]>(
+    () => (browserSessionsQuery.data?.items ?? []).filter((s) => s.expires_in_seconds > 0),
+    [browserSessionsQuery.data]
+  );
+
+  // Live email match against active browser sessions
+  const matchingBrowserSlot = useMemo(() => {
+    const target = email.trim().toLowerCase();
+    if (!target || !target.includes('@')) return null;
+    return browserSlots.find((s) => s.user.email.trim().toLowerCase() === target) ?? null;
+  }, [email, browserSlots]);
+
+  const finishAuthenticated = (auth: AuthResponse) => {
+    completeAccountSwitch(queryClient, auth);
+    toast.success(`Hola, ${auth.user.name}`);
+    navigate('/drive', { replace: true });
+  };
+
+  const handleAuthFlowResult = (
+    res: AuthResponse | { requires_2fa: true; challenge_token: string } | Mandatory2FASetupResponse
+  ) => {
+    if ('mfa_setup_required' in res && res.mfa_setup_required && res.setup_token) {
+      setMfaSetup(res);
+      setLocalMfaSetup(res);
+      return;
+    }
+    if ('requires_2fa' in res && res.requires_2fa && res.challenge_token) {
+      setChallengeToken(res.challenge_token);
+      setError(null);
+      return;
+    }
+    if ('access_token' in res && res.user) {
+      finishAuthenticated(res);
+    }
+  };
+
+  // Handle OAuth callback params (`?oauth_code=...`, `?exchange_code=...`, `?error=...`)
+  useEffect(() => {
+    const oauthErr = searchParams.get('error');
+    if (oauthErr) {
+      setError(
+        OAUTH_ERROR_LABELS[oauthErr] ??
+          `No se pudo completar el inicio de sesión externo (${oauthErr}).`
+      );
+      const next = new URLSearchParams(searchParams);
+      next.delete('error');
+      setSearchParams(next, { replace: true });
+      return;
+    }
+
+    const oauthCode = searchParams.get('oauth_code') ?? searchParams.get('exchange_code');
+    if (!oauthCode || oauthExchangedRef.current === oauthCode) return;
+
+    oauthExchangedRef.current = oauthCode;
+    setExchangingOAuth(true);
+    setError(null);
+
+    void api
+      .postOAuthExchange({ exchange_code: oauthCode })
+      .then((res) => {
+        const next = new URLSearchParams(searchParams);
+        next.delete('oauth_code');
+        next.delete('exchange_code');
+        setSearchParams(next, { replace: true });
+        handleAuthFlowResult(res);
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 429) {
+          setLockoutRemaining(
+            err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 60
+          );
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'El enlace de acceso externo ha expirado. Inténtalo de nuevo.'
+          );
+        }
+      })
+      .finally(() => {
+        setExchangingOAuth(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
   const handleLockoutOrError = (err: unknown, fallbackMessage: string) => {
     if (err instanceof ApiError && err.status === 429) {
-      const secs = err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 60;
+      const secs =
+        err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 60;
       setLockoutRemaining(secs);
       setError(null);
       return;
     }
     setError(err instanceof Error ? err.message : fallbackMessage);
+  };
+
+  const handleSwitchSlot = async (slot: BrowserSessionSlot) => {
+    setError(null);
+    setSessionNotice(null);
+    setSwitchingSlotId(slot.slot_id);
+    try {
+      const auth = await api.switchBrowserSession(slot.slot_id);
+      finishAuthenticated(auth);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'La sesión guardada ha expirado. Introduce tu contraseña.'
+      );
+      void browserSessionsQuery.refetch();
+    } finally {
+      setSwitchingSlotId(null);
+    }
+  };
+
+  const handleRemoveSlot = async (e: React.MouseEvent, slot: BrowserSessionSlot) => {
+    e.stopPropagation();
+    setRemovingSlotId(slot.slot_id);
+    try {
+      await api.deleteBrowserSession(slot.slot_id);
+      await browserSessionsQuery.refetch();
+      toast.success(`Sesión de ${slot.user.email} cerrada en este navegador`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo cerrar la sesión');
+    } finally {
+      setRemovingSlotId(null);
+    }
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -63,20 +250,7 @@ export const LoginPage: React.FC = () => {
         email: email.trim(),
         password,
       });
-
-      if ('requires_2fa' in res && res.requires_2fa && res.challenge_token) {
-        setChallengeToken(res.challenge_token);
-        setUseRecoveryCode(false);
-        setTotpCode('');
-        setRecoveryCode('');
-        return;
-      }
-
-      if ('access_token' in res && res.user) {
-        setAuth(res);
-        toast.success(`Hola, ${res.user.name}`);
-        navigate('/drive', { replace: true });
-      }
+      handleAuthFlowResult(res);
     } catch (err) {
       handleLockoutOrError(err, 'Credenciales inválidas');
     } finally {
@@ -84,219 +258,502 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const handle2FASubmit = async (e: React.FormEvent) => {
+  const resetPwStrength = evaluatePasswordStrength(newPassword, { minLength: 12 });
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!challengeToken || lockoutRemaining > 0) return;
+    if (!resetToken) return;
     setError(null);
+    if (!resetPwStrength.checks.isValid) {
+      setError(
+        'La nueva contraseña debe tener al menos 12 caracteres, incluir 3 tipos de caracteres y ser segura.'
+      );
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Las contraseñas no coinciden.');
+      return;
+    }
     setSubmitting(true);
     try {
-      const auth = await api.post2FAVerify(
-        useRecoveryCode
-          ? { challenge_token: challengeToken, recovery_code: recoveryCode.trim() }
-          : { challenge_token: challengeToken, code: totpCode.trim() }
-      );
-      setAuth(auth);
-      toast.success(`Hola, ${auth.user.name}`);
-      navigate('/drive', { replace: true });
+      await api.postResetPassword({ token: resetToken, new_password: newPassword });
+      setResetDone(true);
+      toast.success('Contraseña restablecida. Inicia sesión con tu nueva clave y tu 2FA.');
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && err.code === 'CHALLENGE_EXPIRED') {
-        setChallengeToken(null);
-        setError('La verificación 2FA ha expirado. Inicia sesión de nuevo.');
-        return;
-      }
-      handleLockoutOrError(err, 'Código de verificación inválido');
+      handleLockoutOrError(err, 'El enlace de restablecimiento no es válido o ha expirado.');
     } finally {
       setSubmitting(false);
     }
   };
 
+  // Dedicated mandatory 2FA onboarding view when `mfa_setup_required: true`
+  if (localMfaSetup) {
+    return (
+      <Mandatory2FASetup
+        standalone
+        setupToken={localMfaSetup.setup_token}
+        userSummary={localMfaSetup.user}
+        expiresAtMs={Date.now() + (localMfaSetup.expires_in || 600) * 1000}
+        onComplete={(auth) => {
+          setLocalMfaSetup(null);
+          finishAuthenticated(auth);
+        }}
+        onCancel={() => {
+          setLocalMfaSetup(null);
+          navigate('/login', { replace: true });
+        }}
+      />
+    );
+  }
+
   const isLocked = lockoutRemaining > 0;
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-background via-background to-primary/5">
-      <div className="w-full max-w-md rounded-3xl border bg-card text-card-foreground shadow-2xl p-8 space-y-6">
-        <div className="flex flex-col items-center text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shadow-lg">
-            {challengeToken ? <ShieldCheck className="w-6 h-6" /> : <Cloud className="w-6 h-6" />}
+    <div className="min-h-screen flex items-center justify-center p-4 sm:p-6 bg-gradient-to-br from-background via-background to-primary/5">
+      <div className="w-full max-w-[920px] rounded-3xl border bg-card text-card-foreground shadow-2xl overflow-hidden">
+        {/* Top bar: NexDrive logo + Security info popover */}
+        <div className="flex items-center justify-between px-6 sm:px-8 pt-6 pb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shadow-md">
+              <Cloud className="w-5 h-5" />
+            </div>
+            <div className="leading-tight">
+              <span className="text-base font-bold tracking-tight block">NexDrive</span>
+              <span className="text-[11px] text-muted-foreground">Tu nube privada segura</span>
+            </div>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            {challengeToken ? 'Verificación en dos pasos' : 'Iniciar sesión en NexDrive'}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            {challengeToken
-              ? `Introduce el código de seguridad para ${email.trim() || 'tu cuenta'}.`
-              : 'Accede a tus archivos, espacios y documentos compartidos.'}
-          </p>
+
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                aria-label="Información de seguridad"
+                className="p-2 rounded-xl border bg-background/60 hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                sideOffset={8}
+                align="end"
+                className="z-50 w-72 rounded-2xl border bg-card text-card-foreground shadow-xl p-4 space-y-2.5 text-xs"
+              >
+                <div className="flex items-center gap-2 font-semibold text-foreground">
+                  <ShieldCheck className="w-4 h-4 text-primary" />
+                  Protección de acceso NexDrive
+                </div>
+                <ul className="space-y-1.5 text-muted-foreground leading-relaxed">
+                  <li>• Sesiones cifradas con caducidad automática diaria (24 h).</li>
+                  <li>• Autenticación en dos pasos (TOTP) y códigos de recuperación.</li>
+                  <li>• El acceso QR exige un PIN de 6 dígitos verificado con Argon2id.</li>
+                  <li>• Las cuentas activas en este navegador se aíslan por completo.</li>
+                </ul>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
 
-        {sessionNotice && (
-          <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 font-medium">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{sessionNotice}</span>
-          </div>
-        )}
-
-        {isLocked && (
-          <div
-            role="alert"
-            className="flex items-start gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/25 text-xs text-destructive font-medium"
-          >
-            <Clock className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              Demasiados intentos fallidos. Acceso bloqueado temporalmente. Inténtalo de nuevo en{' '}
-              <strong className="font-mono tabular-nums">
-                {formatLockoutCountdown(lockoutRemaining)}
-              </strong>
-              .
-            </span>
-          </div>
-        )}
-
-        {error && !isLocked && (
-          <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium">
-            {error}
-          </div>
-        )}
-
-        {!challengeToken ? (
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                Correo electrónico
-              </label>
-              <input
-                type="email"
-                required
-                autoFocus
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="tu@correo.com"
-                className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              />
+        {/* Dedicated Reset Password view */}
+        {resetToken ? (
+          <div className="px-6 sm:px-8 pb-8 pt-2 max-w-md mx-auto space-y-5">
+            <div className="text-center space-y-1.5">
+              <div className="w-11 h-11 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <h1 className="text-xl font-bold tracking-tight">Crear nueva contraseña</h1>
+              <p className="text-xs text-muted-foreground">
+                Se cerrarán todas tus sesiones activas. Tu 2FA permanecerá activo.
+              </p>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                Contraseña
-              </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={submitting || isLocked}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-semibold shadow-md hover:opacity-95 disabled:opacity-50"
-            >
-              {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <LogIn className="w-4 h-4" />
-              )}
-              {isLocked ? 'Acceso bloqueado temporalmente' : 'Entrar'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handle2FASubmit} className="space-y-4">
-            {!useRecoveryCode ? (
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                  Código de verificación (6 dígitos)
-                </label>
-                <div className="relative">
-                  <Smartphone className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]{6}"
-                    maxLength={6}
-                    required
-                    autoFocus
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="000000"
-                    className="w-full rounded-xl border bg-background pl-10 pr-4 py-2.5 text-center text-lg font-mono tracking-[0.35em] focus:outline-none focus:ring-2 focus:ring-primary"
-                  />
+            {resetDone ? (
+              <div className="space-y-4">
+                <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Contraseña actualizada correctamente. Ya puedes iniciar sesión con tu nueva
+                    contraseña.
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetDone(false);
+                    setNewPassword('');
+                    setConfirmNewPassword('');
+                    navigate('/login', { replace: true });
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold"
+                >
+                  Ir a iniciar sesión
+                </button>
               </div>
             ) : (
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                  Código de recuperación de un solo uso
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
+                {isLocked && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-xs text-destructive font-medium"
+                  >
+                    <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      Demasiados intentos. Inténtalo en{' '}
+                      <strong className="font-mono tabular-nums">
+                        {formatLockoutCountdown(lockoutRemaining)}
+                      </strong>
+                      .
+                    </span>
+                  </div>
+                )}
+
+                {error && !isLocked && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                    Nueva contraseña (mínimo 12 caracteres)
+                  </label>
                   <input
-                    type="text"
+                    type="password"
                     required
+                    minLength={12}
                     autoFocus
-                    minLength={6}
-                    maxLength={32}
-                    value={recoveryCode}
-                    onChange={(e) => setRecoveryCode(e.target.value)}
-                    placeholder="ABCD-EFGH-JKLM"
-                    className="w-full rounded-xl border bg-background pl-10 pr-4 py-2.5 font-mono text-sm uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-primary"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  />
+                  <PasswordStrengthMeter password={newPassword} minLength={12} />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                    Confirmar nueva contraseña
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={12}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                 </div>
-              </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting || isLocked}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-50"
+                >
+                  {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Guardar nueva contraseña
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigate('/login', { replace: true })}
+                  className="w-full inline-flex items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Volver al inicio de sesión
+                </button>
+              </form>
             )}
-
-            <button
-              type="submit"
-              disabled={submitting || isLocked}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-semibold shadow-md hover:opacity-95 disabled:opacity-50"
-            >
-              {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <ShieldCheck className="w-4 h-4" />
-              )}
-              Verificar y entrar
-            </button>
-
-            <div className="flex items-center justify-between text-xs pt-1">
+          </div>
+        ) : exchangingOAuth ? (
+          <div className="px-6 sm:px-8 py-16 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+            <Loader2 className="w-7 h-7 animate-spin text-primary" />
+            <p className="text-sm font-medium text-foreground">Validando inicio de sesión externo...</p>
+            <p className="text-xs">Comprobando seguridad de la cuenta y estado 2FA.</p>
+          </div>
+        ) : challengeToken ? (
+          <div className="px-6 sm:px-8 pb-8 pt-2 max-w-md mx-auto">
+            <TwoFactorChallenge
+              challengeToken={challengeToken}
+              accountHint={email.trim() || undefined}
+              onSuccess={finishAuthenticated}
+              onBack={() => {
+                setChallengeToken(null);
+                setError(null);
+              }}
+              onExpired={() => setChallengeToken(null)}
+            />
+          </div>
+        ) : (
+          <div className="px-6 sm:px-8 pb-8 pt-1">
+            {/* Mobile compact tab bar */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-muted/60 mb-5 md:hidden">
               <button
                 type="button"
-                onClick={() => {
-                  setChallengeToken(null);
-                  setError(null);
-                }}
-                className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                onClick={() => setMobileTab('credentials')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  mobileTab === 'credentials'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Volver
+                <LogIn className="w-3.5 h-3.5" />
+                Contraseña
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setUseRecoveryCode((v) => !v);
-                  setError(null);
-                }}
-                className="text-primary font-medium hover:underline"
+                onClick={() => setMobileTab('qr')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  mobileTab === 'qr'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
               >
-                {useRecoveryCode
-                  ? 'Usar código TOTP de 6 dígitos'
-                  : 'Usar código de recuperación'}
+                <Smartphone className="w-3.5 h-3.5" />
+                Código QR
               </button>
             </div>
-          </form>
-        )}
 
-        {!challengeToken && systemStatus?.registration_open && (
-          <p className="text-center text-xs text-muted-foreground">
-            ¿No tienes cuenta?{' '}
-            <Link to="/register" className="text-primary font-medium hover:underline">
-              Crear una cuenta
-            </Link>
-          </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-0 items-stretch">
+              {/* LEFT COLUMN: Browser sessions + Password + OAuth */}
+              <div
+                className={`md:pr-8 flex flex-col justify-center space-y-5 ${
+                  mobileTab !== 'credentials' ? 'hidden md:flex' : 'flex'
+                }`}
+              >
+                <div className="space-y-1">
+                  <h1 className="text-2xl font-bold tracking-tight">Iniciar sesión</h1>
+                  <p className="text-xs text-muted-foreground">
+                    Accede a tus archivos, espacios y documentos compartidos.
+                  </p>
+                </div>
+
+                {sessionNotice && (
+                  <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 font-medium">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{sessionNotice}</span>
+                  </div>
+                )}
+
+                {isLocked && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-xs text-destructive font-medium"
+                  >
+                    <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      Demasiados intentos fallidos. Inténtalo de nuevo en{' '}
+                      <strong className="font-mono tabular-nums">
+                        {formatLockoutCountdown(lockoutRemaining)}
+                      </strong>
+                      .
+                    </span>
+                  </div>
+                )}
+
+                {error && !isLocked && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                {/* Active browser session slots */}
+                {browserSlots.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Con sesión en este navegador
+                    </p>
+                    <div className="space-y-1.5">
+                      {browserSlots.map((slot) => {
+                        const isSwitching = switchingSlotId === slot.slot_id;
+                        const isRemoving = removingSlotId === slot.slot_id;
+                        return (
+                          <div
+                            key={slot.slot_id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => void handleSwitchSlot(slot)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                void handleSwitchSlot(slot);
+                              }
+                            }}
+                            className="group flex items-center gap-3 p-2.5 rounded-2xl border bg-background/70 hover:bg-accent/60 hover:border-primary/40 transition-colors cursor-pointer"
+                          >
+                            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-600/90 to-sky-500/90 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                              {getInitials(slot.user.name, slot.user.email)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold truncate">{slot.user.name}</p>
+                              <p className="text-[11px] text-muted-foreground truncate">
+                                {slot.user.email}
+                              </p>
+                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                {formatSlotExpiry(slot.expires_in_seconds)}
+                              </p>
+                            </div>
+                            {isSwitching ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => void handleRemoveSlot(e, slot)}
+                                disabled={isRemoving}
+                                aria-label={`Quitar sesión de ${slot.user.email}`}
+                                title="Quitar cuenta de este navegador"
+                                className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 opacity-70 group-hover:opacity-100 shrink-0"
+                              >
+                                {isRemoving ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <X className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="login-email"
+                      className="block text-xs font-medium text-muted-foreground mb-1.5"
+                    >
+                      Correo electrónico
+                    </label>
+                    <input
+                      id="login-email"
+                      type="email"
+                      required
+                      autoFocus
+                      autoComplete="username"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="tu@correo.com"
+                      className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                  </div>
+
+                  {/* Live email match banner */}
+                  {matchingBrowserSlot && (
+                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-primary/10 border border-primary/25 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <UserCheck className="w-4 h-4 text-primary shrink-0" />
+                        <span className="font-medium text-foreground truncate">
+                          Ya tienes sesión en este navegador
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={switchingSlotId === matchingBrowserSlot.slot_id}
+                        onClick={() => void handleSwitchSlot(matchingBrowserSlot)}
+                        className="shrink-0 px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-[11px] font-semibold hover:opacity-95 disabled:opacity-50"
+                      >
+                        {switchingSlotId === matchingBrowserSlot.slot_id
+                          ? 'Entrando...'
+                          : 'Cambiar a esta cuenta'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="login-password"
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        Contraseña
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setForgotOpen(true)}
+                        className="text-[11px] font-medium text-primary hover:underline"
+                      >
+                        ¿Has olvidado tu contraseña?
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full rounded-xl border bg-background pl-3.5 pr-10 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-muted-foreground hover:text-foreground"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting || isLocked}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-semibold shadow-md hover:opacity-95 disabled:opacity-50"
+                  >
+                    {submitting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <LogIn className="w-4 h-4" />
+                    )}
+                    {isLocked ? 'Acceso bloqueado temporalmente' : 'Entrar'}
+                  </button>
+                </form>
+
+                {/* Dynamic OAuth buttons */}
+                <OAuthButtons disabled={submitting || isLocked} />
+
+                {systemStatus?.registration_open && (
+                  <p className="text-center text-xs text-muted-foreground pt-1">
+                    ¿No tienes cuenta?{' '}
+                    <Link to="/register" className="text-primary font-medium hover:underline">
+                      Crear una cuenta
+                    </Link>
+                  </p>
+                )}
+              </div>
+
+              {/* RIGHT COLUMN: QR login panel separated by subtle vertical divider */}
+              <div
+                className={`md:pl-8 md:border-l border-border flex flex-col justify-center ${
+                  mobileTab !== 'qr' ? 'hidden md:flex' : 'flex'
+                }`}
+              >
+                <QrLoginPanel onAuthenticated={finishAuthenticated} />
+              </div>
+            </div>
+          </div>
         )}
       </div>
+
+      <ForgotPasswordModal
+        open={forgotOpen}
+        onOpenChange={setForgotOpen}
+        defaultEmail={email.trim()}
+      />
     </div>
   );
 };

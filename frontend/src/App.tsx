@@ -4,11 +4,13 @@ import {
   Navigate,
   Route,
   Routes,
+  useNavigate,
 } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Toaster } from 'sonner';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { Toaster, toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { api, refreshAccessToken } from '@/api/client';
+import { completeAccountSwitch } from '@/components/auth/accountSwitch';
 import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { applyThemeToDom, useThemeStore } from '@/stores/themeStore';
@@ -23,6 +25,9 @@ const LoginPage = React.lazy(() =>
 );
 const RegisterPage = React.lazy(() =>
   import('@/pages/RegisterPage').then((m) => ({ default: m.RegisterPage }))
+);
+const Mandatory2FASetup = React.lazy(() =>
+  import('@/components/auth/Mandatory2FASetup').then((m) => ({ default: m.Mandatory2FASetup }))
 );
 const DrivePage = React.lazy(() =>
   import('@/pages/DrivePage').then((m) => ({ default: m.DrivePage }))
@@ -123,9 +128,12 @@ const BootstrapGate: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 };
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, systemStatus } = useAuthStore();
+  const { user, mfaSetupToken, systemStatus } = useAuthStore();
   if (systemStatus?.needs_setup) {
     return <Navigate to="/setup" replace />;
+  }
+  if (mfaSetupToken && !user) {
+    return <Navigate to="/setup-2fa" replace />;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -134,9 +142,12 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 };
 
 const PublicAuthOnly: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, systemStatus } = useAuthStore();
+  const { user, mfaSetupToken, systemStatus } = useAuthStore();
   if (systemStatus?.needs_setup) {
     return <Navigate to="/setup" replace />;
+  }
+  if (mfaSetupToken && !user) {
+    return <Navigate to="/setup-2fa" replace />;
   }
   if (user) {
     return <Navigate to="/drive" replace />;
@@ -144,8 +155,36 @@ const PublicAuthOnly: React.FC<{ children: React.ReactNode }> = ({ children }) =
   return <>{children}</>;
 };
 
+const Mandatory2FASetupRoute: React.FC = () => {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { user, mfaSetupToken } = useAuthStore();
+
+  if (user) {
+    return <Navigate to="/drive" replace />;
+  }
+  if (!mfaSetupToken) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return (
+    <Mandatory2FASetup
+      standalone
+      onComplete={(auth) => {
+        completeAccountSwitch(qc, auth);
+        toast.success(`Hola, ${auth.user.name}`);
+        navigate('/drive', { replace: true });
+      }}
+      onCancel={() => navigate('/login', { replace: true })}
+    />
+  );
+};
+
 const SetupGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, systemStatus } = useAuthStore();
+  const { user, mfaSetupToken, systemStatus } = useAuthStore();
+  if (mfaSetupToken && !user) {
+    return <Navigate to="/setup-2fa" replace />;
+  }
   if (systemStatus && !systemStatus.needs_setup) {
     return <Navigate to={user ? '/drive' : '/login'} replace />;
   }
@@ -156,6 +195,7 @@ export const App: React.FC = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
+        {/* Phase 6 mobile shell mount slot (MobileShellProvider wraps BootstrapGate here when integrated) */}
         <BootstrapGate>
           <Suspense fallback={<PageFallback />}>
             <Routes>
@@ -169,7 +209,27 @@ export const App: React.FC = () => {
               }
             />
             <Route
+              path="/setup-2fa"
+              element={<Mandatory2FASetupRoute />}
+            />
+            <Route
               path="/login"
+              element={
+                <PublicAuthOnly>
+                  <LoginPage />
+                </PublicAuthOnly>
+              }
+            />
+            <Route
+              path="/login/oauth-callback"
+              element={
+                <PublicAuthOnly>
+                  <LoginPage />
+                </PublicAuthOnly>
+              }
+            />
+            <Route
+              path="/login/reset-password"
               element={
                 <PublicAuthOnly>
                   <LoginPage />
