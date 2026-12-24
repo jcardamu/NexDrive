@@ -203,8 +203,7 @@ services:
       OFFICE_AUTOSLEEP: ${OFFICE_AUTOSLEEP:-false}
       OFFICE_AUTOSLEEP_URL: ${OFFICE_AUTOSLEEP_URL:-http://office-autosleep:8082}
       OFFICE_IDLE_SHUTDOWN_MINUTES: ${OFFICE_IDLE_SHUTDOWN_MINUTES:-20}
-      ONLYOFFICE_INTERNAL_URL: ${ONLYOFFICE_INTERNAL_URL:-http://onlyoffice:80}
-      ONLYOFFICE_INTERNAL_HOST: ${ONLYOFFICE_INTERNAL_HOST:-onlyoffice}
+      COLLABORA_INTERNAL_URL: ${COLLABORA_INTERNAL_URL:-http://collabora:9980}
       INTERNAL_BACKEND_URL: ${INTERNAL_BACKEND_URL:-http://backend:8080}
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
@@ -399,7 +398,7 @@ services:
       - FOWNER
 
   # ============================================================================
-  # SUITE OFIMÁTICA OPCIONAL (ONLYOFFICE Document Server) — ACTIVAR/DESACTIVAR
+  # SUITE OFIMÁTICA OPCIONAL (Collabora Online / CODE via WOPI)
   # ============================================================================
   # Por defecto está DESACTIVADA (0 MB RAM / 0% CPU). No requiere recompilar
   # imágenes (--build) para encenderla o apagarla.
@@ -416,7 +415,7 @@ services:
   #      (o quita "office") y ejecuta (NOTA: Docker Compose no trata un servicio
   #      con `profiles:` como huérfano, por lo que hay que detenerlo explícitamente):
   #        docker compose up -d
-  #        docker compose rm -sf onlyoffice
+  #        docker compose rm -sf collabora
   #      (o usando Makefile: `make down-office` tras actualizar .env)
   #
   # OPCIÓN B (Directamente en este docker-compose.yml):
@@ -428,7 +427,7 @@ services:
   #        docker compose up -d --remove-orphans
   #   5. Para desactivar: revierte ambos cambios y ejecuta:
   #        docker compose up -d
-  #        docker compose rm -sf onlyoffice
+  #        docker compose rm -sf collabora
   # ============================================================================
   office-autosleep:
     build:
@@ -443,6 +442,7 @@ services:
       TZ: ${TZ:-Europe/Madrid}
       APP_ENV: ${APP_ENV:-development}
       OFFICE_CONTROLLER_PORT: "8082"
+      OFFICE_TARGET_SERVICE: "collabora"
       OFFICE_JWT_SECRET: ${OFFICE_JWT_SECRET:-nexdrive_dev_only_office_jwt_secret_change_me_32c}
       OFFICE_IDLE_SHUTDOWN_MINUTES: ${OFFICE_IDLE_SHUTDOWN_MINUTES:-20}
       OFFICE_SLEEP_ON_BOOT: ${OFFICE_SLEEP_ON_BOOT:-true}
@@ -472,40 +472,27 @@ services:
     mem_limit: 32m
     cpus: 0.1
 
-  onlyoffice:
-    image: ${ONLYOFFICE_IMAGE:-onlyoffice/documentserver:latest}
+  collabora:
+    image: ${COLLABORA_IMAGE:-collabora/code:latest}
     profiles: ["office"]
-    restart: ${ONLYOFFICE_RESTART_POLICY:-no}
+    restart: ${OFFICE_RESTART_POLICY:-no}
     logging: *default-logging
     environment:
       TZ: ${TZ:-Europe/Madrid}
-      JWT_ENABLED: "true"
-      JWT_SECRET: ${OFFICE_JWT_SECRET:-nexdrive_dev_only_office_jwt_secret_change_me_32c}
-      JWT_HEADER: Authorization
-      JWT_IN_BODY: "true"
-      WOPI_ENABLED: "false"
-      GENERATE_FONTS: "${ONLYOFFICE_GENERATE_FONTS:-false}"
-      METRICS_ENABLED: "false"
-      ALLOW_PRIVATE_IP_ADDRESS: "true"
-      ALLOW_META_IP_ADDRESS: "false"
-    volumes:
-      - ./data/onlyoffice/data:/var/www/onlyoffice/Data
-      - ./data/onlyoffice/logs:/var/log/onlyoffice
-      - ./data/onlyoffice/fonts:/usr/share/fonts/truetype/custom
+      DONT_GEN_SSL_CERT: "true"
+      aliasgroup1: "${COLLABORA_ALIASGROUP:-https?://.*}"
+      extra_params: "--o:ssl.enable=false --o:ssl.termination=true --o:net.service_root=/office --o:net.proto=IPv4 --o:user_interface.mode=notebookbar --o:per_document.idle_timeout_secs=1200 --o:num_prespawn_children=1"
     networks:
       - nexdrive_net
-    shm_size: ${ONLYOFFICE_SHM_SIZE:-512m}
     cpu_shares: 256
-    mem_limit: ${ONLYOFFICE_MEM_LIMIT:-1536m}
-    cpus: ${ONLYOFFICE_CPUS:-1.5}
-    security_opt:
-      - no-new-privileges:true
+    mem_limit: ${COLLABORA_MEM_LIMIT:-1024m}
+    cpus: ${COLLABORA_CPUS:-1.5}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/healthcheck | grep -q true || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9980/office/hosting/discovery >/dev/null || exit 1"]
       interval: 45s
       timeout: 10s
       retries: 5
-      start_period: 90s
+      start_period: 45s
 
 networks:
   nexdrive_net:

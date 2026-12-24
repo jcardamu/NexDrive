@@ -20,13 +20,13 @@ import (
 	"github.com/nexdrive/backend/internal/storage"
 )
 
-// SupportedExtensions lists all Office extensions handled by ONLYOFFICE when enabled.
+// SupportedExtensions lists all Office extensions handled by Collabora Online when enabled.
 var SupportedExtensions = []string{
 	"docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "doc", "xls", "ppt", "csv",
 }
 
-// Service coordinates ONLYOFFICE Document Server integration, health caching,
-// scoped JWTs, Anti-SSRF HTTP requests, Redis editor presence, and ForceSave commands.
+// Service coordinates Collabora Online WOPI integration, discovery caching, health caching,
+// scoped JWTs, Anti-SSRF HTTP requests, and Redis editor presence.
 type Service struct {
 	Cfg          *config.Config
 	Pool         *pgxpool.Pool
@@ -36,6 +36,7 @@ type Service struct {
 	Events       *events.Publisher
 	Audit        *security.AuditLogger
 	HealthCache  *HealthCache
+	Discovery    *DiscoveryClient
 	AutoSleep    *AutoSleepClient
 	HTTPClient   *http.Client
 	AllowedHosts []string
@@ -58,8 +59,19 @@ func NewService(
 	var autoSleep *AutoSleepClient
 	if cfg != nil {
 		enabled = cfg.EnableOfficeSuite
-		baseURL = cfg.OnlyOfficeInternalURL
-		allowed = ParseAllowedHosts(cfg.OnlyOfficeInternalHost)
+		baseURL = strings.TrimRight(strings.TrimSpace(cfg.CollaboraInternalURL), "/")
+		if baseURL == "" {
+			baseURL = "http://collabora:9980"
+		}
+		allowed = ParseAllowedHosts(cfg.CollaboraInternalHost)
+		if hostFromURL := HostnameFromURL(baseURL); hostFromURL != "" {
+			if !containsHost(allowed, hostFromURL) {
+				allowed = append(allowed, hostFromURL)
+			}
+		}
+		if len(allowed) == 0 {
+			allowed = []string{"collabora"}
+		}
 		if enabled && cfg.OfficeAutoSleep {
 			autoSleep = NewAutoSleepClient(true, cfg.OfficeAutoSleepURL, cfg.OfficeJWTSecret)
 		}
@@ -67,6 +79,10 @@ func NewService(
 	hc := NewHealthCache(enabled, baseURL, allowed)
 	if autoSleep != nil {
 		hc.SetAutoSleep(autoSleep)
+	}
+	var discovery *DiscoveryClient
+	if enabled {
+		discovery = NewDiscoveryClient(baseURL, allowed)
 	}
 	return &Service{
 		Cfg:          cfg,
@@ -77,6 +93,7 @@ func NewService(
 		Events:       evtPub,
 		Audit:        audit,
 		HealthCache:  hc,
+		Discovery:    discovery,
 		AutoSleep:    autoSleep,
 		HTTPClient:   NewSafeHTTPClient(allowed, 60*time.Second),
 		AllowedHosts: allowed,

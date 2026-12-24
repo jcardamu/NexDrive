@@ -10,6 +10,7 @@ import (
 // CapabilitiesResponse matches OpenAPI CapabilitiesResponse.
 type CapabilitiesResponse struct {
 	OfficeEnabled         bool     `json:"office_enabled"`
+	OfficeEngine          string   `json:"office_engine,omitempty"`
 	OfficeReady           bool     `json:"office_ready"`
 	OfficeStarting        bool     `json:"office_starting"`
 	OfficeSleeping        bool     `json:"office_sleeping"`
@@ -36,7 +37,9 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 	officeAutoSleep := false
 	exts := []string{}
 
+	officeEngine := ""
 	if officeEnabled {
+		officeEngine = "collabora"
 		st := h.Office.HealthCache.Status(r.Context())
 		officeReady = st.Ready
 		officeSleeping = st.Sleeping
@@ -69,6 +72,7 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 
 	models.WriteJSON(w, http.StatusOK, CapabilitiesResponse{
 		OfficeEnabled:         officeEnabled,
+		OfficeEngine:          officeEngine,
 		OfficeReady:           officeReady,
 		OfficeStarting:        officeStarting,
 		OfficeSleeping:        officeSleeping,

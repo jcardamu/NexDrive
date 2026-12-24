@@ -96,13 +96,43 @@ type createOfficeDocumentReq struct {
 }
 
 type officeEditorConfigResp struct {
-	APIJSURL      string                        `json:"api_js_url"`
-	DocumentKey   string                        `json:"document_key"`
-	VersionNumber int                           `json:"version_number,omitempty"`
-	CanEdit       bool                          `json:"can_edit"`
-	Token         string                        `json:"token,omitempty"`
-	ActiveEditors []events.OfficeEditorPresence `json:"active_editors,omitempty"`
-	Config        map[string]any                `json:"config"`
+	Engine             string                        `json:"engine"`
+	ActionURL          string                        `json:"action_url,omitempty"`
+	WOPIAccessToken    string                        `json:"wopi_access_token,omitempty"`
+	WOPIAccessTokenTTL int64                         `json:"wopi_access_token_ttl,omitempty"`
+	APIJSURL           string                        `json:"api_js_url,omitempty"`
+	DocumentKey        string                        `json:"document_key"`
+	VersionNumber      int                           `json:"version_number,omitempty"`
+	CanEdit            bool                          `json:"can_edit"`
+	Token              string                        `json:"token,omitempty"`
+	ActiveEditors      []events.OfficeEditorPresence `json:"active_editors,omitempty"`
+	Config             map[string]any                `json:"config,omitempty"`
+}
+
+func (h *Handler) resolveRequestPostMessageOrigin(r *http.Request) string {
+	var publicURL string
+	var enableMobile bool
+	var mobileOrigins []string
+	if h.Cfg != nil {
+		publicURL = strings.TrimRight(strings.TrimSpace(h.Cfg.PublicURL), "/")
+		enableMobile = h.Cfg.EnableMobileAPI
+		mobileOrigins = h.Cfg.MobileAllowedOrigins
+	}
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	if origin != "" {
+		if publicURL != "" && strings.EqualFold(origin, publicURL) {
+			return origin
+		}
+		if enableMobile {
+			for _, allowed := range mobileOrigins {
+				norm := strings.TrimRight(strings.TrimSpace(allowed), "/")
+				if norm != "" && norm != "*" && strings.EqualFold(origin, norm) {
+					return origin
+				}
+			}
+		}
+	}
+	return publicURL
 }
 
 func (h *Handler) lookupVersionNumber(ctx context.Context, versionID *uuid.UUID) int {
@@ -161,6 +191,7 @@ func (h *Handler) requireOfficeEnabled(next http.Handler) http.Handler {
 func (h *Handler) GetOfficeStatus(w http.ResponseWriter, r *http.Request) {
 	if h.Office == nil {
 		models.WriteJSON(w, http.StatusOK, office.StatusResponse{
+			Engine:              "collabora",
 			Enabled:             false,
 			Ready:               false,
 			Starting:            false,
@@ -700,7 +731,7 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 	ext := office.ExtFromFilename(node.Name)
 	docType, supported := office.DocTypeForExt(ext)
 	if !supported || !office.IsOfficeExtension(ext) {
-		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_EXTENSION", "File type is not supported by ONLYOFFICE")
+		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_EXTENSION", "File type is not supported by Collabora Online")
 		return
 	}
 
@@ -733,30 +764,20 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	contentTok, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
-		NodeID:  node.ID.String(),
-		UserID:  u.ID.String(),
-		Action:  "content",
-		CanEdit: canEdit,
-	}, office.DefaultScopedTokenTTL)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign content token")
+	rawActionURL, discErr := h.Office.Discovery.ResolveActionURL(r.Context(), ext, canEdit)
+	if discErr != nil {
+		slog.Warn("collabora discovery resolve failed", "node_id", node.ID, "ext", ext, "err", discErr)
+		if h.Office.AutoSleepEnabled() {
+			h.Office.WakeAsync()
+		}
+		models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "Collabora Online no está listo todavía. Espera unos segundos.")
 		return
 	}
 
-	cbTTL := time.Duration(h.Cfg.SessionMaxAgeHours) * time.Hour
-	if cbTTL <= 0 {
-		cbTTL = office.DefaultCallbackTokenTTL
-	}
-	callbackTok, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
-		NodeID:     node.ID.String(),
-		UserID:     u.ID.String(),
-		Action:     "callback",
-		CanEdit:    canEdit,
-		PublicHost: office.HostnameFromHostPort(r.Host),
-	}, cbTTL)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign callback token")
+	wopiSrc := fmt.Sprintf("%s/api/v1/wopi/files/%s", strings.TrimRight(h.Cfg.InternalBackendURL, "/"), node.ID.String())
+	actionURL, bErr := office.BuildActionURL(rawActionURL, wopiSrc, "es", canEdit)
+	if bErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DISCOVERY_ERROR", "Failed to build Collabora action URL")
 		return
 	}
 
@@ -769,15 +790,24 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 		displayName = "Usuario"
 	}
 
+	wopiTTL := office.ComputeWOPITokenTTL(h.Cfg.SessionMaxAgeHours)
+	wopiTok, wopiTTLMs, err := office.SignWOPIToken(h.Cfg.OfficeJWTSecret, office.WOPIClaims{
+		NodeID:        node.ID.String(),
+		UserID:        u.ID.String(),
+		UserName:      displayName,
+		CanEdit:       canEdit,
+		VersionNumber: verNum,
+		PublicOrigin:  h.resolveRequestPostMessageOrigin(r),
+	}, wopiTTL)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign WOPI access token")
+		return
+	}
+
 	modeStr := "view"
 	if canEdit {
 		modeStr = "edit"
 	}
-
-	contentURL := fmt.Sprintf("%s/api/v1/office/files/%s/content?token=%s",
-		h.Cfg.InternalBackendURL, node.ID.String(), url.QueryEscape(contentTok))
-	callbackURL := fmt.Sprintf("%s/api/v1/office/callback?nodeId=%s&token=%s",
-		h.Cfg.InternalBackendURL, node.ID.String(), url.QueryEscape(callbackTok))
 
 	cfg := map[string]any{
 		"type":         editorType,
@@ -786,54 +816,38 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 			"fileType": ext,
 			"key":      docKey,
 			"title":    node.Name,
-			"url":      contentURL,
 			"permissions": map[string]any{
 				"edit":     canEdit,
 				"download": true,
 				"print":    true,
-				"review":   canEdit,
-				"comment":  canEdit,
 			},
 		},
 		"editorConfig": map[string]any{
-			"mode":        modeStr,
-			"lang":        "es",
-			"region":      "es-ES",
-			"callbackUrl": callbackURL,
+			"mode":   modeStr,
+			"lang":   "es",
+			"region": "es-ES",
 			"user": map[string]any{
 				"id":   u.ID.String(),
 				"name": displayName,
 			},
-			"coEditing": map[string]any{
-				"mode":   "fast",
-				"change": true,
-			},
 			"customization": map[string]any{
-				"autosave":      true,
-				"forcesave":     true,
-				"compactHeader": true,
-				"hideRightMenu": false,
-				"uiTheme":       uiTheme,
+				"uiTheme": uiTheme,
 			},
 		},
 	}
 
-	cfgToken, err := office.SignConfigPayload(h.Cfg.OfficeJWTSecret, cfg)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign editor config")
-		return
-	}
-	cfg["token"] = cfgToken
-
 	editors, _ := h.Office.ListEditors(r.Context(), node.ID)
 	models.WriteJSON(w, http.StatusOK, officeEditorConfigResp{
-		APIJSURL:      officeAPIJSURL,
-		DocumentKey:   docKey,
-		VersionNumber: verNum,
-		CanEdit:       canEdit,
-		Token:         cfgToken,
-		ActiveEditors: editors,
-		Config:        cfg,
+		Engine:             "collabora",
+		ActionURL:          actionURL,
+		WOPIAccessToken:    wopiTok,
+		WOPIAccessTokenTTL: wopiTTLMs,
+		DocumentKey:        docKey,
+		VersionNumber:      verNum,
+		CanEdit:            canEdit,
+		Token:              wopiTok,
+		ActiveEditors:      editors,
+		Config:             cfg,
 	})
 }
 
@@ -901,7 +915,7 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 	ext := office.ExtFromFilename(targetNode.Name)
 	docType, supported := office.DocTypeForExt(ext)
 	if !supported || !office.IsOfficeExtension(ext) {
-		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_EXTENSION", "File type is not supported by ONLYOFFICE")
+		models.WriteError(w, http.StatusBadRequest, "UNSUPPORTED_EXTENSION", "File type is not supported by Collabora Online")
 		return
 	}
 
@@ -917,21 +931,41 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 
 	uiTheme, editorType := parseOfficeUIThemeAndType(r)
 	verNum := h.lookupVersionNumber(r.Context(), targetNode.CurrentVersionID)
-	// Prefix read-only public key so anonymous viewers never load uncommitted drafts from an active edit session's Editor.bin cache.
+	// Prefix read-only public key so anonymous viewers stay distinct from edit sessions.
 	docKey := "ro" + office.DocumentKey(targetNode.ID, *targetNode.CurrentVersionID, targetNode.UpdatedAt)[:38]
-	contentTok, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
-		NodeID:       targetNode.ID.String(),
-		Action:       "content",
-		CanEdit:      false,
-		PublicLinkID: link.ID.String(),
-	}, office.DefaultScopedTokenTTL)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign content token")
+
+	rawActionURL, discErr := h.Office.Discovery.ResolveActionURL(r.Context(), ext, false)
+	if discErr != nil {
+		slog.Warn("collabora discovery resolve failed (public)", "node_id", targetNode.ID, "ext", ext, "err", discErr)
+		if h.Office.AutoSleepEnabled() {
+			h.Office.WakeAsync()
+		}
+		models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "Collabora Online no está listo todavía. Espera unos segundos.")
 		return
 	}
 
-	contentURL := fmt.Sprintf("%s/api/v1/office/files/%s/content?token=%s",
-		h.Cfg.InternalBackendURL, targetNode.ID.String(), url.QueryEscape(contentTok))
+	wopiSrc := fmt.Sprintf("%s/api/v1/wopi/files/%s", strings.TrimRight(h.Cfg.InternalBackendURL, "/"), targetNode.ID.String())
+	actionURL, bErr := office.BuildActionURL(rawActionURL, wopiSrc, "es", false)
+	if bErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DISCOVERY_ERROR", "Failed to build Collabora action URL")
+		return
+	}
+
+	wopiTTL := office.ComputeWOPITokenTTL(h.Cfg.SessionMaxAgeHours)
+	wopiTok, wopiTTLMs, err := office.SignWOPIToken(h.Cfg.OfficeJWTSecret, office.WOPIClaims{
+		NodeID:        targetNode.ID.String(),
+		UserID:        "public-viewer",
+		UserName:      "Invitado",
+		CanEdit:       false,
+		ShareToken:    token,
+		PublicLinkID:  link.ID.String(),
+		VersionNumber: verNum,
+		PublicOrigin:  h.resolveRequestPostMessageOrigin(r),
+	}, wopiTTL)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign WOPI access token")
+		return
+	}
 
 	cfg := map[string]any{
 		"type":         editorType,
@@ -940,13 +974,10 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 			"fileType": ext,
 			"key":      docKey,
 			"title":    targetNode.Name,
-			"url":      contentURL,
 			"permissions": map[string]any{
 				"edit":     false,
 				"download": true,
 				"print":    true,
-				"review":   false,
-				"comment":  false,
 			},
 		},
 		"editorConfig": map[string]any{
@@ -958,29 +989,21 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 				"name": "Invitado",
 			},
 			"customization": map[string]any{
-				"autosave":      false,
-				"forcesave":     false,
-				"compactHeader": true,
-				"hideRightMenu": false,
-				"uiTheme":       uiTheme,
+				"uiTheme": uiTheme,
 			},
 		},
 	}
 
-	cfgToken, err := office.SignConfigPayload(h.Cfg.OfficeJWTSecret, cfg)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign viewer config")
-		return
-	}
-	cfg["token"] = cfgToken
-
 	models.WriteJSON(w, http.StatusOK, officeEditorConfigResp{
-		APIJSURL:      officeAPIJSURL,
-		DocumentKey:   docKey,
-		VersionNumber: verNum,
-		CanEdit:       false,
-		Token:         cfgToken,
-		Config:        cfg,
+		Engine:             "collabora",
+		ActionURL:          actionURL,
+		WOPIAccessToken:    wopiTok,
+		WOPIAccessTokenTTL: wopiTTLMs,
+		DocumentKey:        docKey,
+		VersionNumber:      verNum,
+		CanEdit:            false,
+		Token:              wopiTok,
+		Config:             cfg,
 	})
 }
 
@@ -1288,17 +1311,16 @@ func (h *Handler) ForceSaveOfficeFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.Office.TouchAsync()
-	requested, docKey, errCode, fsErr := h.Office.ForceSaveNode(r.Context(), nodeID)
-	if fsErr != nil {
-		slog.Warn("manual forcesave failed", "node_id", nodeID, "err", fsErr)
-		models.WriteError(w, http.StatusBadGateway, "FORCESAVE_FAILED", "Failed to send ForceSave command to ONLYOFFICE")
-		return
+	// Under Collabora Online WOPI, explicit saves are triggered client-side via Action_Save postMessage.
+	docKey := ""
+	if node.CurrentVersionID != nil {
+		docKey = office.DocumentKey(node.ID, *node.CurrentVersionID, node.UpdatedAt)
 	}
-
 	models.WriteJSON(w, http.StatusOK, map[string]any{
-		"requested":    requested,
+		"requested":    false,
 		"document_key": docKey,
-		"error_code":   errCode,
+		"error_code":   0,
+		"engine":       "collabora",
 	})
 }
 

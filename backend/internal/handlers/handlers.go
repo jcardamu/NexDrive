@@ -53,6 +53,7 @@ type Handler struct {
 	TOTP        *security.TOTPService
 	Passwords   *security.PasswordPolicy
 	Office      *office.Service
+	WOPI        wopiBackend
 	OAuth       *OAuthService
 	Mailer      *mailer.Mailer
 }
@@ -152,6 +153,11 @@ func (h *Handler) Router() http.Handler {
 		r.With(h.requireOfficeEnabled).Get("/office/files/{nodeId}/content", h.GetOfficeFileContent)
 		r.With(h.requireOfficeEnabled).Post("/office/callback", h.PostOfficeCallback)
 		r.With(h.requireOfficeEnabled).Get("/office/public/{token}/config", h.GetPublicOfficeConfig)
+
+		// WOPI server-to-server endpoints for Collabora Online (CSRF exempt, HS256 WOPI token verified)
+		r.With(h.requireOfficeEnabled).Get("/wopi/files/{nodeId}", h.WOPICheckFileInfo)
+		r.With(h.requireOfficeEnabled).Get("/wopi/files/{nodeId}/contents", h.WOPIGetFile)
+		r.With(h.requireOfficeEnabled).Post("/wopi/files/{nodeId}/contents", h.WOPIPutFile)
 
 		// Authenticated & MFA-enforced endpoints
 		r.Group(func(r chi.Router) {
