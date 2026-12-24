@@ -2263,6 +2263,10 @@ components:
       properties:
         office_enabled:
           type: boolean
+        office_engine:
+          type: string
+          enum: [collabora, onlyoffice]
+          description: Active Office engine when office_enabled is true
         office_ready:
           type: boolean
         office_starting:
@@ -2437,11 +2441,27 @@ components:
 
     OfficeEditorConfigResponse:
       type: object
-      required: [api_js_url, document_key, can_edit, config]
+      required: [document_key, can_edit]
       properties:
+        engine:
+          type: string
+          enum: [collabora, onlyoffice]
+          example: collabora
+        action_url:
+          type: string
+          description: Relative Collabora Online WOPI iframe action URL
+          example: /office/browser/dist/cool.html?WOPISrc=http%3A%2F%2Fbackend%3A8080%2Fapi%2Fv1%2Fwopi%2Ffiles%2F...&lang=es&ui_defaults=UIMode%3Dnotebookbar
+        wopi_access_token:
+          type: string
+          description: HS256-signed WOPI access token for hidden POST form submission
+        wopi_access_token_ttl:
+          type: integer
+          format: int64
+          description: WOPI access token expiry as Unix milliseconds
+          example: 1766590000000
         api_js_url:
           type: string
-          example: /office/web-apps/apps/api/documents/api.js
+          description: Legacy ONLYOFFICE script URL (optional)
         document_key:
           type: string
           minLength: 40
@@ -2453,7 +2473,7 @@ components:
           type: boolean
         token:
           type: string
-          description: HS256-signed ONLYOFFICE config JWT
+          description: HS256-signed Office/WOPI JWT
         active_editors:
           type: array
           items:
@@ -2461,6 +2481,61 @@ components:
         config:
           type: object
           additionalProperties: true
+
+    WOPICheckFileInfoResponse:
+      type: object
+      required: [BaseFileName, OwnerId, Size, UserId, UserFriendlyName, Version, LastModifiedTime, UserCanWrite, UserCanNotWriteRelative, SupportsUpdate, SupportsRename, ReadOnly]
+      properties:
+        BaseFileName:
+          type: string
+        OwnerId:
+          type: string
+        Size:
+          type: integer
+          format: int64
+        UserId:
+          type: string
+        UserFriendlyName:
+          type: string
+        Version:
+          type: string
+        LastModifiedTime:
+          type: string
+          format: date-time
+        UserCanWrite:
+          type: boolean
+        UserCanNotWriteRelative:
+          type: boolean
+        SupportsUpdate:
+          type: boolean
+        SupportsRename:
+          type: boolean
+        SupportsLocks:
+          type: boolean
+        SupportsGetLock:
+          type: boolean
+        ReadOnly:
+          type: boolean
+        PostMessageOrigin:
+          type: string
+        BreadcrumbBrandName:
+          type: string
+        DisablePrint:
+          type: boolean
+        DisableExport:
+          type: boolean
+        EnableOwnerTermination:
+          type: boolean
+
+    WOPIPutFileResponse:
+      type: object
+      required: [LastModifiedTime, ItemVersion]
+      properties:
+        LastModifiedTime:
+          type: string
+          format: date-time
+        ItemVersion:
+          type: string
 
     OfficeCallbackRequest:
       type: object
@@ -6146,7 +6221,7 @@ paths:
   /office/files/{nodeId}/forcesave:
     post:
       tags: [Office]
-      summary: Trigger ONLYOFFICE CommandService ForceSave for an active document session
+      summary: Trigger Office ForceSave command (no-op under Collabora Online WOPI; client uses Action_Save postMessage)
       operationId: forceSaveOfficeFile
       security:
         - bearerAuth: []
@@ -6171,6 +6246,124 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /wopi/files/{nodeId}:
+    get:
+      tags: [Office]
+      summary: WOPI CheckFileInfo for Collabora Online (CSRF exempt, HS256 WOPI token verified)
+      operationId: wopiCheckFileInfo
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: access_token
+          in: query
+          required: false
+          schema:
+            type: string
+          description: HS256 WOPI access token (may also be supplied via Authorization Bearer header)
+      responses:
+        "200":
+          description: WOPI file metadata
+          headers:
+            X-WOPI-ItemVersion:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WOPICheckFileInfoResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          description: File is quarantined due to malware detection
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /wopi/files/{nodeId}/contents:
+    get:
+      tags: [Office]
+      summary: WOPI GetFile binary download for Collabora Online (CSRF exempt, HS256 WOPI token verified)
+      operationId: wopiGetFile
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: access_token
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Raw document bytes
+          headers:
+            X-WOPI-ItemVersion:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    post:
+      tags: [Office]
+      summary: WOPI PutFile atomic save for Collabora Online (CSRF exempt, HS256 WOPI token verified)
+      operationId: wopiPutFile
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: access_token
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Document saved as a new sequential version
+          headers:
+            X-WOPI-ItemVersion:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WOPIPutFileResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 

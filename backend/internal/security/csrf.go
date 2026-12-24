@@ -77,6 +77,12 @@ func CSRFMiddleware(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+			// Server-to-server WOPI endpoints are authenticated strictly by HS256 WOPI access_token.
+			if isWOPIPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Allow pure Authorization: Bearer requests when NO auth cookies are attached,
 			// strictly when Origin is empty or matches PublicURL / allowed mobile origins.
 			if hasBearerAuthorization(r) && !hasAnyAuthCookie(r) {
@@ -182,6 +188,11 @@ func hasAnyAuthCookie(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func isWOPIPath(reqPath string) bool {
+	p := strings.TrimSpace(reqPath)
+	return strings.HasPrefix(p, "/api/v1/wopi/")
 }
 
 func isMobileCookieLessAuthPath(reqPath string) bool {

@@ -18,6 +18,7 @@ const (
 
 // StatusResponse matches OpenAPI OfficeStatusResponse.
 type StatusResponse struct {
+	Engine              string   `json:"engine,omitempty"`
 	Enabled             bool     `json:"enabled"`
 	Ready               bool     `json:"ready"`
 	Starting            bool     `json:"starting"`
@@ -31,7 +32,7 @@ type StatusResponse struct {
 	SupportedExtensions []string `json:"supported_extensions"`
 }
 
-// HealthCache caches ONLYOFFICE /healthcheck results (and optional Auto-Sleep controller state).
+// HealthCache caches Collabora Online /office/hosting/discovery results (and optional Auto-Sleep controller state).
 // When enabled is false, it NEVER sends outbound HTTP requests.
 type HealthCache struct {
 	enabled     bool
@@ -57,7 +58,7 @@ func NewHealthCache(enabled bool, internalURL string, allowedHosts []string) *He
 	}
 }
 
-// SetAutoSleep attaches an AutoSleepClient so sleeping containers are reported cleanly without dialing ONLYOFFICE.
+// SetAutoSleep attaches an AutoSleepClient so sleeping containers are reported cleanly without dialing Collabora.
 func (hc *HealthCache) SetAutoSleep(client *AutoSleepClient) {
 	if hc == nil {
 		return
@@ -83,6 +84,7 @@ func (hc *HealthCache) Invalidate() {
 func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
 	if hc == nil || !hc.enabled {
 		return StatusResponse{
+			Engine:              "collabora",
 			Enabled:             false,
 			Ready:               false,
 			Starting:            false,
@@ -137,6 +139,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			secsUntilSleep = cst.SecondsUntilSleep
 			if cst.Sleeping {
 				return StatusResponse{
+					Engine:              "collabora",
 					Enabled:             true,
 					Ready:               false,
 					Starting:            false,
@@ -145,7 +148,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 					IdleShutdownMinutes: idleMins,
 					SecondsUntilSleep:   nil,
 					Status:              "sleeping",
-					Message:             "ONLYOFFICE is sleeping (0 MB RAM) and will wake automatically when you open a document",
+					Message:             "Collabora Online is sleeping (0 MB RAM) and will wake automatically when you open a document",
 					CheckedAt:           &checkedStr,
 					SupportedExtensions: exts,
 				}
@@ -153,9 +156,10 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 		}
 	}
 
-	healthURL := hc.internalURL + "/healthcheck"
+	healthURL := hc.internalURL + DiscoveryPath
 	if hc.internalURL == "" || hc.client == nil {
 		return StatusResponse{
+			Engine:              "collabora",
 			Enabled:             true,
 			Ready:               false,
 			Starting:            true,
@@ -164,7 +168,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "starting",
-			Message:             "ONLYOFFICE internal URL is not configured",
+			Message:             "Collabora Online internal URL is not configured",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
@@ -176,6 +180,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 	req, err := http.NewRequestWithContext(pCtx, http.MethodGet, healthURL, nil)
 	if err != nil {
 		return StatusResponse{
+			Engine:              "collabora",
 			Enabled:             true,
 			Ready:               false,
 			Starting:            false,
@@ -193,6 +198,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 	res, err := hc.client.Do(req)
 	if err != nil {
 		return StatusResponse{
+			Engine:              "collabora",
 			Enabled:             true,
 			Ready:               false,
 			Starting:            true,
@@ -201,18 +207,19 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "starting",
-			Message:             "ONLYOFFICE Document Server is starting or unreachable",
+			Message:             "Collabora Online is starting or unreachable",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
 	}
 	defer res.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, 16<<10))
 	bodyText := strings.ToLower(strings.TrimSpace(string(bodyBytes)))
 
-	if res.StatusCode == http.StatusOK && bodyText == "true" {
+	if res.StatusCode == http.StatusOK && strings.Contains(bodyText, "<wopi-discovery") {
 		return StatusResponse{
+			Engine:              "collabora",
 			Enabled:             true,
 			Ready:               true,
 			Starting:            false,
@@ -221,13 +228,14 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "ready",
-			Message:             "ONLYOFFICE Document Server is ready",
+			Message:             "Collabora Online is ready",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
 	}
 
 	return StatusResponse{
+		Engine:              "collabora",
 		Enabled:             true,
 		Ready:               false,
 		Starting:            true,
@@ -236,7 +244,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 		IdleShutdownMinutes: idleMins,
 		SecondsUntilSleep:   secsUntilSleep,
 		Status:              "starting",
-		Message:             "ONLYOFFICE Document Server is still initializing",
+		Message:             "Collabora Online is still initializing",
 		CheckedAt:           &checkedStr,
 		SupportedExtensions: exts,
 	}

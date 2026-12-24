@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	defaultControllerPort        = "8082"
-	defaultDockerSocketPath      = "/var/run/docker.sock"
-	defaultIdleShutdownMinutes   = 20
-	devFallbackControllerSecret  = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
+	defaultControllerPort       = "8082"
+	defaultDockerSocketPath     = "/var/run/docker.sock"
+	defaultTargetService        = "collabora"
+	defaultIdleShutdownMinutes  = 20
+	devFallbackControllerSecret = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
 )
 
 // ControllerStatus is the JSON contract returned by office-controller endpoints.
@@ -126,7 +127,7 @@ func (c *dockerSockClient) detectComposeProject(ctx context.Context) string {
 	return strings.TrimSpace(info.Config.Labels["com.docker.compose.project"])
 }
 
-func (c *dockerSockClient) findOnlyOfficeContainer(ctx context.Context, explicitName, composeProject string) (string, string, error) {
+func (c *dockerSockClient) findTargetContainer(ctx context.Context, explicitName, composeProject, targetService string) (string, string, error) {
 	if explicitName != "" {
 		var info dockerContainerInspect
 		status, _, err := c.doJSON(ctx, http.MethodGet, "/containers/"+url.PathEscape(explicitName)+"/json", &info)
@@ -139,8 +140,12 @@ func (c *dockerSockClient) findOnlyOfficeContainer(ctx context.Context, explicit
 		return "", "", nil
 	}
 
+	svc := strings.TrimSpace(targetService)
+	if svc == "" {
+		svc = defaultTargetService
+	}
 	filters := map[string][]string{
-		"label": {"com.docker.compose.service=onlyoffice"},
+		"label": {"com.docker.compose.service=" + svc},
 	}
 	if composeProject != "" {
 		filters["label"] = append(filters["label"], "com.docker.compose.project="+composeProject)
@@ -212,6 +217,7 @@ type controller struct {
 	rdb           *redis.Client
 	secret        string
 	explicitName  string
+	targetService string
 	composeProj   string
 	idleTimeout   time.Duration
 	sleepOnBoot   bool
@@ -225,14 +231,23 @@ type controller struct {
 }
 
 func newController(secret string, idleTimeout time.Duration, sleepOnBoot bool, explicitName string, sock *dockerSockClient, rdb *redis.Client) *controller {
+	return newControllerWithTarget(secret, idleTimeout, sleepOnBoot, explicitName, defaultTargetService, sock, rdb)
+}
+
+func newControllerWithTarget(secret string, idleTimeout time.Duration, sleepOnBoot bool, explicitName, targetService string, sock *dockerSockClient, rdb *redis.Client) *controller {
+	svc := strings.TrimSpace(targetService)
+	if svc == "" {
+		svc = defaultTargetService
+	}
 	return &controller{
-		docker:       sock,
-		rdb:          rdb,
-		secret:       secret,
-		explicitName: strings.TrimSpace(explicitName),
-		idleTimeout:  idleTimeout,
-		sleepOnBoot:  sleepOnBoot,
-		lastActivity: time.Now().UTC(),
+		docker:        sock,
+		rdb:           rdb,
+		secret:        secret,
+		explicitName:  strings.TrimSpace(explicitName),
+		targetService: svc,
+		idleTimeout:   idleTimeout,
+		sleepOnBoot:   sleepOnBoot,
+		lastActivity:  time.Now().UTC(),
 	}
 }
 
@@ -279,7 +294,7 @@ func (ct *controller) resolveTarget(ctx context.Context) (string, string, error)
 			ct.stateMu.Unlock()
 		}
 	}
-	id, name, err := ct.docker.findOnlyOfficeContainer(ctx, ct.explicitName, proj)
+	id, name, err := ct.docker.findTargetContainer(ctx, ct.explicitName, proj, ct.targetService)
 	if err != nil || id == "" {
 		return "", "", err
 	}
@@ -360,7 +375,7 @@ func (ct *controller) getStatus(ctx context.Context) ControllerStatus {
 			Sleeping:            false,
 			LastActivityAt:      lastAct.Format(time.RFC3339),
 			IdleShutdownMinutes: idleMins,
-			Message:             "ONLYOFFICE container not found",
+			Message:             "Office container (" + ct.targetService + ") not found",
 		}
 	}
 
@@ -372,7 +387,7 @@ func (ct *controller) getStatus(ctx context.Context) ControllerStatus {
 			ContainerName:       name,
 			LastActivityAt:      lastAct.Format(time.RFC3339),
 			IdleShutdownMinutes: idleMins,
-			Message:             "Error inspecting ONLYOFFICE container: " + err.Error(),
+			Message:             "Error inspecting Collabora Online container: " + err.Error(),
 		}
 	}
 	if info == nil {
@@ -381,7 +396,7 @@ func (ct *controller) getStatus(ctx context.Context) ControllerStatus {
 			Found:               false,
 			LastActivityAt:      lastAct.Format(time.RFC3339),
 			IdleShutdownMinutes: idleMins,
-			Message:             "ONLYOFFICE container was recreated or removed",
+			Message:             "Collabora Online container was recreated or removed",
 		}
 	}
 
@@ -397,11 +412,11 @@ func (ct *controller) getStatus(ctx context.Context) ControllerStatus {
 	starting := running && !healthy
 	sleeping := !running
 
-	msg := "ONLYOFFICE is sleeping (0 MB RAM)"
+	msg := "Collabora Online is sleeping (0 MB RAM)"
 	if healthy {
-		msg = "ONLYOFFICE is running and healthy"
+		msg = "Collabora Online is running and healthy"
 	} else if starting {
-		msg = "ONLYOFFICE is starting"
+		msg = "Collabora Online is starting"
 	}
 
 	return ControllerStatus{
@@ -467,7 +482,7 @@ func (ct *controller) handleWake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id == "" {
-		writeCtrlJSON(w, http.StatusNotFound, map[string]string{"error": "onlyoffice container not found"})
+		writeCtrlJSON(w, http.StatusNotFound, map[string]string{"error": ct.targetService + " container not found"})
 		return
 	}
 
@@ -480,15 +495,15 @@ func (ct *controller) handleWake(w http.ResponseWriter, r *http.Request) {
 		ct.clearCachedTarget()
 		id, _, err = ct.resolveTarget(r.Context())
 		if err != nil || id == "" {
-			writeCtrlJSON(w, http.StatusNotFound, map[string]string{"error": "onlyoffice container not found"})
+			writeCtrlJSON(w, http.StatusNotFound, map[string]string{"error": ct.targetService + " container not found"})
 			return
 		}
 	}
 
 	if info == nil || !info.State.Running {
-		slog.Info("office-controller waking ONLYOFFICE container", "container_id", id[:minLen(len(id), 12)])
+		slog.Info("office-controller waking office container", "service", ct.targetService, "container_id", id[:minLen(len(id), 12)])
 		if err := ct.docker.startContainer(r.Context(), id); err != nil {
-			slog.Error("office-controller failed to start ONLYOFFICE", "err", err)
+			slog.Error("office-controller failed to start office container", "service", ct.targetService, "err", err)
 			writeCtrlJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
 		}
@@ -517,7 +532,7 @@ func (ct *controller) handleSleep(w http.ResponseWriter, r *http.Request) {
 	if !force && ct.hasActiveEditors(r.Context()) {
 		writeCtrlJSON(w, http.StatusConflict, map[string]any{
 			"error":   "ACTIVE_EDITORS",
-			"message": "There are active editing sessions in ONLYOFFICE",
+			"message": "There are active editing sessions in Collabora Online",
 		})
 		return
 	}
@@ -531,15 +546,15 @@ func (ct *controller) handleSleep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id == "" {
-		writeCtrlJSON(w, http.StatusNotFound, map[string]string{"error": "onlyoffice container not found"})
+		writeCtrlJSON(w, http.StatusNotFound, map[string]string{"error": ct.targetService + " container not found"})
 		return
 	}
 
 	info, err := ct.docker.inspectContainer(r.Context(), id)
 	if err == nil && info != nil && info.State.Running {
-		slog.Info("office-controller putting ONLYOFFICE container to sleep", "container_id", id[:minLen(len(id), 12)], "force", force)
+		slog.Info("office-controller putting office container to sleep", "service", ct.targetService, "container_id", id[:minLen(len(id), 12)], "force", force)
 		if err := ct.docker.stopContainer(r.Context(), id); err != nil {
-			slog.Error("office-controller failed to stop ONLYOFFICE", "err", err)
+			slog.Error("office-controller failed to stop office container", "service", ct.targetService, "err", err)
 			writeCtrlJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
 		}
@@ -572,7 +587,7 @@ func (ct *controller) runBackgroundLoops(ctx context.Context) {
 			if err != nil || info == nil || !info.State.Running {
 				return
 			}
-			slog.Info("office-controller sleep-on-boot stopping idle ONLYOFFICE", "container", name)
+			slog.Info("office-controller sleep-on-boot stopping idle office container", "service", ct.targetService, "container", name)
 			if err := ct.docker.stopContainer(ctx, id); err != nil {
 				slog.Warn("office-controller sleep-on-boot stop failed", "err", err)
 			}
@@ -626,7 +641,7 @@ func (ct *controller) checkIdleShutdown(ctx context.Context) {
 	if time.Since(lastAct) < ct.idleTimeout {
 		return
 	}
-	slog.Info("office-controller idle timeout reached; sleeping ONLYOFFICE", "container", name, "idle_minutes", int(ct.idleTimeout/time.Minute))
+	slog.Info("office-controller idle timeout reached; sleeping office container", "service", ct.targetService, "container", name, "idle_minutes", int(ct.idleTimeout/time.Minute))
 	if err := ct.docker.stopContainer(ctx, id); err != nil {
 		slog.Warn("office-controller idle stop failed", "err", err)
 	}
@@ -689,7 +704,17 @@ func RunController(ctx context.Context) error {
 	if sockPath == "" {
 		sockPath = defaultDockerSocketPath
 	}
-	explicitName := strings.TrimSpace(os.Getenv("ONLYOFFICE_CONTAINER_NAME"))
+	explicitName := strings.TrimSpace(os.Getenv("OFFICE_CONTAINER_NAME"))
+	if explicitName == "" {
+		explicitName = strings.TrimSpace(os.Getenv("COLLABORA_CONTAINER_NAME"))
+	}
+	if explicitName == "" {
+		explicitName = strings.TrimSpace(os.Getenv("ONLYOFFICE_CONTAINER_NAME"))
+	}
+	targetService := strings.TrimSpace(os.Getenv("OFFICE_TARGET_SERVICE"))
+	if targetService == "" {
+		targetService = defaultTargetService
+	}
 
 	var rdb *redis.Client
 	if rh := strings.TrimSpace(os.Getenv("REDIS_HOST")); rh != "" {
@@ -711,11 +736,12 @@ func RunController(ctx context.Context) error {
 		defer rdb.Close()
 	}
 
-	ct := newController(
+	ct := newControllerWithTarget(
 		secret,
 		time.Duration(idleMins)*time.Minute,
 		sleepOnBoot,
 		explicitName,
+		targetService,
 		newDockerSockClient(sockPath),
 		rdb,
 	)
@@ -733,6 +759,7 @@ func RunController(ctx context.Context) error {
 	go func() {
 		slog.Info("office-controller listening",
 			"addr", srv.Addr,
+			"target_service", targetService,
 			"idle_shutdown_minutes", idleMins,
 			"sleep_on_boot", sleepOnBoot,
 			"docker_socket", sockPath,

@@ -95,6 +95,8 @@ type Config struct {
 	OfficeAutoSleep           bool
 	OfficeAutoSleepURL        string
 	OfficeIdleShutdownMinutes int
+	CollaboraInternalHost     string
+	CollaboraInternalURL      string
 	OnlyOfficeInternalHost    string
 	OnlyOfficeInternalURL     string
 	InternalBackendURL        string
@@ -294,6 +296,15 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	collaboraInternalURL := strings.TrimRight(getEnv("COLLABORA_INTERNAL_URL", "http://collabora:9980"), "/")
+	collaboraInternalHost := strings.ToLower(strings.TrimSpace(getEnv("COLLABORA_INTERNAL_HOST", "")))
+	if collaboraInternalHost == "" {
+		if u, err := url.Parse(collaboraInternalURL); err == nil && strings.TrimSpace(u.Hostname()) != "" {
+			collaboraInternalHost = strings.ToLower(strings.TrimSpace(u.Hostname()))
+		} else {
+			collaboraInternalHost = "collabora"
+		}
+	}
 	onlyOfficeInternalHost := strings.ToLower(strings.TrimSpace(getEnv("ONLYOFFICE_INTERNAL_HOST", "onlyoffice")))
 	onlyOfficeInternalURL := strings.TrimRight(getEnv("ONLYOFFICE_INTERNAL_URL", "http://onlyoffice:80"), "/")
 	internalBackendURL := strings.TrimRight(getEnv("INTERNAL_BACKEND_URL", "http://backend:8080"), "/")
@@ -451,6 +462,8 @@ func Load() (*Config, error) {
 		OfficeAutoSleep:           officeAutoSleep,
 		OfficeAutoSleepURL:        officeAutoSleepURL,
 		OfficeIdleShutdownMinutes: officeIdleShutdownMinutes,
+		CollaboraInternalHost:     collaboraInternalHost,
+		CollaboraInternalURL:      collaboraInternalURL,
 		OnlyOfficeInternalHost:    onlyOfficeInternalHost,
 		OnlyOfficeInternalURL:     onlyOfficeInternalURL,
 		InternalBackendURL:        internalBackendURL,
