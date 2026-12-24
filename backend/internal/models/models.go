@@ -100,6 +100,11 @@ type AuthResponse struct {
 	AuthMethod       string     `json:"auth_method,omitempty"`
 }
 
+type StreamTicketResponse struct {
+	Ticket    string `json:"ticket"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
 type Mandatory2FASetupResponse struct {
 	MFASetupRequired bool         `json:"mfa_setup_required"`
 	SetupToken       string       `json:"setup_token"`

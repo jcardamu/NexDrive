@@ -170,6 +170,7 @@ func (h *Handler) Router() http.Handler {
 			r.Delete("/auth/sessions/{id}", h.RevokeAuthSession)
 			r.Post("/auth/sudo", h.PostAuthSudo)
 			r.Post("/auth/password", h.PostAuthPassword)
+			r.Post("/auth/stream-ticket", h.PostAuthStreamTicket)
 
 			// Phase 6: OAuth account linking management
 			r.Get("/auth/oauth/accounts", h.ListOAuthAccounts)
@@ -229,9 +230,6 @@ func (h *Handler) Router() http.Handler {
 			r.Delete("/nodes/{id}/star", h.UnstarNode)
 			r.Get("/nodes/{id}/versions", h.ListNodeVersions)
 			r.Post("/nodes/{id}/versions/{version_id}/restore", h.RestoreNodeVersion)
-			r.Get("/nodes/{id}/versions/{version_id}/download", h.DownloadNodeVersion)
-			r.Get("/nodes/{id}/download", h.DownloadNode)
-			r.Get("/nodes/{id}/thumbnail", h.GetNodeThumbnail)
 			r.Put("/nodes/{id}/content", h.PutNodeContent)
 
 			r.Post("/trash/{id}/restore", h.RestoreTrashedNode)
@@ -303,8 +301,18 @@ func (h *Handler) Router() http.Handler {
 				r.Get("/office/files/{nodeId}/config", h.GetOfficeConfig)
 				r.Post("/office/files/{nodeId}/forcesave", h.ForceSaveOfficeFile)
 			})
+		})
 
-			// SSE stream
+		// Authenticated & MFA-enforced read-only stream endpoints (also accept short-lived ?ticket= on GET)
+		r.Group(func(r chi.Router) {
+			r.Use(auth.AuthenticateWithStreamTicket(h.JWT, h.Pool, h.RDB, idleTimeout))
+			r.Use(auth.RequireMFAVerified(func(ctx context.Context, u auth.AuthUser) bool {
+				return h.is2FAMandatoryForRole(ctx, h.Pool, u.Role)
+			}))
+
+			r.Get("/nodes/{id}/versions/{version_id}/download", h.DownloadNodeVersion)
+			r.Get("/nodes/{id}/download", h.DownloadNode)
+			r.Get("/nodes/{id}/thumbnail", h.GetNodeThumbnail)
 			r.Get("/events", h.Hub.ServeSSE)
 		})
 	})
