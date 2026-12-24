@@ -481,7 +481,7 @@ services:
       TZ: ${TZ:-Europe/Madrid}
       DONT_GEN_SSL_CERT: "true"
       aliasgroup1: "${COLLABORA_ALIASGROUP:-https?://.*}"
-      extra_params: "--o:ssl.enable=false --o:ssl.termination=${COLLABORA_SSL_TERMINATION:-false} --o:net.service_root=/office --o:net.proto=IPv4 --o:mount_jail_tree=false --o:user_interface.mode=notebookbar --o:welcome.enable=false --o:per_document.idle_timeout_secs=1200 --o:num_prespawn_children=1"
+      extra_params: "--o:ssl.enable=false --o:ssl.termination=${COLLABORA_SSL_TERMINATION:-false} --o:net.service_root=/office --o:net.proto=IPv4 --o:mount_jail_tree=false --o:user_interface.mode=notebookbar --o:home_mode.enable=true --o:welcome.onboarding.enable=false --o:per_document.idle_timeout_secs=1200 --o:num_prespawn_children=1"
     cap_add:
       - MKNOD
     stop_grace_period: 10s
