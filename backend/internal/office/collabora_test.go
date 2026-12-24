@@ -1,8 +1,10 @@
 package office
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"github.com/nexdrive/backend/internal/config"
 )
 
 const sampleDiscoveryXML = `<?xml version="1.0" encoding="utf-8"?>
@@ -283,4 +287,213 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return fn(r)
+}
+
+func TestFallbackDevSecretParity(t *testing.T) {
+	const want = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
+	if config.DevFallbackOfficeJWTSecret != want {
+		t.Fatalf("config.DevFallbackOfficeJWTSecret = %q, want %q", config.DevFallbackOfficeJWTSecret, want)
+	}
+	if devFallbackControllerSecret != config.DevFallbackOfficeJWTSecret {
+		t.Fatalf("devFallbackControllerSecret (%q) != config.DevFallbackOfficeJWTSecret (%q)", devFallbackControllerSecret, config.DevFallbackOfficeJWTSecret)
+	}
+
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("NEXDRIVE_ENV", "")
+	t.Setenv("ENABLE_OFFICE_SUITE", "true")
+	t.Setenv("OFFICE_JWT_SECRET", "")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load() dev mode: %v", err)
+	}
+	if cfg.OfficeJWTSecret != devFallbackControllerSecret {
+		t.Fatalf("config.Load() dev fallback = %q, want %q", cfg.OfficeJWTSecret, devFallbackControllerSecret)
+	}
+}
+
+func TestControllerStopUses10sTimeout(t *testing.T) {
+	var capturedPath string
+	mockTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		capturedPath = r.URL.RequestURI()
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusNoContent)
+		return rec.Result(), nil
+	})
+	sock := &dockerSockClient{httpClient: &http.Client{Transport: mockTransport}}
+	if err := sock.stopContainer(context.Background(), "collabora123"); err != nil {
+		t.Fatalf("stopContainer: %v", err)
+	}
+	if capturedPath != "/containers/collabora123/stop?t=10" {
+		t.Fatalf("stopContainer request URI = %q, want /containers/collabora123/stop?t=10", capturedPath)
+	}
+}
+
+func TestDiscoveryInvalidatedWhenSleepingOrNotReady(t *testing.T) {
+	const updatedDiscoveryXML = `<?xml version="1.0" encoding="utf-8"?>
+<wopi-discovery>
+  <net-zone name="external-http">
+    <app name="writer">
+      <action ext="docx" name="edit" urlsrc="http://collabora:9980/office/browser/new999/cool.html?"/>
+    </app>
+  </net-zone>
+</wopi-discovery>`
+
+	var sleeping atomic.Bool
+	var useUpdated atomic.Bool
+	var discHits atomic.Int32
+	secret := "test-controller-secret-at-least-32-chars-long"
+
+	collaboraSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != DiscoveryPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		discHits.Add(1)
+		if sleeping.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		if useUpdated.Load() {
+			_, _ = w.Write([]byte(updatedDiscoveryXML))
+			return
+		}
+		_, _ = w.Write([]byte(sampleDiscoveryXML))
+	}))
+	defer collaboraSrv.Close()
+
+	ctrlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if sleeping.Load() {
+			_, _ = w.Write([]byte(`{"found":true,"running":false,"sleeping":true,"idle_shutdown_minutes":20}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"found":true,"running":true,"healthy":true,"sleeping":false,"idle_shutdown_minutes":20}`))
+	}))
+	defer ctrlSrv.Close()
+
+	cfg := &config.Config{
+		EnableOfficeSuite:     true,
+		OfficeJWTSecret:       secret,
+		OfficeAutoSleep:       true,
+		OfficeAutoSleepURL:    ctrlSrv.URL,
+		CollaboraInternalURL:  collaboraSrv.URL,
+		CollaboraInternalHost: "127.0.0.1",
+	}
+	svc := NewService(cfg, nil, nil, nil, nil, nil, nil)
+
+	// Warm discovery cache while ready.
+	u1, err := svc.Discovery.ResolveActionURL(context.Background(), "docx", true)
+	if err != nil || u1 != "/office/browser/abc123/cool.html" {
+		t.Fatalf("initial ResolveActionURL: got=%q err=%v", u1, err)
+	}
+	if discHits.Load() != 1 {
+		t.Fatalf("expected 1 discovery fetch, got %d", discHits.Load())
+	}
+
+	// Collabora goes to sleep -> HealthCache.Status reports sleeping and invalidates Discovery cache.
+	sleeping.Store(true)
+	svc.HealthCache.Invalidate()
+	st := svc.HealthCache.Status(context.Background())
+	if st.Ready || !st.Sleeping || st.Status != "sleeping" {
+		t.Fatalf("expected sleeping status, got %+v", st)
+	}
+
+	// Because Discovery was invalidated, stale cache must NOT be served while Collabora is down.
+	if _, err := svc.Discovery.ResolveActionURL(context.Background(), "docx", true); err == nil {
+		t.Fatal("expected error resolving discovery after sleep invalidation while Collabora is unavailable")
+	}
+
+	// Collabora wakes back up with a new browser asset hash -> fresh discovery is fetched.
+	useUpdated.Store(true)
+	sleeping.Store(false)
+	svc.HealthCache.Invalidate()
+	st = svc.HealthCache.Status(context.Background())
+	if !st.Ready {
+		t.Fatalf("expected ready after wake, got %+v", st)
+	}
+	u2, err := svc.Discovery.ResolveActionURL(context.Background(), "docx", true)
+	if err != nil || u2 != "/office/browser/new999/cool.html" {
+		t.Fatalf("expected refreshed discovery URL after wake, got=%q err=%v", u2, err)
+	}
+}
+
+func TestConvertToEditableCollaboraMultipart(t *testing.T) {
+	wantSrc := []byte("legacy-doc-binary-payload")
+	wantConverted := []byte("PK\x03\x04mock-converted-docx-bytes")
+
+	var gotMethod, gotPath, gotFilename string
+	var gotUploaded []byte
+	var failMode atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		if failMode.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("unsupported input"))
+			return
+		}
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			t.Errorf("ParseMultipartForm: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f, hdr, err := r.FormFile("data")
+		if err != nil {
+			t.Errorf("FormFile(data): %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		gotFilename = hdr.Filename
+		gotUploaded, _ = io.ReadAll(f)
+
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(wantConverted)
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{
+		EnableOfficeSuite:     true,
+		OfficeJWTSecret:       "test-secret-for-collabora-convert-32bytes!",
+		CollaboraInternalURL:  srv.URL,
+		CollaboraInternalHost: "127.0.0.1",
+	}
+	svc := NewService(cfg, nil, nil, nil, nil, nil, nil)
+
+	out, err := svc.ConvertToEditable(context.Background(), "legacy-report.doc", wantSrc, "docx")
+	if err != nil {
+		t.Fatalf("ConvertToEditable: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/office/cool/convert-to/docx" {
+		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
+	}
+	if gotFilename != "legacy-report.doc" {
+		t.Fatalf("multipart filename = %q, want legacy-report.doc", gotFilename)
+	}
+	if !bytes.Equal(gotUploaded, wantSrc) {
+		t.Fatalf("uploaded bytes mismatch: got %q want %q", string(gotUploaded), string(wantSrc))
+	}
+	if !bytes.Equal(out, wantConverted) {
+		t.Fatalf("converted bytes mismatch: got %q want %q", string(out), string(wantConverted))
+	}
+
+	// Non-200 error returns Collabora Online message
+	failMode.Store(true)
+	if _, err := svc.ConvertToEditable(context.Background(), "bad.doc", wantSrc, "docx"); err == nil || !strings.Contains(err.Error(), "Collabora Online") {
+		t.Fatalf("expected Collabora Online error on HTTP 400, got %v", err)
+	}
+
+	// Anti-SSRF blocks disallowed host
+	svc.AllowedHosts = []string{"collabora"}
+	if _, err := svc.ConvertToEditable(context.Background(), "legacy.doc", wantSrc, "docx"); err == nil {
+		t.Fatal("expected SSRF error when CollaboraInternalURL host is not in AllowedHosts")
+	}
 }

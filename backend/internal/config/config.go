@@ -15,7 +15,8 @@ import (
 const (
 	devFallbackJWTSecret       = "nexdrive-dev-jwt-secret-please-set-in-production-2026"
 	devFallbackEncryptionKey   = "nexdrive-dev-encryption-key-please-set-in-production-2026"
-	devFallbackOfficeJWTSecret = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
+	// DevFallbackOfficeJWTSecret is the shared development-only fallback secret for Office/WOPI and office-autosleep.
+	DevFallbackOfficeJWTSecret = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
 )
 
 // Config holds all runtime configuration parsed from environment variables.
@@ -266,7 +267,7 @@ func Load() (*Config, error) {
 				return nil, fmt.Errorf("OFFICE_JWT_SECRET is required in production when ENABLE_OFFICE_SUITE=true")
 			}
 			slog.Warn("OFFICE_JWT_SECRET is not set; using development fallback secret (do NOT use in production)")
-			officeJWTSecret = devFallbackOfficeJWTSecret
+			officeJWTSecret = DevFallbackOfficeJWTSecret
 		} else {
 			if isProd && isPlaceholderSecret(officeJWTSecret) {
 				return nil, fmt.Errorf("OFFICE_JWT_SECRET must not use a placeholder or dev secret in production")
@@ -593,7 +594,7 @@ func isPlaceholderSecret(val string) bool {
 		strings.Contains(lower, "dev_only") ||
 		val == devFallbackJWTSecret ||
 		val == devFallbackEncryptionKey ||
-		val == devFallbackOfficeJWTSecret
+		val == DevFallbackOfficeJWTSecret
 }
 
 func isValidEncryptionKey(secret string) bool {

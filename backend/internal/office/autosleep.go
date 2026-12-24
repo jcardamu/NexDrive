@@ -83,13 +83,13 @@ func (c *AutoSleepClient) Status(ctx context.Context) (*ControllerStatus, error)
 	return &st, nil
 }
 
-// Wake starts ONLYOFFICE if sleeping and resets its idle countdown.
+// Wake starts Collabora Online if sleeping and resets its idle countdown.
 func (c *AutoSleepClient) Wake(ctx context.Context) (*ControllerStatus, error) {
 	if !c.Enabled() {
 		return nil, fmt.Errorf("office auto-sleep is disabled")
 	}
 	var st ControllerStatus
-	code, body, err := c.do(ctx, http.MethodPost, "/wake", 15*time.Second, &st)
+	code, body, err := c.do(ctx, http.MethodPost, "/wake", 25*time.Second, &st)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func (c *AutoSleepClient) WakeAsync() {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		if _, err := c.Wake(ctx); err != nil {
 			slog.Warn("office auto-sleep async wake failed", "err", err)

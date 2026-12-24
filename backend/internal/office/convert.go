@@ -3,92 +3,88 @@ package office
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
-type convertServiceResponse struct {
-	EndConvert bool   `json:"endConvert"`
-	FileURL    string `json:"fileUrl"`
-	FileType   string `json:"fileType"`
-	Percent    int    `json:"percent"`
-	Error      int    `json:"error"`
-}
-
-// ConvertToEditable invokes ONLYOFFICE ConvertService.ashx to convert a legacy document
+// ConvertToEditable invokes Collabora Online's /office/cool/convert-to/{dstExt} endpoint
+// using multipart/form-data (field "data" with filename) to convert a legacy document
 // (.doc/.xls/.ppt/.odt/.ods/.odp/.rtf/.csv) into an editable OOXML file (.docx/.xlsx/.pptx).
-// Returns the converted file URL (already validated against Anti-SSRF host allowlist).
-func (s *Service) ConvertToEditable(ctx context.Context, sourceURL, srcExt, dstExt, docKey string) (string, error) {
+// Returns the converted document bytes, bounded by MaxDownloadBytes.
+func (s *Service) ConvertToEditable(ctx context.Context, filename string, data []byte, dstExt string) ([]byte, error) {
 	if !s.Enabled() {
-		return "", fmt.Errorf("office suite is disabled")
+		return nil, fmt.Errorf("office suite is disabled")
 	}
-	convURL := s.Cfg.OnlyOfficeInternalURL + "/ConvertService.ashx"
+	normDst := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(dstExt), "."))
+	if normDst == "" || strings.ContainsAny(normDst, "/\\.?#&") {
+		return nil, fmt.Errorf("invalid target conversion extension %q", dstExt)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(s.Cfg.CollaboraInternalURL), "/")
+	if baseURL == "" {
+		baseURL = "http://collabora:9980"
+	}
+	convURL := baseURL + "/office/cool/convert-to/" + url.PathEscape(normDst)
 	if _, err := ValidateAllowedURL(convURL, s.AllowedHosts); err != nil {
-		return "", err
+		return nil, err
 	}
 
-	payload := map[string]any{
-		"async":      false,
-		"filetype":   strings.ToLower(strings.TrimPrefix(srcExt, ".")),
-		"outputtype": strings.ToLower(strings.TrimPrefix(dstExt, ".")),
-		"key":        docKey,
-		"url":        sourceURL,
-		"region":     "es-ES",
+	safeName := filepath.Base(strings.TrimSpace(filename))
+	if safeName == "" || safeName == "." || safeName == string(filepath.Separator) {
+		safeName = "document"
 	}
-	tok, err := SignConfigPayload(s.Cfg.OfficeJWTSecret, payload)
-	if err != nil {
-		return "", err
-	}
-	payload["token"] = tok
 
-	bodyBytes, err := json.Marshal(payload)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("data", safeName)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("failed to build multipart conversion request: %w", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		return nil, fmt.Errorf("failed to write source bytes to conversion request: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("failed to finalize multipart conversion request: %w", err)
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, convURL, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, convURL, &body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
 
 	res, err := s.HTTPClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer res.Body.Close()
 
-	respBytes, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode != http.StatusOK {
+		errSnippet, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+		msg := strings.TrimSpace(string(errSnippet))
+		if msg != "" {
+			return nil, fmt.Errorf("Collabora Online conversion failed (HTTP %d): %s", res.StatusCode, msg)
+		}
+		return nil, fmt.Errorf("Collabora Online conversion failed (HTTP %d)", res.StatusCode)
+	}
+
+	converted, err := io.ReadAll(io.LimitReader(res.Body, MaxDownloadBytes+1))
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("failed to read converted document from Collabora Online: %w", err)
 	}
-	var parsed convertServiceResponse
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return "", fmt.Errorf("invalid ConvertService response (status %d)", res.StatusCode)
+	if int64(len(converted)) > MaxDownloadBytes {
+		return nil, fmt.Errorf("converted document exceeds max limit of %d bytes", MaxDownloadBytes)
 	}
-	if parsed.Error != 0 {
-		return "", fmt.Errorf("ONLYOFFICE ConvertService error code %d", parsed.Error)
+	if len(converted) == 0 {
+		return nil, fmt.Errorf("Collabora Online returned an empty converted document")
 	}
-	if strings.TrimSpace(parsed.FileURL) == "" {
-		return "", fmt.Errorf("ONLYOFFICE ConvertService returned empty fileUrl")
-	}
-	resolvedURL, err := ResolveOnlyOfficeDownloadURL(
-		parsed.FileURL,
-		s.Cfg.OnlyOfficeInternalURL,
-		s.AllowedHosts,
-		[]string{HostnameFromURL(s.Cfg.PublicURL)},
-	)
-	if err != nil {
-		return "", err
-	}
-	return resolvedURL, nil
+	return converted, nil
 }

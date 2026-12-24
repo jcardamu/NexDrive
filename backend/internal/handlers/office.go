@@ -109,6 +109,51 @@ type officeEditorConfigResp struct {
 	Config             map[string]any                `json:"config,omitempty"`
 }
 
+func firstForwardedValue(raw string) string {
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func requestOwnOrigin(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	proto := strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+	if proto != "http" && proto != "https" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+
+	host := firstForwardedValue(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" || strings.ContainsAny(host, " \t\r\n/@\\") {
+		return ""
+	}
+
+	u, err := url.Parse(proto + "://" + host)
+	if err != nil || u.Scheme != proto || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	port := strings.TrimSpace(u.Port())
+	if hostname == "" || hostname == "backend" {
+		return ""
+	}
+	if hostname == "127.0.0.1" && port == "" {
+		return ""
+	}
+	return strings.TrimRight(u.Scheme+"://"+u.Host, "/")
+}
+
 func (h *Handler) resolveRequestPostMessageOrigin(r *http.Request) string {
 	var publicURL string
 	var enableMobile bool
@@ -118,6 +163,7 @@ func (h *Handler) resolveRequestPostMessageOrigin(r *http.Request) string {
 		enableMobile = h.Cfg.EnableMobileAPI
 		mobileOrigins = h.Cfg.MobileAllowedOrigins
 	}
+	ownOrigin := requestOwnOrigin(r)
 	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
 	if origin != "" {
 		if publicURL != "" && strings.EqualFold(origin, publicURL) {
@@ -131,6 +177,12 @@ func (h *Handler) resolveRequestPostMessageOrigin(r *http.Request) string {
 				}
 			}
 		}
+		if ownOrigin != "" && strings.EqualFold(origin, ownOrigin) {
+			return origin
+		}
+	}
+	if ownOrigin != "" {
+		return ownOrigin
 	}
 	return publicURL
 }
@@ -215,6 +267,7 @@ func (h *Handler) PostOfficeWake(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.Office.HealthCache.Invalidate()
+		h.Office.Discovery.Invalidate()
 	}
 	st := h.Office.HealthCache.Status(r.Context())
 	code := http.StatusAccepted
@@ -247,6 +300,7 @@ func (h *Handler) PostOfficeSleep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Office.HealthCache.Invalidate()
+	h.Office.Discovery.Invalidate()
 	models.WriteJSON(w, http.StatusOK, h.Office.HealthCache.Status(r.Context()))
 }
 
@@ -642,41 +696,47 @@ func (h *Handler) ConvertOfficeEditable(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if h.Office.AutoSleepEnabled() {
-		st := h.Office.HealthCache.Status(r.Context())
-		if !st.Ready {
+	st := h.Office.HealthCache.Status(r.Context())
+	if !st.Ready {
+		h.Office.Discovery.Invalidate()
+		if h.Office.AutoSleepEnabled() {
 			h.Office.WakeAsync()
-			models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "La suite ofimática se está iniciando automáticamente. Espera unos segundos.")
-			return
 		}
+		models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "Collabora Online se está iniciando. Espera unos segundos.")
+		return
+	}
+	if h.Office.AutoSleepEnabled() {
 		h.Office.TouchAsync()
 	}
 
-	contentToken, err := office.SignScopedToken(h.Cfg.OfficeJWTSecret, office.ScopedClaims{
-		NodeID:  node.ID.String(),
-		UserID:  u.ID.String(),
-		Action:  "content",
-		CanEdit: false,
-	}, office.DefaultScopedTokenTTL)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to sign conversion token")
+	var srcKey string
+	if err := h.Pool.QueryRow(r.Context(), `
+		SELECT storage_key FROM node_versions WHERE id = $1
+	`, *node.CurrentVersionID).Scan(&srcKey); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load source version")
 		return
 	}
 
-	srcURL := fmt.Sprintf("%s/api/v1/office/files/%s/content?token=%s",
-		h.Cfg.InternalBackendURL, node.ID.String(), url.QueryEscape(contentToken))
-	docKey := office.DocumentKey(node.ID, *node.CurrentVersionID, node.UpdatedAt)
+	diskPath, err := h.Storage.ResolveStorageKey(srcKey)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Invalid source storage key")
+		return
+	}
 
-	convertedURL, err := h.Office.ConvertToEditable(r.Context(), srcURL, srcExt, dstExt, docKey)
+	srcBytes, err := readBoundedFile(diskPath, office.MaxDownloadBytes)
+	if err != nil {
+		if errors.Is(err, errFileTooLarge) {
+			models.WriteError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "Source file exceeds maximum conversion size")
+			return
+		}
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to read source file content")
+		return
+	}
+
+	data, err := h.Office.ConvertToEditable(r.Context(), node.Name, srcBytes, dstExt)
 	if err != nil {
 		slog.Warn("office convert-editable failed", "node_id", node.ID, "src_ext", srcExt, "dst_ext", dstExt, "err", err)
-		models.WriteError(w, http.StatusBadGateway, "CONVERSION_FAILED", "ONLYOFFICE failed to convert the document: "+err.Error())
-		return
-	}
-
-	data, err := h.downloadSafeBytes(r.Context(), convertedURL, office.MaxDownloadBytes)
-	if err != nil {
-		models.WriteError(w, http.StatusBadGateway, "CONVERSION_DOWNLOAD_FAILED", "Failed to download converted document")
+		models.WriteError(w, http.StatusBadGateway, "CONVERSION_FAILED", "Collabora Online failed to convert the document: "+err.Error())
 		return
 	}
 
@@ -735,13 +795,16 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Office.AutoSleepEnabled() {
-		st := h.Office.HealthCache.Status(r.Context())
-		if !st.Ready {
+	st := h.Office.HealthCache.Status(r.Context())
+	if !st.Ready {
+		h.Office.Discovery.Invalidate()
+		if h.Office.AutoSleepEnabled() {
 			h.Office.WakeAsync()
-			models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "La suite ofimática se está iniciando automáticamente. Espera unos segundos.")
-			return
 		}
+		models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "Collabora Online se está iniciando. Espera unos segundos.")
+		return
+	}
+	if h.Office.AutoSleepEnabled() {
 		h.Office.TouchAsync()
 	}
 
@@ -919,13 +982,16 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if h.Office.AutoSleepEnabled() {
-		st := h.Office.HealthCache.Status(r.Context())
-		if !st.Ready {
+	st := h.Office.HealthCache.Status(r.Context())
+	if !st.Ready {
+		h.Office.Discovery.Invalidate()
+		if h.Office.AutoSleepEnabled() {
 			h.Office.WakeAsync()
-			models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "La suite ofimática se está iniciando automáticamente. Espera unos segundos.")
-			return
 		}
+		models.WriteError(w, http.StatusServiceUnavailable, "OFFICE_STARTING", "Collabora Online se está iniciando. Espera unos segundos.")
+		return
+	}
+	if h.Office.AutoSleepEnabled() {
 		h.Office.TouchAsync()
 	}
 
