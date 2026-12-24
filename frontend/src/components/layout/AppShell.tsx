@@ -521,12 +521,12 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Topbar */}
-        <header className="h-16 border-b bg-card/50 backdrop-blur-sm px-4 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
+        <header className="h-16 border-b bg-card/50 backdrop-blur-sm px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-4 shrink-0 min-w-0">
+          <div className="flex items-center gap-2 shrink-0 lg:hidden">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl hover:bg-accent"
+              className="p-2 rounded-xl hover:bg-accent shrink-0"
               aria-label="Abrir menú"
             >
               <Menu className="w-5 h-5" />
@@ -534,28 +534,31 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           {/* Centered Ctrl+K Search Trigger */}
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className="flex-1 max-w-xl flex items-center justify-between gap-3 px-4 py-2 rounded-2xl border bg-muted/50 hover:bg-muted text-muted-foreground text-sm transition-colors"
-          >
-            <span className="flex items-center gap-2.5 truncate">
-              <Search className="w-4 h-4 shrink-0" />
-              <span className="truncate">Buscar en NexDrive...</span>
-            </span>
-            <kbd className="hidden sm:inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-mono rounded-md border bg-background">
-              Ctrl K
-            </kbd>
-          </button>
+          <div className="flex-1 min-w-0 flex items-center justify-start sm:justify-center">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Buscar en NexDrive"
+              className="flex items-center justify-center sm:justify-between sm:w-full sm:max-w-xl sm:min-w-0 gap-2 sm:gap-3 p-2 sm:px-4 sm:py-2 rounded-xl sm:rounded-2xl border bg-muted/50 hover:bg-muted text-muted-foreground text-sm transition-colors shrink-0 sm:shrink"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Search className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline truncate">Buscar en NexDrive...</span>
+              </span>
+              <kbd className="hidden sm:inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-mono rounded-md border bg-background shrink-0">
+                Ctrl K
+              </kbd>
+            </button>
+          </div>
 
           {/* Right Controls */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* Theme Switcher */}
             <button
               type="button"
               onClick={cycleMode}
               title={`Tema: ${themeMode === 'light' ? 'Claro' : themeMode === 'dark' ? 'Oscuro' : 'Sistema'}`}
-              className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0"
             >
               {themeMode === 'light' ? (
                 <Sun className="w-4 h-4" />
@@ -567,16 +570,18 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
 
             {/* Real-Time Job Center */}
-            <JobCenter />
+            <div className="shrink-0">
+              <JobCenter />
+            </div>
 
             {/* User Profile Menu */}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
-                  className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border hover:bg-accent transition-colors"
+                  className="flex items-center gap-2 p-1 md:pl-1.5 md:pr-2.5 rounded-full border hover:bg-accent transition-colors shrink-0"
                 >
-                  <div className="w-7 h-7 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs font-bold">
+                  <div className="w-7 h-7 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs font-bold shrink-0">
                     {user?.name?.charAt(0).toUpperCase() || 'U'}
                   </div>
                   <span className="hidden md:inline text-xs font-medium max-w-[120px] truncate">

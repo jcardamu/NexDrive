@@ -2,6 +2,7 @@ export const DOUBLE_TAP_MS = 350;
 export const LONG_PRESS_MS = 450;
 export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
 export const OPEN_DEDUPE_MS = 250;
+export const POST_LONG_PRESS_CLICK_SHIELD_MS = 350;
 
 export interface TapTrackerState {
   lastId: string | null;
@@ -52,6 +53,21 @@ export function shouldFireOpen(
   guard.lastId = itemId;
   guard.lastTime = now;
   return true;
+}
+
+/**
+ * Returns `true` when a click event falls inside the post-long-press shield window,
+ * preventing a synthetic click on finger lift from accidentally triggering item or
+ * toolbar actions right after a long-press.
+ */
+export function shouldSuppressPostLongPressClick(
+  lastLongPressAt: number,
+  now: number,
+  shieldMs = POST_LONG_PRESS_CLICK_SHIELD_MS
+): boolean {
+  if (lastLongPressAt <= 0) return false;
+  const elapsed = now - lastLongPressAt;
+  return elapsed >= 0 && elapsed < shieldMs;
 }
 
 /**

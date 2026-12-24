@@ -3,12 +3,17 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { api } from '@/api/client';
 import {
   appendStreamTicket,
   clearStreamTicketCache,
+  downloadAuthenticatedFile,
   fetchAuthenticatedBlob,
   getStreamTicket,
   resolveApiTarget,
+  sanitizeDownloadFilename,
+  saveBlobToNativeDownloads,
   STREAM_TICKET_NEGATIVE_TTL_MS,
   useAuthenticatedBlobUrl,
 } from '@/lib/authenticatedMedia';
@@ -66,6 +71,7 @@ describe('authenticatedMedia', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    delete (window as unknown as { Capacitor?: unknown }).Capacitor;
     resetPlatformAdapter();
     clearStreamTicketCache();
     useAuthStore.setState({ accessToken: null, user: null });
@@ -261,5 +267,208 @@ describe('authenticatedMedia', () => {
     useAuthStore.getState().clearAuth();
     await getStreamTicket();
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('sanitizeDownloadFilename strips path separators and unsafe characters', () => {
+    expect(sanitizeDownloadFilename(' ../dir/mi:archivo?.pdf ')).toBe('_dir_mi_archivo_.pdf');
+    expect(sanitizeDownloadFilename('')).toBe('download');
+  });
+
+  it('downloadAuthenticatedFile on native uses NexDriveNative.downloadUrlToDownloads with Bearer auth and Abrir toast action', async () => {
+    setupNativeAdapter('tok-dl-1');
+    const downloadUrlToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/42',
+      displayPath: 'Descargas/NexDrive/reporte.pdf',
+      size: 1234,
+    });
+    const openFileUri = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: {
+        NexDriveNative: { downloadUrlToDownloads, openFileUri },
+      },
+    };
+    const toastSuccessSpy = vi.spyOn(toast, 'success');
+
+    await downloadAuthenticatedFile(
+      '/api/v1/nodes/n1/download',
+      'sub/reporte.pdf',
+      'application/pdf'
+    );
+
+    expect(downloadUrlToDownloads).toHaveBeenCalledTimes(1);
+    expect(downloadUrlToDownloads).toHaveBeenCalledWith({
+      url: `${MOBILE_API_BASE}/nodes/n1/download`,
+      filename: 'sub_reporte.pdf',
+      mimeType: 'application/pdf',
+      authHeader: 'Bearer tok-dl-1',
+    });
+
+    expect(toastSuccessSpy).toHaveBeenCalledTimes(1);
+    const [message, options] = toastSuccessSpy.mock.calls[0];
+    expect(message).toBe('Guardado en Descargas/NexDrive/reporte.pdf');
+    const action = (options as { action?: { label: string; onClick: () => void } } | undefined)?.action;
+    expect(action?.label).toBe('Abrir');
+    action?.onClick();
+    expect(openFileUri).toHaveBeenCalledWith({
+      uri: 'content://downloads/public_downloads/42',
+      mimeType: 'application/pdf',
+    });
+  });
+
+  it('downloadAuthenticatedFile on native omits authHeader for public share URLs', async () => {
+    setupNativeAdapter('tok-secret');
+    const downloadUrlToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/99',
+      displayPath: 'Descargas/publico.txt',
+      size: 10,
+    });
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { downloadUrlToDownloads } },
+    };
+
+    await downloadAuthenticatedFile('/api/v1/public/share123/download', 'publico.txt', 'text/plain');
+
+    expect(downloadUrlToDownloads).toHaveBeenCalledWith({
+      url: `${MOBILE_API_BASE}/public/share123/download`,
+      filename: 'publico.txt',
+      mimeType: 'text/plain',
+    });
+    expect(downloadUrlToDownloads.mock.calls[0][0]).not.toHaveProperty('authHeader');
+  });
+
+  it('downloadAuthenticatedFile on native refreshes token once on HTTP 401 and retries', async () => {
+    setupNativeAdapter('expired-dl-tok', 'valid-dl-refresh');
+    const downloadUrlToDownloads = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Download failed: HTTP 401 Unauthorized'))
+      .mockResolvedValueOnce({
+        uri: 'content://downloads/public_downloads/55',
+        displayPath: 'Descargas/foto.png',
+        size: 512,
+      });
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { downloadUrlToDownloads } },
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'refreshed-dl-tok',
+          refresh_token: 'refreshed-dl-refresh',
+          user: {
+            id: 'u1',
+            email: 'alice@example.com',
+            name: 'Alice',
+            role: 'user',
+            storage_used_bytes: 0,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const toastSuccessSpy = vi.spyOn(toast, 'success');
+
+    await downloadAuthenticatedFile(`${MOBILE_API_BASE}/nodes/n9/download`, 'foto.png', 'image/png');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe(`${MOBILE_API_BASE}/auth/refresh`);
+    expect(downloadUrlToDownloads).toHaveBeenCalledTimes(2);
+    expect(downloadUrlToDownloads.mock.calls[0][0].authHeader).toBe('Bearer expired-dl-tok');
+    expect(downloadUrlToDownloads.mock.calls[1][0].authHeader).toBe('Bearer refreshed-dl-tok');
+    expect(toastSuccessSpy).toHaveBeenCalledWith('Guardado en Descargas/foto.png', undefined);
+  });
+
+  it('saveBlobToNativeDownloads prefers saveBase64ToDownloads and falls back to Capacitor Filesystem', async () => {
+    setupNativeAdapter('tok-1');
+    const saveBase64ToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/77',
+      displayPath: 'Descargas/archivo.zip',
+      size: 5,
+    });
+    const openFileUri = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { saveBase64ToDownloads, openFileUri } },
+    };
+    const toastSuccessSpy = vi.spyOn(toast, 'success');
+
+    const blob = new Blob(['hello'], { type: 'application/zip' });
+    const res1 = await saveBlobToNativeDownloads(blob, 'archivo.zip', 'application/zip');
+    expect(res1.displayPath).toBe('Descargas/archivo.zip');
+    expect(saveBase64ToDownloads).toHaveBeenCalledWith({
+      filename: 'archivo.zip',
+      mimeType: 'application/zip',
+      base64Data: btoa('hello'),
+    });
+    expect(toastSuccessSpy).toHaveBeenCalledTimes(1);
+
+    // Fallback to @capacitor/filesystem when NexDriveNative.saveBase64ToDownloads is absent
+    const writeFile = vi.fn().mockResolvedValue({ uri: 'file:///storage/Documents/NexDrive/nota.txt' });
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { Filesystem: { writeFile } },
+    };
+    const res2 = await saveBlobToNativeDownloads(new Blob(['ok']), 'nota.txt', 'text/plain');
+    expect(writeFile).toHaveBeenCalledWith({
+      path: 'NexDrive/nota.txt',
+      data: btoa('ok'),
+      directory: 'DOCUMENTS',
+      recursive: true,
+    });
+    expect(res2.displayPath).toBe('Documentos/NexDrive/nota.txt');
+
+    // Neither plugin available throws instead of silently creating a blob anchor
+    (window as unknown as { Capacitor?: unknown }).Capacitor = { Plugins: {} };
+    await expect(saveBlobToNativeDownloads(new Blob(['x']), 'x.bin')).rejects.toThrow();
+  });
+
+  it('downloadAuthenticatedFile falls back to fetchAuthenticatedBlob + saveBase64ToDownloads', async () => {
+    setupNativeAdapter('tok-fb');
+    const saveBase64ToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/88',
+      displayPath: 'Descargas/doc.txt',
+      size: 4,
+    });
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { saveBase64ToDownloads } },
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('hola', { status: 200, headers: { 'Content-Type': 'text/plain' } })
+    );
+
+    await downloadAuthenticatedFile('/api/v1/nodes/n2/download', 'doc.txt');
+
+    expect(saveBase64ToDownloads).toHaveBeenCalledWith({
+      filename: 'doc.txt',
+      mimeType: 'text/plain',
+      base64Data: btoa('hola'),
+    });
+  });
+
+  it('api.downloadNodesZip saves ZIP blob via native plugin instead of blob anchor', async () => {
+    setupNativeAdapter('tok-zip');
+    const saveBase64ToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/101',
+      displayPath: 'Descargas/seleccion.zip',
+      size: 3,
+    });
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { saveBase64ToDownloads } },
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(new Uint8Array([80, 75, 3]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/zip' },
+      })
+    );
+    const createElementSpy = vi.spyOn(document, 'createElement');
+
+    await api.downloadNodesZip(['n1', 'n2'], 'seleccion.zip');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(saveBase64ToDownloads).toHaveBeenCalledWith({
+      filename: 'seleccion.zip',
+      mimeType: 'application/zip',
+      base64Data: btoa(String.fromCharCode(80, 75, 3)),
+    });
+    expect(createElementSpy).not.toHaveBeenCalledWith('a');
   });
 });

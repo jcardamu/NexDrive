@@ -965,6 +965,11 @@ export const api = {
     });
     if (!res.ok) throw await parseErrorResponse(res);
     const blob = await res.blob();
+    if (isNativeApp()) {
+      const { saveBlobToNativeDownloads } = await import('@/lib/authenticatedMedia');
+      await saveBlobToNativeDownloads(blob, archiveName, 'application/zip');
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
