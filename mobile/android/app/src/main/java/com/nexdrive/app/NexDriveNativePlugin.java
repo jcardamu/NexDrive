@@ -1,11 +1,18 @@
 package com.nexdrive.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -15,6 +22,8 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -32,6 +41,7 @@ import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @CapacitorPlugin(name = "NexDriveNative")
 public class NexDriveNativePlugin extends Plugin {
@@ -41,8 +51,10 @@ public class NexDriveNativePlugin extends Plugin {
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 60_000;
     private static final int MAX_FILENAME_LENGTH = 150;
-    private static final String DOWNLOAD_SUBDIR = "NexDrive";
-    private static final String DISPLAY_DIR_PREFIX = "Descargas/NexDrive/";
+    private static final String DISPLAY_DIR_PREFIX = "Descargas/";
+    private static final String NOTIFICATION_CHANNEL_ID = "nexdrive_downloads";
+    private static final String NOTIFICATION_CHANNEL_NAME = "Descargas de NexDrive";
+    private static final AtomicInteger NOTIFICATION_ID_COUNTER = new AtomicInteger(1001);
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
@@ -94,10 +106,13 @@ public class NexDriveNativePlugin extends Plugin {
 
                 in = connection.getInputStream();
                 SavedFileResult saved = writeStreamToDownloads(in, safeName, resolvedMime);
+                postDownloadNotification(saved, resolvedMime);
 
                 JSObject result = new JSObject();
                 result.put("uri", saved.uri.toString());
                 result.put("displayPath", DISPLAY_DIR_PREFIX + saved.actualName);
+                result.put("fileName", saved.actualName);
+                result.put("mimeType", resolvedMime);
                 result.put("size", saved.size);
                 call.resolve(result);
             } catch (Exception e) {
@@ -160,10 +175,13 @@ public class NexDriveNativePlugin extends Plugin {
                 try (ByteArrayInputStream bais = new ByteArrayInputStream(decoded)) {
                     saved = writeStreamToDownloads(bais, safeName, resolvedMime);
                 }
+                postDownloadNotification(saved, resolvedMime);
 
                 JSObject result = new JSObject();
                 result.put("uri", saved.uri.toString());
                 result.put("displayPath", DISPLAY_DIR_PREFIX + saved.actualName);
+                result.put("fileName", saved.actualName);
+                result.put("mimeType", resolvedMime);
                 result.put("size", saved.size);
                 call.resolve(result);
             } catch (Exception e) {
@@ -233,6 +251,107 @@ public class NexDriveNativePlugin extends Plugin {
             } catch (Exception e) {
                 String msg = e.getMessage();
                 call.reject(msg != null && !msg.isEmpty() ? msg : "Unable to open file", e);
+            }
+        };
+
+        Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(launcher);
+        } else {
+            launcher.run();
+        }
+    }
+
+    @PluginMethod
+    public void shareFileUri(PluginCall call) {
+        final String rawUri = call.getString("uri");
+        final String requestedMime = call.getString("mimeType");
+        final String rawTitle = call.getString("title");
+        final String rawFileName = call.getString("fileName");
+
+        if (rawUri == null || rawUri.trim().isEmpty()) {
+            call.reject("Missing required parameter: uri");
+            return;
+        }
+
+        final Context context = getContext();
+        final String trimmedUri = rawUri.trim();
+        Uri parsed;
+        try {
+            if (trimmedUri.startsWith("/")) {
+                File f = new File(trimmedUri);
+                parsed = FileProvider.getUriForFile(
+                    context,
+                    context.getPackageName() + ".fileprovider",
+                    f
+                );
+            } else {
+                parsed = Uri.parse(trimmedUri);
+                if (parsed != null && "file".equalsIgnoreCase(parsed.getScheme()) && parsed.getPath() != null) {
+                    try {
+                        parsed = FileProvider.getUriForFile(
+                            context,
+                            context.getPackageName() + ".fileprovider",
+                            new File(parsed.getPath())
+                        );
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception e) {
+            call.reject("Invalid URI", e);
+            return;
+        }
+
+        if (parsed == null || parsed.getScheme() == null || parsed.getScheme().trim().isEmpty()) {
+            call.reject("Invalid URI scheme");
+            return;
+        }
+
+        final Uri shareUri = parsed;
+        String detectedMime = null;
+        try {
+            detectedMime = context.getContentResolver().getType(shareUri);
+        } catch (Exception ignored) {
+        }
+        final String shareTitle = (rawTitle != null && !rawTitle.trim().isEmpty())
+            ? rawTitle.trim()
+            : (rawFileName != null && !rawFileName.trim().isEmpty() ? rawFileName.trim() : "Compartir archivo");
+        final String resolvedMime = resolveMimeType(
+            requestedMime,
+            detectedMime,
+            rawFileName != null && !rawFileName.trim().isEmpty() ? rawFileName : shareUri.getLastPathSegment()
+        );
+
+        Runnable launcher = () -> {
+            try {
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType(resolvedMime);
+                sendIntent.putExtra(Intent.EXTRA_STREAM, shareUri);
+                sendIntent.putExtra(Intent.EXTRA_TITLE, shareTitle);
+                sendIntent.putExtra(Intent.EXTRA_SUBJECT, shareTitle);
+                sendIntent.setClipData(ClipData.newRawUri(shareTitle, shareUri));
+                sendIntent.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+                );
+
+                Intent chooser = Intent.createChooser(sendIntent, shareTitle);
+                chooser.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+                );
+
+                Activity activity = getActivity();
+                if (activity != null) {
+                    activity.startActivity(chooser);
+                } else {
+                    context.startActivity(chooser);
+                }
+                call.resolve();
+            } catch (ActivityNotFoundException e) {
+                call.reject("No app available to share this file", e);
+            } catch (Exception e) {
+                String msg = e.getMessage();
+                call.reject(msg != null && !msg.isEmpty() ? msg : "Unable to share file", e);
             }
         };
 
@@ -327,7 +446,7 @@ public class NexDriveNativePlugin extends Plugin {
         values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
         values.put(
             MediaStore.MediaColumns.RELATIVE_PATH,
-            Environment.DIRECTORY_DOWNLOADS + "/" + DOWNLOAD_SUBDIR
+            Environment.DIRECTORY_DOWNLOADS + "/"
         );
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
 
@@ -368,12 +487,11 @@ public class NexDriveNativePlugin extends Plugin {
     @SuppressWarnings("deprecation")
     private SavedFileResult writeViaLegacyDownloads(InputStream in, String safeName, String mimeType)
         throws IOException {
-        File downloadsRoot = Environment.getExternalStoragePublicDirectory(
+        File targetDir = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS
         );
-        File targetDir = new File(downloadsRoot, DOWNLOAD_SUBDIR);
         if (!targetDir.exists() && !targetDir.mkdirs()) {
-            throw new IOException("Could not create Downloads/NexDrive directory");
+            throw new IOException("Could not create Downloads directory");
         }
 
         File outFile = allocateUniqueFile(targetDir, safeName);
@@ -391,6 +509,24 @@ public class NexDriveNativePlugin extends Plugin {
 
         Context context = getContext();
         try {
+            DownloadManager downloadManager = (DownloadManager) context.getSystemService(
+                Context.DOWNLOAD_SERVICE
+            );
+            if (downloadManager != null && totalBytes > 0) {
+                downloadManager.addCompletedDownload(
+                    outFile.getName(),
+                    "Guardado en Descargas",
+                    true,
+                    mimeType,
+                    outFile.getAbsolutePath(),
+                    totalBytes,
+                    false
+                );
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
             MediaScannerConnection.scanFile(
                 context,
                 new String[] { outFile.getAbsolutePath() },
@@ -400,12 +536,93 @@ public class NexDriveNativePlugin extends Plugin {
         } catch (Exception ignored) {
         }
 
-        Uri contentUri = FileProvider.getUriForFile(
-            context,
-            context.getPackageName() + ".fileprovider",
-            outFile
-        );
+        Uri contentUri;
+        try {
+            contentUri = FileProvider.getUriForFile(
+                context,
+                context.getPackageName() + ".fileprovider",
+                outFile
+            );
+        } catch (Exception e) {
+            contentUri = Uri.fromFile(outFile);
+        }
         return new SavedFileResult(contentUri, outFile.getName(), totalBytes);
+    }
+
+    private void postDownloadNotification(SavedFileResult saved, String mimeType) {
+        try {
+            Context context = getContext();
+            if (context == null || saved == null) {
+                return;
+            }
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED
+            ) {
+                return;
+            }
+
+            NotificationManager notificationManager = (NotificationManager) context.getSystemService(
+                Context.NOTIFICATION_SERVICE
+            );
+            if (notificationManager == null) {
+                return;
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    NOTIFICATION_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_DEFAULT
+                );
+                channel.setDescription("Notificaciones de archivos descargados desde NexDrive");
+                notificationManager.createNotificationChannel(channel);
+            }
+
+            int notificationId = NOTIFICATION_ID_COUNTER.getAndIncrement();
+            PendingIntent tapIntent = null;
+            if (saved.uri != null && "content".equalsIgnoreCase(saved.uri.getScheme())) {
+                try {
+                    String resolvedMime = resolveMimeType(mimeType, null, saved.actualName);
+                    Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                    viewIntent.setDataAndType(saved.uri, resolvedMime);
+                    viewIntent.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+                    );
+                    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                    }
+                    tapIntent = PendingIntent.getActivity(
+                        context,
+                        notificationId,
+                        viewIntent,
+                        piFlags
+                    );
+                } catch (Exception ignored) {
+                    tapIntent = null;
+                }
+            }
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(
+                context,
+                NOTIFICATION_CHANNEL_ID
+            )
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(saved.actualName)
+                .setContentText("Guardado en Descargas")
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT);
+
+            if (tapIntent != null) {
+                builder.setContentIntent(tapIntent);
+            }
+
+            notificationManager.notify(notificationId, builder.build());
+        } catch (Throwable ignored) {
+            // Never fail a completed file download due to notification issues or missing permission.
+        }
     }
 
     private static long copyStream(InputStream in, OutputStream out) throws IOException {

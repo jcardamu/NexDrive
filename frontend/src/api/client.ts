@@ -836,11 +836,18 @@ export const api = {
     );
     if (!res.ok) throw await parseErrorResponse(res);
     const blob = await res.blob();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `nexdrive-audit-logs-${stamp}.${format}`;
+    if (isNativeApp()) {
+      const { saveBlobToNativeDownloads } = await import('@/lib/authenticatedMedia');
+      const mimeType = format === 'json' ? 'application/json' : 'text/csv;charset=utf-8';
+      await saveBlobToNativeDownloads(blob, filename, mimeType);
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const stamp = new Date().toISOString().slice(0, 10);
-    a.download = `nexdrive-audit-logs-${stamp}.${format}`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();

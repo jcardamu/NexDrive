@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError } from '@/api/client';
+import { saveBlobToNativeDownloads } from '@/lib/authenticatedMedia';
 import { formatLockoutCountdown } from '@/lib/passwordPolicy';
+import { isNativeApp } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
 import { LocalQrCode } from './LocalQrCode';
 import type { AuthResponse, UserSummary } from '@/types/api';
@@ -156,7 +158,7 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
     }
   };
 
-  const handleDownloadCodes = () => {
+  const handleDownloadCodes = async () => {
     if (!recoveryCodes) return;
     const content = [
       'NexDrive — Códigos de recuperación 2FA (un solo uso)',
@@ -168,6 +170,18 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
       'Guarda este archivo en un lugar seguro. Cada código solo puede usarse una vez.',
     ].join('\n');
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    if (isNativeApp()) {
+      try {
+        await saveBlobToNativeDownloads(
+          blob,
+          'nexdrive-recovery-codes.txt',
+          'text/plain;charset=utf-8'
+        );
+      } catch {
+        // Error toast already shown by saveBlobToNativeDownloads
+      }
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -401,7 +415,7 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
             </button>
             <button
               type="button"
-              onClick={handleDownloadCodes}
+              onClick={() => void handleDownloadCodes()}
               className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
             >
               <Download className="w-3.5 h-3.5" />

@@ -10,7 +10,9 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { saveBlobToNativeDownloads } from '@/lib/authenticatedMedia';
 import { formatBytes } from '@/lib/format';
+import { isNativeApp } from '@/lib/platform';
 import { OfflineFilesManager } from './OfflineFilesManager';
 import type { OfflineFileEntry } from './types';
 
@@ -60,6 +62,18 @@ export const OfflineFilesModal: React.FC<OfflineFilesModalProps> = ({ open, onCl
     const blob = await OfflineFilesManager.readOfflineBlob(entry);
     if (!blob) {
       toast.error('No se encontró la copia local del archivo.');
+      return;
+    }
+    if (isNativeApp()) {
+      try {
+        await saveBlobToNativeDownloads(
+          blob,
+          entry.name,
+          entry.mimeType || blob.type || 'application/octet-stream'
+        );
+      } catch {
+        // Error toast already shown by saveBlobToNativeDownloads
+      }
       return;
     }
     const url = URL.createObjectURL(blob);

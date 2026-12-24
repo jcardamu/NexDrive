@@ -274,11 +274,13 @@ describe('authenticatedMedia', () => {
     expect(sanitizeDownloadFilename('')).toBe('download');
   });
 
-  it('downloadAuthenticatedFile on native uses NexDriveNative.downloadUrlToDownloads with Bearer auth and Abrir toast action', async () => {
+  it('downloadAuthenticatedFile on native uses NexDriveNative.downloadUrlToDownloads with Bearer auth, loading toast, and Abrir toast action', async () => {
     setupNativeAdapter('tok-dl-1');
     const downloadUrlToDownloads = vi.fn().mockResolvedValue({
       uri: 'content://downloads/public_downloads/42',
-      displayPath: 'Descargas/NexDrive/reporte.pdf',
+      displayPath: 'Descargas/reporte.pdf',
+      fileName: 'reporte.pdf',
+      mimeType: 'application/pdf',
       size: 1234,
     });
     const openFileUri = vi.fn().mockResolvedValue(undefined);
@@ -287,6 +289,7 @@ describe('authenticatedMedia', () => {
         NexDriveNative: { downloadUrlToDownloads, openFileUri },
       },
     };
+    const toastLoadingSpy = vi.spyOn(toast, 'loading').mockReturnValue('toast-dl-1');
     const toastSuccessSpy = vi.spyOn(toast, 'success');
 
     await downloadAuthenticatedFile(
@@ -295,6 +298,7 @@ describe('authenticatedMedia', () => {
       'application/pdf'
     );
 
+    expect(toastLoadingSpy).toHaveBeenCalledWith('Descargando sub_reporte.pdf a tu móvil…');
     expect(downloadUrlToDownloads).toHaveBeenCalledTimes(1);
     expect(downloadUrlToDownloads).toHaveBeenCalledWith({
       url: `${MOBILE_API_BASE}/nodes/n1/download`,
@@ -305,13 +309,47 @@ describe('authenticatedMedia', () => {
 
     expect(toastSuccessSpy).toHaveBeenCalledTimes(1);
     const [message, options] = toastSuccessSpy.mock.calls[0];
-    expect(message).toBe('Guardado en Descargas/NexDrive/reporte.pdf');
+    expect(message).toBe('Descargado en tu móvil (Descargas/reporte.pdf)');
+    expect((options as { id?: string | number })?.id).toBe('toast-dl-1');
     const action = (options as { action?: { label: string; onClick: () => void } } | undefined)?.action;
     expect(action?.label).toBe('Abrir');
     action?.onClick();
     expect(openFileUri).toHaveBeenCalledWith({
       uri: 'content://downloads/public_downloads/42',
       mimeType: 'application/pdf',
+    });
+  });
+
+  it('downloadAuthenticatedFile falls back to shareFileUri in Abrir action when openFileUri is absent', async () => {
+    setupNativeAdapter('tok-share-1');
+    const downloadUrlToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/50',
+      displayPath: 'Descargas/nota.txt',
+      fileName: 'nota.txt',
+      mimeType: 'text/plain',
+      size: 12,
+    });
+    const shareFileUri = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: {
+        NexDriveNative: { downloadUrlToDownloads, shareFileUri },
+      },
+    };
+    vi.spyOn(toast, 'loading').mockReturnValue('toast-share-1');
+    const toastSuccessSpy = vi.spyOn(toast, 'success');
+
+    await downloadAuthenticatedFile('/api/v1/nodes/n5/download', 'nota.txt', 'text/plain');
+
+    const [message, options] = toastSuccessSpy.mock.calls[0];
+    expect(message).toBe('Descargado en tu móvil (Descargas/nota.txt)');
+    const action = (options as { action?: { label: string; onClick: () => void } } | undefined)?.action;
+    expect(action?.label).toBe('Abrir');
+    action?.onClick();
+    expect(shareFileUri).toHaveBeenCalledWith({
+      uri: 'content://downloads/public_downloads/50',
+      mimeType: 'text/plain',
+      fileName: 'nota.txt',
+      title: 'nota.txt',
     });
   });
 
@@ -366,16 +404,38 @@ describe('authenticatedMedia', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     );
+    const toastLoadingSpy = vi.spyOn(toast, 'loading').mockReturnValue('toast-401');
     const toastSuccessSpy = vi.spyOn(toast, 'success');
 
     await downloadAuthenticatedFile(`${MOBILE_API_BASE}/nodes/n9/download`, 'foto.png', 'image/png');
 
+    expect(toastLoadingSpy).toHaveBeenCalledWith('Descargando foto.png a tu móvil…');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls[0][0]).toBe(`${MOBILE_API_BASE}/auth/refresh`);
     expect(downloadUrlToDownloads).toHaveBeenCalledTimes(2);
     expect(downloadUrlToDownloads.mock.calls[0][0].authHeader).toBe('Bearer expired-dl-tok');
     expect(downloadUrlToDownloads.mock.calls[1][0].authHeader).toBe('Bearer refreshed-dl-tok');
-    expect(toastSuccessSpy).toHaveBeenCalledWith('Guardado en Descargas/foto.png', undefined);
+    expect(toastSuccessSpy).toHaveBeenCalledWith('Descargado en tu móvil (Descargas/foto.png)', {
+      id: 'toast-401',
+      duration: 8000,
+    });
+  });
+
+  it('downloadAuthenticatedFile updates loading toast with Spanish error message on failure', async () => {
+    setupNativeAdapter('tok-err');
+    const downloadUrlToDownloads = vi.fn().mockRejectedValue(new Error('HTTP 500'));
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { downloadUrlToDownloads } },
+    };
+    const toastLoadingSpy = vi.spyOn(toast, 'loading').mockReturnValue('toast-err-1');
+    const toastErrorSpy = vi.spyOn(toast, 'error');
+
+    await downloadAuthenticatedFile('/api/v1/nodes/n500/download', 'roto.pdf', 'application/pdf');
+
+    expect(toastLoadingSpy).toHaveBeenCalledWith('Descargando roto.pdf a tu móvil…');
+    expect(toastErrorSpy).toHaveBeenCalledWith('Error al descargar: HTTP 500', {
+      id: 'toast-err-1',
+    });
   });
 
   it('saveBlobToNativeDownloads prefers saveBase64ToDownloads and falls back to Capacitor Filesystem', async () => {
@@ -389,10 +449,12 @@ describe('authenticatedMedia', () => {
     (window as unknown as { Capacitor?: unknown }).Capacitor = {
       Plugins: { NexDriveNative: { saveBase64ToDownloads, openFileUri } },
     };
+    const toastLoadingSpy = vi.spyOn(toast, 'loading').mockReturnValue('toast-blob-1');
     const toastSuccessSpy = vi.spyOn(toast, 'success');
 
     const blob = new Blob(['hello'], { type: 'application/zip' });
     const res1 = await saveBlobToNativeDownloads(blob, 'archivo.zip', 'application/zip');
+    expect(toastLoadingSpy).toHaveBeenCalledWith('Descargando archivo.zip a tu móvil…');
     expect(res1.displayPath).toBe('Descargas/archivo.zip');
     expect(saveBase64ToDownloads).toHaveBeenCalledWith({
       filename: 'archivo.zip',
@@ -400,6 +462,8 @@ describe('authenticatedMedia', () => {
       base64Data: btoa('hello'),
     });
     expect(toastSuccessSpy).toHaveBeenCalledTimes(1);
+    expect(toastSuccessSpy.mock.calls[0][0]).toBe('Descargado en tu móvil (Descargas/archivo.zip)');
+    expect((toastSuccessSpy.mock.calls[0][1] as { action?: { label: string } })?.action?.label).toBe('Abrir');
 
     // Fallback to @capacitor/filesystem when NexDriveNative.saveBase64ToDownloads is absent
     const writeFile = vi.fn().mockResolvedValue({ uri: 'file:///storage/Documents/NexDrive/nota.txt' });
@@ -469,6 +533,37 @@ describe('authenticatedMedia', () => {
       mimeType: 'application/zip',
       base64Data: btoa(String.fromCharCode(80, 75, 3)),
     });
+    expect(createElementSpy).not.toHaveBeenCalledWith('a');
+  });
+
+  it('api.exportAdminSecurityAuditLogs saves audit export via native plugin instead of blob anchor', async () => {
+    setupNativeAdapter('tok-audit');
+    const saveBase64ToDownloads = vi.fn().mockResolvedValue({
+      uri: 'content://downloads/public_downloads/102',
+      displayPath: 'Descargas/nexdrive-audit-logs.csv',
+      size: 7,
+    });
+    (window as unknown as { Capacitor?: unknown }).Capacitor = {
+      Plugins: { NexDriveNative: { saveBase64ToDownloads } },
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('a,b,c\n1', {
+        status: 200,
+        headers: { 'Content-Type': 'text/csv;charset=utf-8' },
+      })
+    );
+    const createElementSpy = vi.spyOn(document, 'createElement');
+
+    await api.exportAdminSecurityAuditLogs({ format: 'csv' });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(saveBase64ToDownloads).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filename: expect.stringMatching(/^nexdrive-audit-logs-\d{4}-\d{2}-\d{2}\.csv$/),
+        mimeType: 'text/csv;charset=utf-8',
+        base64Data: btoa('a,b,c\n1'),
+      })
+    );
     expect(createElementSpy).not.toHaveBeenCalledWith('a');
   });
 });

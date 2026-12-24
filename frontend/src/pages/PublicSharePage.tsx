@@ -20,6 +20,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
+import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
 import { formatBytes, formatDateTime, formatRelativeDate } from '@/lib/format';
 import { formatLockoutCountdown } from '@/lib/passwordPolicy';
 import {
@@ -130,13 +131,8 @@ export const PublicSharePage: React.FC = () => {
     );
   };
 
-  const triggerDownload = (url: string, filename?: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    if (filename) a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const triggerDownload = (url: string, filename?: string, mimeType?: string) => {
+    void downloadAuthenticatedFile(url, filename || 'descarga', mimeType);
   };
 
   const info = infoQuery.data;
@@ -165,7 +161,8 @@ export const PublicSharePage: React.FC = () => {
               onClick={() =>
                 triggerDownload(
                   api.getPublicDownloadUrl(token, folderNodeId ?? info.node!.id, false),
-                  info.node!.is_folder ? `${info.node!.name}.zip` : info.node!.name
+                  info.node!.is_folder ? `${info.node!.name}.zip` : info.node!.name,
+                  info.node!.is_folder ? 'application/zip' : info.node!.mime_type
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium"
@@ -387,7 +384,8 @@ export const PublicSharePage: React.FC = () => {
                   onClick={() =>
                     triggerDownload(
                       api.getPublicDownloadUrl(token, info.node!.id, false),
-                      info.node!.name
+                      info.node!.name,
+                      info.node!.mime_type
                     )
                   }
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
@@ -482,7 +480,8 @@ export const PublicSharePage: React.FC = () => {
                           e.stopPropagation();
                           triggerDownload(
                             api.getPublicDownloadUrl(token, child.id, false),
-                            child.is_folder ? `${child.name}.zip` : child.name
+                            child.is_folder ? `${child.name}.zip` : child.name,
+                            child.is_folder ? 'application/zip' : child.mime_type
                           );
                         }}
                         className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
@@ -523,7 +522,8 @@ export const PublicSharePage: React.FC = () => {
                           e.stopPropagation();
                           triggerDownload(
                             api.getPublicDownloadUrl(token, child.id, false),
-                            child.is_folder ? `${child.name}.zip` : child.name
+                            child.is_folder ? `${child.name}.zip` : child.name,
+                            child.is_folder ? 'application/zip' : child.mime_type
                           );
                         }}
                         className="p-1.5 rounded-lg hover:bg-accent"
