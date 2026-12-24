@@ -36,6 +36,8 @@ import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMet
 import { SudoModal } from '@/components/security/SudoModal';
 import { Dialog } from '@/components/ui/Dialog';
 import { formatDateTime, formatRelativeDate } from '@/lib/format';
+import { saveBlobToNativeDownloads } from '@/lib/authenticatedMedia';
+import { isNativeApp } from '@/lib/platform';
 import {
   evaluatePasswordStrength,
   formatLockoutCountdown,
@@ -371,7 +373,7 @@ export const SecuritySettingsPage: React.FC = () => {
     setTimeout(() => setRecoveryCopied(false), 2000);
   };
 
-  const handleDownloadRecoveryCodes = () => {
+  const handleDownloadRecoveryCodes = async () => {
     if (!recoveryCodes) return;
     const content = [
       'NexDrive — Códigos de recuperación 2FA (un solo uso)',
@@ -383,6 +385,18 @@ export const SecuritySettingsPage: React.FC = () => {
       'Guarda este archivo en un lugar seguro. Cada código solo puede usarse una vez.',
     ].join('\n');
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    if (isNativeApp()) {
+      try {
+        await saveBlobToNativeDownloads(
+          blob,
+          'nexdrive-recovery-codes.txt',
+          'text/plain;charset=utf-8'
+        );
+      } catch {
+        // Error toast already shown by saveBlobToNativeDownloads
+      }
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1288,7 +1302,7 @@ export const SecuritySettingsPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={handleDownloadRecoveryCodes}
+                  onClick={() => void handleDownloadRecoveryCodes()}
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
                 >
                   <Download className="w-3.5 h-3.5" />

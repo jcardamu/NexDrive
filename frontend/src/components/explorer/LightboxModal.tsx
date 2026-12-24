@@ -118,21 +118,11 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
       node.effective_permission === 'editor');
 
   const triggerDownload = (target: DriveNode) => {
-    const isPublic = Boolean(getDownloadUrl || publicShareToken || publicAccessToken);
     const url = getDownloadUrl
       ? getDownloadUrl(target, false)
       : api.getNodeDownloadUrl(target.id, false);
-    if (isPublic) {
-      // Do NOT attach user Bearer token for public share downloads
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = target.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      return;
-    }
-    void downloadAuthenticatedFile(url, target.name);
+    // downloadAuthenticatedFile omits Authorization/cookies automatically for /public/ URLs
+    void downloadAuthenticatedFile(url, target.name, target.mime_type);
   };
 
   const ctx: PluginContext = {

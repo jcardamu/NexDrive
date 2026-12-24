@@ -402,7 +402,9 @@ export function useStreamTicketUrl(
 interface NativeDownloadResult {
   uri: string;
   displayPath: string;
+  fileName?: string;
   size: number;
+  mimeType?: string;
 }
 
 interface NexDriveNativePlugin {
@@ -418,6 +420,12 @@ interface NexDriveNativePlugin {
     base64Data: string;
   }) => Promise<NativeDownloadResult>;
   openFileUri?: (opts: { uri: string; mimeType?: string }) => Promise<void>;
+  shareFileUri?: (opts: {
+    uri: string;
+    mimeType?: string;
+    title?: string;
+    fileName?: string;
+  }) => Promise<void>;
 }
 
 interface CapacitorFilesystemPlugin {
@@ -508,42 +516,68 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function showNativeSavedToast(displayPath: string, uri?: string, mimeType?: string): void {
+function showNativeSavedToast(
+  displayPath: string,
+  uri?: string,
+  mimeType?: string,
+  options?: { toastId?: string | number; fileName?: string }
+): void {
   const nativePlugin = getNexDriveNativePlugin();
   const canOpen = Boolean(uri && typeof nativePlugin?.openFileUri === 'function');
-  toast.success(
-    `Guardado en ${displayPath}`,
-    canOpen
+  const canShare = Boolean(uri && typeof nativePlugin?.shareFileUri === 'function');
+  const toastId = options?.toastId;
+  const resolvedName = options?.fileName || displayPath.split('/').pop() || 'archivo';
+
+  const handleOpen = () => {
+    if (canOpen && nativePlugin?.openFileUri) {
+      void nativePlugin
+        .openFileUri({ uri: uri!, mimeType })
+        .catch((err) => {
+          toast.error(
+            err instanceof Error
+              ? `No se pudo abrir: ${err.message}`
+              : 'No se pudo abrir el archivo'
+          );
+        });
+      return;
+    }
+    if (canShare && nativePlugin?.shareFileUri) {
+      void nativePlugin
+        .shareFileUri({
+          uri: uri!,
+          mimeType,
+          fileName: resolvedName,
+          title: resolvedName,
+        })
+        .catch((err) => {
+          toast.error(
+            err instanceof Error
+              ? `No se pudo abrir: ${err.message}`
+              : 'No se pudo abrir el archivo'
+          );
+        });
+    }
+  };
+
+  toast.success(`Descargado en tu móvil (${displayPath})`, {
+    ...(toastId !== undefined ? { id: toastId } : {}),
+    duration: 8000,
+    ...(canOpen || canShare
       ? {
           action: {
             label: 'Abrir',
-            onClick: () => {
-              void nativePlugin!
-                .openFileUri!({ uri: uri!, mimeType })
-                .catch((err) => {
-                  toast.error(
-                    err instanceof Error
-                      ? `No se pudo abrir: ${err.message}`
-                      : 'No se pudo abrir el archivo'
-                  );
-                });
-            },
+            onClick: handleOpen,
           },
         }
-      : undefined
-  );
+      : {}),
+  });
 }
 
-/**
- * Saves a Blob into native device storage via `NexDriveNative.saveBase64ToDownloads`
- * (preferred) or `@capacitor/filesystem` (`DOCUMENTS/NexDrive/<filename>`).
- * Never falls back to broken `<a href="blob:...">` links inside Android WebView.
- */
-export async function saveBlobToNativeDownloads(
+async function writeBlobToNativeStorage(
   blob: Blob,
   filename: string,
   mimeType?: string
-): Promise<{ uri?: string; displayPath: string; size: number }> {
+): Promise<{ uri?: string; displayPath: string; fileName: string; size: number; mimeType: string }> {
   const safeName = sanitizeDownloadFilename(filename);
   const effectiveMime = mimeType || blob.type || 'application/octet-stream';
   const base64Data = await blobToBase64(blob);
@@ -555,8 +589,13 @@ export async function saveBlobToNativeDownloads(
       mimeType: effectiveMime,
       base64Data,
     });
-    showNativeSavedToast(result.displayPath, result.uri, effectiveMime);
-    return result;
+    return {
+      uri: result.uri,
+      displayPath: result.displayPath,
+      fileName: result.fileName || safeName,
+      size: result.size,
+      mimeType: result.mimeType || effectiveMime,
+    };
   }
 
   const filesystemPlugin = getCapacitorFilesystemPlugin();
@@ -569,11 +608,45 @@ export async function saveBlobToNativeDownloads(
       recursive: true,
     });
     const displayPath = `Documentos/${path}`;
-    showNativeSavedToast(displayPath, result?.uri, effectiveMime);
-    return { uri: result?.uri, displayPath, size: blob.size };
+    return {
+      uri: result?.uri,
+      displayPath,
+      fileName: safeName,
+      size: blob.size,
+      mimeType: effectiveMime,
+    };
   }
 
   throw new Error('El almacenamiento nativo de descargas no está disponible');
+}
+
+/**
+ * Saves a Blob into native device storage via `NexDriveNative.saveBase64ToDownloads`
+ * (preferred, saved directly to `Descargas/<archivo>` on Android) or
+ * `@capacitor/filesystem` (`DOCUMENTS/NexDrive/<filename>` on iOS).
+ * Never falls back to broken `<a href="blob:...">` links inside Android WebView.
+ */
+export async function saveBlobToNativeDownloads(
+  blob: Blob,
+  filename: string,
+  mimeType?: string
+): Promise<{ uri?: string; displayPath: string; fileName?: string; size: number; mimeType?: string }> {
+  const safeName = sanitizeDownloadFilename(filename);
+  const toastId = toast.loading(`Descargando ${safeName} a tu móvil…`);
+  try {
+    const saved = await writeBlobToNativeStorage(blob, safeName, mimeType);
+    showNativeSavedToast(saved.displayPath, saved.uri, saved.mimeType, {
+      toastId,
+      fileName: saved.fileName,
+    });
+    return saved;
+  } catch (err) {
+    toast.error(
+      err instanceof Error ? `Error al descargar: ${err.message}` : 'No se pudo descargar el archivo',
+      { id: toastId }
+    );
+    throw err;
+  }
 }
 
 /**
@@ -582,7 +655,7 @@ export async function saveBlobToNativeDownloads(
  * - On native mobile:
  *   1. Uses `NexDriveNative.downloadUrlToDownloads` when available (with Bearer auth
  *      on non-public URLs and a single 401 token refresh + retry).
- *   2. Falls back to `fetchAuthenticatedBlob` + `saveBlobToNativeDownloads`
+ *   2. Falls back to `fetchAuthenticatedBlob` + native storage
  *      (`NexDriveNative.saveBase64ToDownloads` or `@capacitor/filesystem`).
  *   Never falls back to broken `<a href="blob:...">` links inside Android WebView.
  */
@@ -601,10 +674,12 @@ export async function downloadAuthenticatedFile(
     return;
   }
 
+  const safeName = sanitizeDownloadFilename(filename);
+  const toastId = toast.loading(`Descargando ${safeName} a tu móvil…`);
+
   try {
     const { target, absoluteUrl } = resolveAbsoluteDownloadUrl(url);
     const isPublic = target.kind === 'public' || target.apiPath.includes('/public/');
-    const safeName = sanitizeDownloadFilename(filename);
     const nativePlugin = getNexDriveNativePlugin();
 
     if (typeof nativePlugin?.downloadUrlToDownloads === 'function') {
@@ -633,13 +708,23 @@ export async function downloadAuthenticatedFile(
         }
       }
 
-      showNativeSavedToast(result.displayPath, result.uri, mimeType);
+      showNativeSavedToast(result.displayPath, result.uri, result.mimeType || mimeType, {
+        toastId,
+        fileName: result.fileName || safeName,
+      });
       return;
     }
 
     const { blob, contentType } = await fetchAuthenticatedBlob(url);
-    await saveBlobToNativeDownloads(blob, safeName, mimeType || contentType);
+    const saved = await writeBlobToNativeStorage(blob, safeName, mimeType || contentType);
+    showNativeSavedToast(saved.displayPath, saved.uri, saved.mimeType, {
+      toastId,
+      fileName: saved.fileName,
+    });
   } catch (err) {
-    toast.error(err instanceof Error ? `Error al descargar: ${err.message}` : 'No se pudo descargar el archivo');
+    toast.error(
+      err instanceof Error ? `Error al descargar: ${err.message}` : 'No se pudo descargar el archivo',
+      { id: toastId }
+    );
   }
 }

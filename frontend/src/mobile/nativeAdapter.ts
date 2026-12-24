@@ -124,13 +124,16 @@ interface CapacitorPluginsMap {
     downloadUrlToDownloads: (opts: NativeDownloadUrlOptions) => Promise<NativeSavedFileResult>;
     saveBase64ToDownloads: (opts: NativeSaveBase64Options) => Promise<NativeSavedFileResult>;
     openFileUri: (opts: NativeOpenFileUriOptions) => Promise<void>;
+    shareFileUri?: (opts: NativeShareFileUriOptions) => Promise<void>;
   };
 }
 
 export interface NativeSavedFileResult {
   uri: string;
   displayPath: string;
+  fileName?: string;
   size: number;
+  mimeType?: string;
 }
 
 export interface NativeDownloadUrlOptions {
@@ -149,6 +152,13 @@ export interface NativeSaveBase64Options {
 export interface NativeOpenFileUriOptions {
   uri: string;
   mimeType?: string;
+}
+
+export interface NativeShareFileUriOptions {
+  uri: string;
+  mimeType?: string;
+  title?: string;
+  fileName?: string;
 }
 
 function getCapacitorPlugins(): CapacitorPluginsMap {
@@ -832,6 +842,15 @@ export async function nativeOpenFileUri(opts: NativeOpenFileUriOptions): Promise
     throw new Error('NexDriveNative openFileUri plugin is not available');
   }
   await plugin.openFileUri(opts);
+}
+
+export async function nativeShareFileUri(opts: NativeShareFileUriOptions): Promise<void> {
+  if (!isCapacitorRuntime()) return;
+  const plugin = getCapacitorPlugins().NexDriveNative;
+  if (!plugin || typeof plugin.shareFileUri !== 'function') {
+    return;
+  }
+  await plugin.shareFileUri(opts);
 }
 
 export function getNativeFilesystem() {
