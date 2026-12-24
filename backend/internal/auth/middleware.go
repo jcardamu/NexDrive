@@ -77,12 +77,90 @@ func ExtractPublicToken(r *http.Request) string {
 	return ""
 }
 
+func resolveIdleTimeout(idleTimeout []time.Duration) time.Duration {
+	if len(idleTimeout) > 0 && idleTimeout[0] > 0 {
+		return idleTimeout[0]
+	}
+	return defaultSessionIdleTimeout
+}
+
+func parseAccessTokenIdentity(w http.ResponseWriter, jwtMgr *JWTManager, raw string) (uuid.UUID, uuid.UUID, string, bool) {
+	claims, err := jwtMgr.ParseAccessToken(raw)
+	if err != nil {
+		models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid or expired access token")
+		return uuid.Nil, uuid.Nil, "", false
+	}
+	uid, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid token subject")
+		return uuid.Nil, uuid.Nil, "", false
+	}
+	sid, err := uuid.Parse(claims.SessionID)
+	if err != nil || sid == uuid.Nil {
+		models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Missing or invalid session identifier")
+		return uuid.Nil, uuid.Nil, "", false
+	}
+	return uid, sid, claims.Scope, true
+}
+
+func validateSession(ctx context.Context, w http.ResponseWriter, pool *pgxpool.Pool, uid, sid uuid.UUID, scope string, idle time.Duration) (AuthUser, bool) {
+	if pool == nil {
+		models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or session does not exist")
+		return AuthUser{}, false
+	}
+
+	var u AuthUser
+	var isActive bool
+	var revokedAt *time.Time
+	var absExpiresAt, lastActiveAt time.Time
+	err := pool.QueryRow(ctx, `
+		SELECT u.id, u.email, u.name, u.role, u.is_active, u.totp_enabled,
+		       s.revoked_at, s.absolute_expires_at, s.last_active_at,
+		       s.mfa_verified, s.client_type, s.auth_method
+		FROM users u
+		JOIN user_sessions s ON s.user_id = u.id
+		WHERE u.id = $1 AND s.id = $2
+	`, uid, sid).Scan(
+		&u.ID, &u.Email, &u.Name, &u.Role, &isActive, &u.TOTPEnabled,
+		&revokedAt, &absExpiresAt, &lastActiveAt,
+		&u.MFAVerified, &u.ClientType, &u.AuthMethod,
+	)
+	if err != nil || !isActive {
+		models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or session does not exist")
+		return AuthUser{}, false
+	}
+	if revokedAt != nil {
+		models.WriteError(w, http.StatusUnauthorized, "SESSION_REVOKED", "Session has been revoked")
+		return AuthUser{}, false
+	}
+
+	now := time.Now().UTC()
+	if !absExpiresAt.After(now) || !lastActiveAt.Add(idle).After(now) {
+		_, _ = pool.Exec(ctx, `
+			UPDATE user_sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL
+		`, sid)
+		_, _ = pool.Exec(ctx, `
+			UPDATE refresh_tokens SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL
+		`, sid)
+		models.WriteError(w, http.StatusUnauthorized, "SESSION_EXPIRED", "Session has expired; please log in again")
+		return AuthUser{}, false
+	}
+
+	// Throttle last_active_at updates to at most once per 60 seconds per session.
+	if now.Sub(lastActiveAt) >= 60*time.Second {
+		_, _ = pool.Exec(ctx, `
+			UPDATE user_sessions SET last_active_at = NOW() WHERE id = $1 AND revoked_at IS NULL
+		`, sid)
+	}
+
+	u.SessionID = sid
+	u.Scope = scope
+	return u, true
+}
+
 // Authenticate validates the access token and confirms the user and session are active and unexpired in PostgreSQL.
 func Authenticate(jwtMgr *JWTManager, pool *pgxpool.Pool, idleTimeout ...time.Duration) func(http.Handler) http.Handler {
-	idle := defaultSessionIdleTimeout
-	if len(idleTimeout) > 0 && idleTimeout[0] > 0 {
-		idle = idleTimeout[0]
-	}
+	idle := resolveIdleTimeout(idleTimeout)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw := ExtractAccessToken(r)
@@ -90,68 +168,14 @@ func Authenticate(jwtMgr *JWTManager, pool *pgxpool.Pool, idleTimeout ...time.Du
 				models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 				return
 			}
-			claims, err := jwtMgr.ParseAccessToken(raw)
-			if err != nil {
-				models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid or expired access token")
+			uid, sid, scope, ok := parseAccessTokenIdentity(w, jwtMgr, raw)
+			if !ok {
 				return
 			}
-			uid, err := uuid.Parse(claims.Subject)
-			if err != nil {
-				models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid token subject")
+			u, ok := validateSession(r.Context(), w, pool, uid, sid, scope, idle)
+			if !ok {
 				return
 			}
-			sid, err := uuid.Parse(claims.SessionID)
-			if err != nil || sid == uuid.Nil {
-				models.WriteError(w, http.StatusUnauthorized, "INVALID_TOKEN", "Missing or invalid session identifier")
-				return
-			}
-
-			var u AuthUser
-			var isActive bool
-			var revokedAt *time.Time
-			var absExpiresAt, lastActiveAt time.Time
-			err = pool.QueryRow(r.Context(), `
-				SELECT u.id, u.email, u.name, u.role, u.is_active, u.totp_enabled,
-				       s.revoked_at, s.absolute_expires_at, s.last_active_at,
-				       s.mfa_verified, s.client_type, s.auth_method
-				FROM users u
-				JOIN user_sessions s ON s.user_id = u.id
-				WHERE u.id = $1 AND s.id = $2
-			`, uid, sid).Scan(
-				&u.ID, &u.Email, &u.Name, &u.Role, &isActive, &u.TOTPEnabled,
-				&revokedAt, &absExpiresAt, &lastActiveAt,
-				&u.MFAVerified, &u.ClientType, &u.AuthMethod,
-			)
-			if err != nil || !isActive {
-				models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User account is inactive or session does not exist")
-				return
-			}
-			if revokedAt != nil {
-				models.WriteError(w, http.StatusUnauthorized, "SESSION_REVOKED", "Session has been revoked")
-				return
-			}
-
-			now := time.Now().UTC()
-			if !absExpiresAt.After(now) || !lastActiveAt.Add(idle).After(now) {
-				_, _ = pool.Exec(r.Context(), `
-					UPDATE user_sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL
-				`, sid)
-				_, _ = pool.Exec(r.Context(), `
-					UPDATE refresh_tokens SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL
-				`, sid)
-				models.WriteError(w, http.StatusUnauthorized, "SESSION_EXPIRED", "Session has expired; please log in again")
-				return
-			}
-
-			// Throttle last_active_at updates to at most once per 60 seconds per session.
-			if now.Sub(lastActiveAt) >= 60*time.Second {
-				_, _ = pool.Exec(r.Context(), `
-					UPDATE user_sessions SET last_active_at = NOW() WHERE id = $1 AND revoked_at IS NULL
-				`, sid)
-			}
-
-			u.SessionID = sid
-			u.Scope = claims.Scope
 			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), u)))
 		})
 	}

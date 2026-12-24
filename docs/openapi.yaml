@@ -79,6 +79,13 @@ components:
         type: integer
         minimum: 0
         default: 0
+    StreamTicketQuery:
+      name: ticket
+      in: query
+      required: false
+      description: Optional short-lived opaque stream ticket issued by POST /auth/stream-ticket. Accepted only on GET requests when no Bearer header or auth cookie is present.
+      schema:
+        type: string
 
   responses:
     BadRequest:
@@ -303,6 +310,18 @@ components:
         auth_method:
           type: string
           example: password
+
+    StreamTicketResponse:
+      type: object
+      required: [ticket, expires_in]
+      properties:
+        ticket:
+          type: string
+          description: Short-lived opaque base64url ticket accepted only via ?ticket= on read-only download, thumbnail, version download, and SSE GET endpoints.
+        expires_in:
+          type: integer
+          example: 300
+          description: Ticket lifetime in seconds (5 minutes).
 
     Mandatory2FASetupResponse:
       type: object
@@ -3369,6 +3388,32 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /auth/stream-ticket:
+    post:
+      tags: [Auth]
+      summary: Issue a short-lived opaque stream ticket for read-only media, download, and SSE GET endpoints
+      description: |
+        Generates a 32-byte CSPRNG base64url opaque ticket valid for 5 minutes (300 seconds).
+        Only its SHA-256 hex digest is stored in Redis alongside `user_id` and `session_id`; every use re-validates the backing PostgreSQL session so logout or revocation immediately invalidates all tickets for that session.
+        Requires full authentication (and `mfa_verified=true` when mandatory 2FA applies).
+      operationId: postAuthStreamTicket
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Stream ticket issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamTicketResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
   /mobile/devices:
     post:
       tags: [Mobile]
@@ -4408,6 +4453,7 @@ paths:
           schema:
             type: boolean
             default: false
+        - $ref: "#/components/parameters/StreamTicketQuery"
       responses:
         "200":
           description: Binary file stream
@@ -4444,6 +4490,7 @@ paths:
           schema:
             type: boolean
             default: false
+        - $ref: "#/components/parameters/StreamTicketQuery"
       responses:
         "200":
           description: Complete file stream
@@ -4474,6 +4521,7 @@ paths:
         - cookieAccess: []
       parameters:
         - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/StreamTicketQuery"
       responses:
         "200":
           description: WebP thumbnail image
@@ -5253,6 +5301,8 @@ paths:
       security:
         - bearerAuth: []
         - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/StreamTicketQuery"
       responses:
         "200":
           description: SSE event stream (`job.updated`, `node.created`, `node.updated`, `node.deleted`, `thumbnail.ready`, `heartbeat`)
