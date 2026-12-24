@@ -1994,8 +1994,43 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Trigger ONLYOFFICE CommandService ForceSave for an active document session */
+        /** Trigger Office ForceSave command (no-op under Collabora Online WOPI; client uses Action_Save postMessage) */
         post: operations["forceSaveOfficeFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wopi/files/{nodeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** WOPI CheckFileInfo for Collabora Online (CSRF exempt, HS256 WOPI token verified) */
+        get: operations["wopiCheckFileInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wopi/files/{nodeId}/contents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** WOPI GetFile binary download for Collabora Online (CSRF exempt, HS256 WOPI token verified) */
+        get: operations["wopiGetFile"];
+        put?: never;
+        /** WOPI PutFile atomic save for Collabora Online (CSRF exempt, HS256 WOPI token verified) */
+        post: operations["wopiPutFile"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3049,6 +3084,11 @@ export interface components {
         };
         CapabilitiesResponse: {
             office_enabled: boolean;
+            /**
+             * @description Active Office engine when office_enabled is true
+             * @enum {string}
+             */
+            office_engine?: "collabora" | "onlyoffice";
             office_ready: boolean;
             office_starting: boolean;
             /** @description True when OFFICE_AUTOSLEEP is enabled and ONLYOFFICE is stopped to use 0 MB RAM */
@@ -3156,18 +3196,64 @@ export interface components {
             since?: string;
         };
         OfficeEditorConfigResponse: {
-            /** @example /office/web-apps/apps/api/documents/api.js */
-            api_js_url: string;
+            /**
+             * @example collabora
+             * @enum {string}
+             */
+            engine?: "collabora" | "onlyoffice";
+            /**
+             * @description Relative Collabora Online WOPI iframe action URL
+             * @example /office/browser/dist/cool.html?WOPISrc=http%3A%2F%2Fbackend%3A8080%2Fapi%2Fv1%2Fwopi%2Ffiles%2F...&lang=es&ui_defaults=UIMode%3Dnotebookbar
+             */
+            action_url?: string;
+            /** @description HS256-signed WOPI access token for hidden POST form submission */
+            wopi_access_token?: string;
+            /**
+             * Format: int64
+             * @description WOPI access token expiry as Unix milliseconds
+             * @example 1766590000000
+             */
+            wopi_access_token_ttl?: number;
+            /** @description Legacy ONLYOFFICE script URL (optional) */
+            api_js_url?: string;
             document_key: string;
             /** @description Sequential integer version number of the current file version */
             version_number?: number;
             can_edit: boolean;
-            /** @description HS256-signed ONLYOFFICE config JWT */
+            /** @description HS256-signed Office/WOPI JWT */
             token?: string;
             active_editors?: components["schemas"]["OfficeEditorPresence"][];
-            config: {
+            config?: {
                 [key: string]: unknown;
             };
+        };
+        WOPICheckFileInfoResponse: {
+            BaseFileName: string;
+            OwnerId: string;
+            /** Format: int64 */
+            Size: number;
+            UserId: string;
+            UserFriendlyName: string;
+            Version: string;
+            /** Format: date-time */
+            LastModifiedTime: string;
+            UserCanWrite: boolean;
+            UserCanNotWriteRelative: boolean;
+            SupportsUpdate: boolean;
+            SupportsRename: boolean;
+            SupportsLocks?: boolean;
+            SupportsGetLock?: boolean;
+            ReadOnly: boolean;
+            PostMessageOrigin?: string;
+            BreadcrumbBrandName?: string;
+            DisablePrint?: boolean;
+            DisableExport?: boolean;
+            EnableOwnerTermination?: boolean;
+        };
+        WOPIPutFileResponse: {
+            /** Format: date-time */
+            LastModifiedTime: string;
+            ItemVersion: string;
         };
         OfficeCallbackRequest: {
             key?: string;
@@ -6842,6 +6928,104 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    wopiCheckFileInfo: {
+        parameters: {
+            query?: {
+                /** @description HS256 WOPI access token (may also be supplied via Authorization Bearer header) */
+                access_token?: string;
+            };
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description WOPI file metadata */
+            200: {
+                headers: {
+                    "X-WOPI-ItemVersion"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WOPICheckFileInfoResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description File is quarantined due to malware detection */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    wopiGetFile: {
+        parameters: {
+            query?: {
+                access_token?: string;
+            };
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Raw document bytes */
+            200: {
+                headers: {
+                    "X-WOPI-ItemVersion"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    wopiPutFile: {
+        parameters: {
+            query?: {
+                access_token?: string;
+            };
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Document saved as a new sequential version */
+            200: {
+                headers: {
+                    "X-WOPI-ItemVersion"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WOPIPutFileResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
