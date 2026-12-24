@@ -634,6 +634,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/stream-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a short-lived opaque stream ticket for read-only media, download, and SSE GET endpoints
+         * @description Generates a 32-byte CSPRNG base64url opaque ticket valid for 5 minutes (300 seconds).
+         *     Only its SHA-256 hex digest is stored in Redis alongside `user_id` and `session_id`; every use re-validates the backing PostgreSQL session so logout or revocation immediately invalidates all tickets for that session.
+         *     Requires full authentication (and `mfa_verified=true` when mandatory 2FA applies).
+         */
+        post: operations["postAuthStreamTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mobile/devices": {
         parameters: {
             query?: never;
@@ -2092,6 +2114,15 @@ export interface components {
             /** @example password */
             auth_method?: string;
         };
+        StreamTicketResponse: {
+            /** @description Short-lived opaque base64url ticket accepted only via ?ticket= on read-only download, thumbnail, version download, and SSE GET endpoints. */
+            ticket: string;
+            /**
+             * @description Ticket lifetime in seconds (5 minutes).
+             * @example 300
+             */
+            expires_in: number;
+        };
         Mandatory2FASetupResponse: {
             /** @enum {boolean} */
             mfa_setup_required: true;
@@ -3246,6 +3277,8 @@ export interface components {
         IdPath: string;
         LimitQuery: number;
         OffsetQuery: number;
+        /** @description Optional short-lived opaque stream ticket issued by POST /auth/stream-ticket. Accepted only on GET requests when no Bearer header or auth cookie is present. */
+        StreamTicketQuery: string;
     };
     requestBodies: never;
     headers: never;
@@ -4174,6 +4207,29 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    postAuthStreamTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stream ticket issued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamTicketResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     registerMobileDevice: {
@@ -5166,6 +5222,8 @@ export interface operations {
         parameters: {
             query?: {
                 inline?: boolean;
+                /** @description Optional short-lived opaque stream ticket issued by POST /auth/stream-ticket. Accepted only on GET requests when no Bearer header or auth cookie is present. */
+                ticket?: components["parameters"]["StreamTicketQuery"];
             };
             header?: never;
             path: {
@@ -5202,6 +5260,8 @@ export interface operations {
         parameters: {
             query?: {
                 inline?: boolean;
+                /** @description Optional short-lived opaque stream ticket issued by POST /auth/stream-ticket. Accepted only on GET requests when no Bearer header or auth cookie is present. */
+                ticket?: components["parameters"]["StreamTicketQuery"];
             };
             header?: never;
             path: {
@@ -5235,7 +5295,10 @@ export interface operations {
     };
     getNodeThumbnail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional short-lived opaque stream ticket issued by POST /auth/stream-ticket. Accepted only on GET requests when no Bearer header or auth cookie is present. */
+                ticket?: components["parameters"]["StreamTicketQuery"];
+            };
             header?: never;
             path: {
                 id: components["parameters"]["IdPath"];
@@ -5950,7 +6013,10 @@ export interface operations {
     };
     subscribeEvents: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional short-lived opaque stream ticket issued by POST /auth/stream-ticket. Accepted only on GET requests when no Bearer header or auth cookie is present. */
+                ticket?: components["parameters"]["StreamTicketQuery"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
