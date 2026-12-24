@@ -1,3 +1,5 @@
+import { getApiBaseUrl, isNativeApp } from '@/lib/platform';
+
 export interface OnlyOfficeDocEditor {
   destroyEditor?: () => void;
   downloadAs?: (format?: string) => void;
@@ -18,6 +20,22 @@ declare global {
 const loadingPromises = new Map<string, Promise<OnlyOfficeDocsAPI>>();
 
 /**
+ * Resolves the ONLYOFFICE api.js URL safely:
+ * - Only allows relative paths starting with `/` (defense in depth against untrusted URLs).
+ * - On native mobile, prepends the active server origin so WebView loads from the real server.
+ */
+export function resolveOnlyOfficeScriptUrl(apiJsUrl: string): string {
+  const relativePath = apiJsUrl.startsWith('/')
+    ? apiJsUrl
+    : '/office/web-apps/apps/api/documents/api.js';
+  if (!isNativeApp()) {
+    return relativePath;
+  }
+  const origin = getApiBaseUrl().replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
+  return origin ? `${origin}${relativePath}` : relativePath;
+}
+
+/**
  * Dynamically injects ONLYOFFICE api.js ONLY when the user opens an Office
  * file while the suite is enabled & ready. Guarantees zero requests in Mode OFF.
  */
@@ -30,8 +48,7 @@ export function loadOnlyOfficeApi(apiJsUrl: string): Promise<OnlyOfficeDocsAPI> 
     return Promise.resolve(window.DocsAPI);
   }
 
-  // Only allow same-origin relative paths (defense in depth against untrusted URLs)
-  const safeUrl = apiJsUrl.startsWith('/') ? apiJsUrl : '/office/web-apps/apps/api/documents/api.js';
+  const safeUrl = resolveOnlyOfficeScriptUrl(apiJsUrl);
 
   const existing = loadingPromises.get(safeUrl);
   if (existing) return existing;

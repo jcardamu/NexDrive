@@ -44,6 +44,8 @@ interface MobileState {
   servers: ServerConfig[];
   activeServer: ServerConfig | null;
   activeTab: MobileNavTab;
+  activeSpaceId: string | null;
+  activeFolderId: string | null;
   activeModal: MobileModalKind;
   fabSheetOpen: boolean;
   lockConfig: AppLockConfig;
@@ -56,6 +58,7 @@ interface MobileState {
   hydrate: () => Promise<void>;
   setServers: (servers: ServerConfig[]) => void;
   setActiveTab: (tab: MobileNavTab) => void;
+  setActiveLocation: (spaceId: string | null, folderId: string | null) => void;
   openModal: (modal: MobileModalKind) => void;
   closeModal: () => void;
   setFabSheetOpen: (open: boolean) => void;
@@ -78,6 +81,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   servers: [],
   activeServer: null,
   activeTab: 'drive',
+  activeSpaceId: null,
+  activeFolderId: null,
   activeModal: null,
   fabSheetOpen: false,
   lockConfig: DEFAULT_LOCK_CONFIG,
@@ -126,6 +131,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   },
 
   setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveLocation: (activeSpaceId, activeFolderId) =>
+    set({ activeSpaceId, activeFolderId }),
   openModal: (activeModal) => set({ activeModal, fabSheetOpen: false }),
   closeModal: () => set({ activeModal: null }),
   setFabSheetOpen: (fabSheetOpen) => set({ fabSheetOpen }),

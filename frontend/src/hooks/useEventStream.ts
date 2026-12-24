@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { API_BASE, refreshAccessToken } from '@/api/client';
+import { refreshAccessToken } from '@/api/client';
+import { appendStreamTicket, getStreamTicket } from '@/lib/authenticatedMedia';
+import { getApiBaseUrl, isNativeApp } from '@/lib/platform';
 import { getJobOutputNodeId, getJobTypeLabel, parseJobResult } from '@/lib/jobHelpers';
 import { showJobCompletedToast } from '@/components/layout/JobCenter';
 import { useAuthStore } from '@/stores/authStore';
@@ -41,6 +43,7 @@ export function useEventStream(enabled: boolean) {
     let reconnectTimer: number | null = null;
     let reconnectAttempt = 0;
     let pausedForHidden = false;
+    let pausedForUnsupportedTicket = false;
 
     let invalidateTimer: number | null = null;
     const pendingNodeIds = new Set<string>();
@@ -90,7 +93,7 @@ export function useEventStream(enabled: boolean) {
     };
 
     const scheduleReconnect = () => {
-      if (closed) return;
+      if (closed || pausedForUnsupportedTicket) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         pausedForHidden = true;
         return;
@@ -103,20 +106,36 @@ export function useEventStream(enabled: boolean) {
 
       reconnectTimer = window.setTimeout(async () => {
         reconnectTimer = null;
-        if (closed) return;
+        if (closed || pausedForUnsupportedTicket) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
           pausedForHidden = true;
           return;
         }
         await refreshAccessToken();
-        connect();
+        void connect(true);
       }, delay);
     };
 
-    const connect = () => {
+    const connect = async (forceRefreshTicket = false) => {
       if (closed || es) return;
       pausedForHidden = false;
-      es = new EventSource(`${API_BASE}/events`, { withCredentials: true });
+      const native = isNativeApp();
+      const baseEventsUrl = `${getApiBaseUrl()}/events`;
+      let streamUrl = baseEventsUrl;
+
+      if (native) {
+        const ticket = await getStreamTicket(forceRefreshTicket);
+        if (closed || es) return;
+        if (!ticket) {
+          // Older backend lacking /auth/stream-ticket: pause cleanly without spamming 401 reconnects
+          pausedForUnsupportedTicket = true;
+          return;
+        }
+        pausedForUnsupportedTicket = false;
+        streamUrl = appendStreamTicket(baseEventsUrl, ticket);
+      }
+
+      es = new EventSource(streamUrl, { withCredentials: !native });
 
       es.onopen = () => {
         reconnectAttempt = 0;
@@ -267,7 +286,7 @@ export function useEventStream(enabled: boolean) {
         }
         return;
       }
-      if (document.visibilityState === 'visible' && (!es || pausedForHidden)) {
+      if (document.visibilityState === 'visible' && (!es || pausedForHidden) && !pausedForUnsupportedTicket) {
         pausedForHidden = false;
         reconnectAttempt = 0;
         if (reconnectTimer !== null) {
@@ -275,7 +294,7 @@ export function useEventStream(enabled: boolean) {
           reconnectTimer = null;
         }
         void refreshAccessToken().then(() => {
-          if (!closed && !es) connect();
+          if (!closed && !es) void connect(true);
         });
       }
     };
@@ -285,7 +304,7 @@ export function useEventStream(enabled: boolean) {
     }
 
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-      connect();
+      void connect(false);
     } else {
       pausedForHidden = true;
     }

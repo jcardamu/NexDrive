@@ -13,6 +13,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { refreshAccessToken } from '@/api/client';
+import { getAccessToken, isNativeApp } from '@/lib/platform';
+import { useAuthStore } from '@/stores/authStore';
 import type { FilePlugin, PluginViewerProps } from '../types';
 
 type PdfjsModule = typeof PdfjsTypes;
@@ -47,6 +50,14 @@ function isPdfPasswordError(err: unknown): { isPassword: boolean; incorrect: boo
     };
   }
   return { isPassword: false, incorrect: false };
+}
+
+function isHttp401Error(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { status?: unknown; message?: unknown };
+  if (rec.status === 401) return true;
+  if (typeof rec.message === 'string' && rec.message.includes('401')) return true;
+  return false;
 }
 
 const PdfViewerComponent: React.FC<PluginViewerProps> = ({
@@ -94,46 +105,62 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
     setPageNumber(1);
     setSearchMatches([]);
 
-    loadPdfjs()
-      .then((pdfjsLib) => {
-        if (cancelled) return;
-        const task = pdfjsLib.getDocument({
-          url: inlineUrl,
-          withCredentials: true,
-          ...(submittedPassword !== undefined ? { password: submittedPassword } : {}),
-        });
-        activeTask = task;
+    const loadWithAuth = async (pdfjsLib: PdfjsModule, hasRetried: boolean): Promise<void> => {
+      if (cancelled) return;
+      const native = isNativeApp();
+      const token = native
+        ? useAuthStore.getState().accessToken || (await getAccessToken())
+        : null;
+      if (cancelled) return;
 
-        return task.promise
-          .then((doc) => {
-            if (cancelled) {
-              void doc.destroy();
-              return;
-            }
-            loadedDoc = doc;
-            setNeedsPassword(false);
-            setPasswordError(null);
-            setPdfDoc(doc);
-            setNumPages(doc.numPages);
-            setLoading(false);
-          })
-          .catch((err) => {
-            if (cancelled) return;
-            const pwInfo = isPdfPasswordError(err);
-            if (pwInfo.isPassword) {
-              setNeedsPassword(true);
-              setPasswordError(
-                pwInfo.incorrect ? 'Contraseña incorrecta, inténtalo de nuevo.' : null
-              );
-              setError(null);
-              setLoading(false);
-              return;
-            }
-            setNeedsPassword(false);
-            setError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
-            setLoading(false);
-          });
-      })
+      const task = pdfjsLib.getDocument({
+        url: inlineUrl,
+        withCredentials: !native,
+        ...(native && token ? { httpHeaders: { Authorization: `Bearer ${token}` } } : {}),
+        ...(submittedPassword !== undefined ? { password: submittedPassword } : {}),
+      });
+      activeTask = task;
+
+      try {
+        const doc = await task.promise;
+        if (cancelled) {
+          void doc.destroy();
+          return;
+        }
+        loadedDoc = doc;
+        setNeedsPassword(false);
+        setPasswordError(null);
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+        setLoading(false);
+      } catch (err) {
+        if (cancelled) return;
+        if (native && !hasRetried && isHttp401Error(err)) {
+          const refreshed = await refreshAccessToken();
+          if (cancelled) return;
+          if (refreshed) {
+            await loadWithAuth(pdfjsLib, true);
+            return;
+          }
+        }
+        const pwInfo = isPdfPasswordError(err);
+        if (pwInfo.isPassword) {
+          setNeedsPassword(true);
+          setPasswordError(
+            pwInfo.incorrect ? 'Contraseña incorrecta, inténtalo de nuevo.' : null
+          );
+          setError(null);
+          setLoading(false);
+          return;
+        }
+        setNeedsPassword(false);
+        setError(err instanceof Error ? err.message : 'No se pudo cargar el PDF');
+        setLoading(false);
+      }
+    };
+
+    loadPdfjs()
+      .then((pdfjsLib) => loadWithAuth(pdfjsLib, false))
       .catch((err) => {
         if (cancelled) return;
         setNeedsPassword(false);

@@ -11,6 +11,7 @@ import {
   Folder,
 } from 'lucide-react';
 import { cn, getFileCategory } from '@/lib/format';
+import { useAuthenticatedBlobUrl } from '@/lib/authenticatedMedia';
 import type { DriveNode } from '@/types/api';
 
 interface FileIconProps {
@@ -68,13 +69,16 @@ export const NodeThumbnail: React.FC<NodeThumbnailProps> = ({
     setImgFailed(false);
   }, [thumbnailUrl, node.thumbnail_status]);
 
-  const canShowThumb = !node.is_folder && node.thumbnail_status === 'ready' && Boolean(thumbnailUrl) && !imgFailed;
+  const canAttemptThumb = !node.is_folder && node.thumbnail_status === 'ready' && Boolean(thumbnailUrl) && !imgFailed;
+  const { src: resolvedSrc, error: thumbError } = useAuthenticatedBlobUrl(
+    canAttemptThumb ? thumbnailUrl : null
+  );
 
-  if (canShowThumb) {
+  if (canAttemptThumb && resolvedSrc && !thumbError) {
     return (
       <img
-        key={thumbnailUrl}
-        src={thumbnailUrl}
+        key={resolvedSrc}
+        src={resolvedSrc}
         alt={node.name}
         loading="lazy"
         decoding="async"

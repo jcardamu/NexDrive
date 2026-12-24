@@ -34,7 +34,16 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
+import { isNativeApp } from '@/lib/platform';
 import { formatBytes, formatRelativeDate } from '@/lib/format';
+import {
+  createLongPressController,
+  registerTap,
+  shouldFireOpen,
+  type OpenGuardState,
+  type TapTrackerState,
+} from './explorerGestures';
 import {
   areAllImageNodes,
   canConvertNode,
@@ -188,6 +197,19 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
 
+  // Touch/pointer gesture state (double-tap open + long-press select)
+  const longPressRef = useRef(createLongPressController());
+  const tapTrackerRef = useRef<TapTrackerState>({ lastId: null, lastTime: 0 });
+  const openGuardRef = useRef<OpenGuardState>({ lastId: null, lastTime: 0 });
+  const suppressNextClickRef = useRef(false);
+  const lastPointerTypeRef = useRef<string>('mouse');
+  const longPressContextSuppressUntilRef = useRef(0);
+
+  useEffect(() => {
+    const controller = longPressRef.current;
+    return () => controller.cancel();
+  }, []);
+
   const nodesQuery = useInfiniteQuery({
     queryKey: ['nodes', view, spaceId ?? '', parentId ?? '', sort, order],
     initialPageParam: 0,
@@ -323,12 +345,10 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const handleDownloadNodes = useCallback(async (nodes: DriveNode[]) => {
     if (nodes.length === 0) return;
     if (nodes.length === 1 && !nodes[0].is_folder) {
-      const a = document.createElement('a');
-      a.href = api.getNodeDownloadUrl(nodes[0].id, false);
-      a.download = nodes[0].name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadAuthenticatedFile(
+        api.getNodeDownloadUrl(nodes[0].id, false),
+        nodes[0].name
+      );
       return;
     }
     try {
@@ -579,11 +599,97 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     return () => window.removeEventListener('click', close);
   }, [contextMenu]);
 
-  // Item click selection logic (Single, Ctrl/Cmd toggle, Shift range)
+  const triggerOpenNode = useCallback(
+    (node: DriveNode) => {
+      if (!shouldFireOpen(openGuardRef.current, node.id, Date.now())) {
+        return;
+      }
+      handleOpenNode(node);
+    },
+    [handleOpenNode]
+  );
+
+  const toggleItemSelection = useCallback((nodeId: string, idx: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+    setLastSelectedIdx(idx);
+  }, []);
+
+  const handleItemPointerDown = useCallback(
+    (e: React.PointerEvent, node: DriveNode, idx: number) => {
+      // A brand-new press is never the trailing click of an earlier long-press.
+      suppressNextClickRef.current = false;
+      lastPointerTypeRef.current = e.pointerType || 'mouse';
+      // Only track primary mouse button or touch/pen
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // Ignore presses starting on nested action buttons / checkbox
+      if ((e.target as HTMLElement).closest('button, [data-item-checkbox]')) return;
+      longPressRef.current.start(node.id, e.clientX, e.clientY, () => {
+        suppressNextClickRef.current = true;
+        tapTrackerRef.current.lastId = null;
+        tapTrackerRef.current.lastTime = 0;
+        longPressContextSuppressUntilRef.current = Date.now() + 800;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(15);
+        }
+        toggleItemSelection(node.id, idx);
+      });
+    },
+    [toggleItemSelection]
+  );
+
+  const handleItemPointerMove = useCallback((e: React.PointerEvent) => {
+    longPressRef.current.move(e.clientX, e.clientY);
+  }, []);
+
+  const handleItemPointerEnd = useCallback(() => {
+    longPressRef.current.cancel();
+  }, []);
+
+  const handleItemContextMenu = useCallback(
+    (e: React.MouseEvent, node: DriveNode, idx: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // Suppress browser-synthesized contextmenu from touch long-press
+      if (
+        lastPointerTypeRef.current === 'touch' ||
+        Date.now() < longPressContextSuppressUntilRef.current
+      ) {
+        return;
+      }
+      if (!selectedIds.has(node.id)) {
+        setSelectedIds(new Set([node.id]));
+        setLastSelectedIdx(idx);
+      }
+      setContextMenu({ x: e.clientX, y: e.clientY, node });
+    },
+    [selectedIds]
+  );
+
+  // Item click/tap logic:
+  // - Long-press suppresses trailing click.
+  // - Double-tap within 350ms opens immediately (deduped with onDoubleClick).
+  // - Ctrl/Cmd/Shift performs standard multi/range selection.
+  // - When selection mode is active (selectedIds.size > 0), single click toggles.
+  // - When nothing is selected, single click does NOT hijack into select-first mode.
   const handleItemClick = (e: React.MouseEvent, node: DriveNode, idx: number) => {
     e.stopPropagation();
     setContextMenu(null);
+
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      tapTrackerRef.current.lastId = null;
+      tapTrackerRef.current.lastTime = 0;
+      return;
+    }
+
     if (e.shiftKey && lastSelectedIdx !== null) {
+      tapTrackerRef.current.lastId = null;
+      tapTrackerRef.current.lastTime = 0;
       const start = Math.min(lastSelectedIdx, idx);
       const end = Math.max(lastSelectedIdx, idx);
       const next = new Set(e.ctrlKey || e.metaKey ? selectedIds : []);
@@ -591,15 +697,23 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         next.add(items[i].id);
       }
       setSelectedIds(next);
-    } else if (e.ctrlKey || e.metaKey) {
-      const next = new Set(selectedIds);
-      if (next.has(node.id)) next.delete(node.id);
-      else next.add(node.id);
-      setSelectedIds(next);
-      setLastSelectedIdx(idx);
-    } else {
-      setSelectedIds(new Set([node.id]));
-      setLastSelectedIdx(idx);
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      tapTrackerRef.current.lastId = null;
+      tapTrackerRef.current.lastTime = 0;
+      toggleItemSelection(node.id, idx);
+      return;
+    }
+
+    if (registerTap(tapTrackerRef.current, node.id, Date.now())) {
+      triggerOpenNode(node);
+      return;
+    }
+
+    if (selectedIds.size > 0) {
+      toggleItemSelection(node.id, idx);
     }
   };
 
@@ -1151,7 +1265,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       if (el) itemRefs.current.set(node.id, el);
                       else itemRefs.current.delete(node.id);
                     }}
-                    draggable={view !== 'trash'}
+                    draggable={view !== 'trash' && !isNativeApp()}
                     onDragStart={(e) => handleItemDragStart(e, node)}
                     onDragOver={(e) => {
                       if (
@@ -1171,18 +1285,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         void handleFolderOrBreadcrumbDrop(e, node.id);
                       }
                     }}
+                    onPointerDown={(e) => handleItemPointerDown(e, node, idx)}
+                    onPointerMove={handleItemPointerMove}
+                    onPointerUp={handleItemPointerEnd}
+                    onPointerCancel={handleItemPointerEnd}
+                    onPointerLeave={handleItemPointerEnd}
                     onClick={(e) => handleItemClick(e, node, idx)}
-                    onDoubleClick={() => handleOpenNode(node)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (!selectedIds.has(node.id)) {
-                        setSelectedIds(new Set([node.id]));
-                        setLastSelectedIdx(idx);
-                      }
-                      setContextMenu({ x: e.clientX, y: e.clientY, node });
-                    }}
-                    className={`group relative rounded-2xl border bg-card transition-all cursor-pointer overflow-hidden ${
+                    onDoubleClick={() => triggerOpenNode(node)}
+                    onContextMenu={(e) => handleItemContextMenu(e, node, idx)}
+                    style={{ WebkitTouchCallout: 'none' }}
+                    className={`group relative rounded-2xl border bg-card transition-all cursor-pointer overflow-hidden select-none ${
                       isDropTarget
                         ? 'ring-2 ring-primary bg-primary/10 scale-[1.02]'
                         : isSelected
@@ -1198,17 +1310,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
                       {/* Selection indicator */}
                       <div
+                        data-item-checkbox
                         className={`absolute top-2 left-2 w-5 h-5 rounded-md border flex items-center justify-center transition-opacity ${
                           isSelected
                             ? 'bg-primary border-primary text-primary-foreground opacity-100'
-                            : 'bg-background/80 opacity-0 group-hover:opacity-100'
+                            : selectedIds.size > 0
+                            ? 'bg-background/85 opacity-70 sm:opacity-60 sm:group-hover:opacity-100'
+                            : 'bg-background/80 opacity-0 sm:group-hover:opacity-100'
                         }`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          const next = new Set(selectedIds);
-                          if (next.has(node.id)) next.delete(node.id);
-                          else next.add(node.id);
-                          setSelectedIds(next);
+                          toggleItemSelection(node.id, idx);
                         }}
                       >
                         {isSelected && <Check className="w-3.5 h-3.5" />}
@@ -1237,7 +1349,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           setSelectedIds(new Set([node.id]));
                           setContextMenu({ x: r.left, y: r.bottom + 4, node });
                         }}
-                        className="p-1 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-accent text-muted-foreground shrink-0"
+                        className="p-1 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent text-muted-foreground shrink-0"
+                        aria-label={`Opciones de ${node.name}`}
                       >
                         <MoreVertical className="w-4 h-4" />
                       </button>
@@ -1304,7 +1417,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         if (el) itemRefs.current.set(node.id, el);
                         else itemRefs.current.delete(node.id);
                       }}
-                      draggable={view !== 'trash'}
+                      draggable={view !== 'trash' && !isNativeApp()}
                       onDragStart={(e) => handleItemDragStart(e, node)}
                       onDragOver={(e) => {
                         if (
@@ -1324,18 +1437,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           void handleFolderOrBreadcrumbDrop(e, node.id);
                         }
                       }}
+                      onPointerDown={(e) => handleItemPointerDown(e, node, idx)}
+                      onPointerMove={handleItemPointerMove}
+                      onPointerUp={handleItemPointerEnd}
+                      onPointerCancel={handleItemPointerEnd}
+                      onPointerLeave={handleItemPointerEnd}
                       onClick={(e) => handleItemClick(e, node, idx)}
-                      onDoubleClick={() => handleOpenNode(node)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (!selectedIds.has(node.id)) {
-                          setSelectedIds(new Set([node.id]));
-                          setLastSelectedIdx(idx);
-                        }
-                        setContextMenu({ x: e.clientX, y: e.clientY, node });
-                      }}
-                      className={`grid grid-cols-12 gap-3 items-center px-4 py-2.5 text-sm cursor-pointer transition-colors ${
+                      onDoubleClick={() => triggerOpenNode(node)}
+                      onContextMenu={(e) => handleItemContextMenu(e, node, idx)}
+                      style={{ WebkitTouchCallout: 'none' }}
+                      className={`group grid grid-cols-12 gap-3 items-center px-4 py-2.5 text-sm cursor-pointer transition-colors select-none ${
                         isDropTarget
                           ? 'bg-primary/15 ring-1 ring-inset ring-primary'
                           : isSelected
@@ -1344,6 +1455,24 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       }`}
                     >
                       <div className="col-span-6 sm:col-span-6 flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          data-item-checkbox
+                          aria-label={isSelected ? `Deseleccionar ${node.name}` : `Seleccionar ${node.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleItemSelection(node.id, idx);
+                          }}
+                          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-opacity ${
+                            isSelected
+                              ? 'bg-primary border-primary text-primary-foreground opacity-100'
+                              : selectedIds.size > 0
+                              ? 'bg-background opacity-70'
+                              : 'bg-background opacity-0 sm:group-hover:opacity-100 hidden sm:flex'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3" />}
+                        </button>
                         <FileTypeIcon node={node} />
                         <span className="truncate font-medium text-xs sm:text-sm">
                           {node.name}

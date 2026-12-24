@@ -1,10 +1,22 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { AppShell } from '@/components/layout/AppShell';
 import { FileExplorer } from '@/components/explorer/FileExplorer';
+import type { NewDocType } from '@/components/modals/NewDocumentModal';
+import { useMobileStore } from '@/mobile/mobileStore';
 import type { DriveView } from '@/types/api';
+
+type MobileHostAction =
+  | 'uploadMedia'
+  | 'uploadFile'
+  | 'newFolder'
+  | 'newMarkdown'
+  | 'newWord'
+  | 'newExcel'
+  | 'newPowerPoint';
 
 interface DrivePageProps {
   view: DriveView;
@@ -31,6 +43,82 @@ export const DrivePage: React.FC<DrivePageProps> = ({ view }) => {
     : undefined;
 
   const effectiveSpaceId = activeSpace?.id;
+  const effectiveFolderId = view === 'files' ? folderId : null;
+  const defaultTargetSpaceId = effectiveSpaceId ?? personalSpace?.id ?? null;
+
+  // Keep mobile store synchronized with the currently viewed space/folder so
+  // DocumentScannerModal and ShareIntentHandler default to the right destination.
+  useEffect(() => {
+    useMobileStore
+      .getState()
+      .setActiveLocation(defaultTargetSpaceId, effectiveSpaceId ? effectiveFolderId : null);
+  }, [defaultTargetSpaceId, effectiveSpaceId, effectiveFolderId]);
+
+  // Ref bridge so the global `nexdrive:mobile-action` event always invokes the latest AppShell handlers.
+  const actionHandlersRef = useRef<{
+    setCreateFolderOpen: (open: boolean) => void;
+    triggerFileUpload: () => void;
+    triggerMediaUpload: () => void;
+    openNewDocument: (docType: NewDocType) => void;
+    targetSpaceId?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const onMobileAction = (ev: Event) => {
+      const action = (ev as CustomEvent<{ action?: MobileHostAction }>).detail?.action;
+      const handlers = actionHandlersRef.current;
+      if (!action || !handlers) return;
+
+      switch (action) {
+        case 'newFolder':
+          if (!handlers.targetSpaceId) {
+            toast.info('Abre una unidad o espacio para crear una carpeta');
+            return;
+          }
+          handlers.setCreateFolderOpen(true);
+          break;
+        case 'uploadFile':
+          handlers.triggerFileUpload();
+          break;
+        case 'uploadMedia':
+          handlers.triggerMediaUpload();
+          break;
+        case 'newMarkdown':
+          if (!handlers.targetSpaceId) {
+            toast.info('Abre una unidad o espacio para crear una nota');
+            return;
+          }
+          handlers.openNewDocument('markdown');
+          break;
+        case 'newWord':
+          if (!handlers.targetSpaceId) {
+            toast.info('Abre una unidad o espacio para crear un documento');
+            return;
+          }
+          handlers.openNewDocument('word');
+          break;
+        case 'newExcel':
+          if (!handlers.targetSpaceId) {
+            toast.info('Abre una unidad o espacio para crear una hoja');
+            return;
+          }
+          handlers.openNewDocument('cell');
+          break;
+        case 'newPowerPoint':
+          if (!handlers.targetSpaceId) {
+            toast.info('Abre una unidad o espacio para crear una presentación');
+            return;
+          }
+          handlers.openNewDocument('slide');
+          break;
+      }
+    };
+
+    window.addEventListener('nexdrive:mobile-action', onMobileAction);
+    return () => {
+      window.removeEventListener('nexdrive:mobile-action', onMobileAction);
+    };
+  }, []);
 
   const viewTitle =
     view === 'recent'
@@ -71,24 +159,36 @@ export const DrivePage: React.FC<DrivePageProps> = ({ view }) => {
   return (
     <AppShell activeSpaceId={effectiveSpaceId} activeFolderId={folderId}>
       {({
+        activeSpaceId: shellSpaceId,
         createFolderOpen,
         setCreateFolderOpen,
         triggerFileUpload,
+        triggerMediaUpload,
         triggerFolderUpload,
-      }) => (
-        <FileExplorer
-          title={viewTitle}
-          view={view}
-          spaceId={effectiveSpaceId}
-          parentId={view === 'files' ? folderId : null}
-          onNavigateFolder={handleNavigateFolder}
-          canCreateHere={canCreateHere}
-          externalCreateFolderOpen={createFolderOpen}
-          onExternalCreateFolderOpenChange={setCreateFolderOpen}
-          onTriggerFileUpload={triggerFileUpload}
-          onTriggerFolderUpload={triggerFolderUpload}
-        />
-      )}
+        openNewDocument,
+      }) => {
+        actionHandlersRef.current = {
+          setCreateFolderOpen,
+          triggerFileUpload,
+          triggerMediaUpload,
+          openNewDocument,
+          targetSpaceId: shellSpaceId,
+        };
+        return (
+          <FileExplorer
+            title={viewTitle}
+            view={view}
+            spaceId={effectiveSpaceId}
+            parentId={effectiveFolderId}
+            onNavigateFolder={handleNavigateFolder}
+            canCreateHere={canCreateHere}
+            externalCreateFolderOpen={createFolderOpen}
+            onExternalCreateFolderOpenChange={setCreateFolderOpen}
+            onTriggerFileUpload={triggerFileUpload}
+            onTriggerFolderUpload={triggerFolderUpload}
+          />
+        );
+      }}
     </AppShell>
   );
 };
