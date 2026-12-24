@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  Eye,
   FilePlus2,
   Loader2,
   RefreshCw,
@@ -26,6 +27,8 @@ import { useThemeStore } from '@/stores/themeStore';
 import {
   buildActionSaveMessage,
   buildHostPostmessageReadyMessage,
+  classifyAppLoadingStatus,
+  formatOfficeWakeError,
   getOfficeExpectedOrigin,
   isAllowedOfficeOrigin,
   parseWopiMessage,
@@ -46,6 +49,7 @@ interface OfficeStudioModalProps {
 }
 
 const PREVENTIVE_FORCESAVE_LEAD_MS = 2 * 60 * 1000; // 2 min before session expiration
+const IFRAME_COURTESY_READY_MS = 4_000; // Courtesy fallback after iframe onLoad if Document_Loaded never arrives
 
 function resolveEffectiveDark(mode: 'light' | 'dark' | 'system'): boolean {
   if (mode === 'dark') return true;
@@ -106,6 +110,8 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const [submitSeq, setSubmitSeq] = useState(0);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [wakeError, setWakeError] = useState<string | null>(null);
+  const [retryingWake, setRetryingWake] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [forcingSave, setForcingSave] = useState(false);
@@ -119,9 +125,12 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const isMountedRef = useRef(true);
+  const formSubmittedRef = useRef(false);
   const postMessageReadyRef = useRef(false);
   const manualSavePendingRef = useRef(false);
   const forceSaveTimerRef = useRef<number | null>(null);
+  const iframeCourtesyTimerRef = useRef<number | null>(null);
   const iframeName = useMemo(
     () => `nexdrive-office-frame-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}`,
     [node.id]
@@ -148,16 +157,34 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     }
   }, []);
 
+  const clearIframeCourtesyTimer = useCallback(() => {
+    if (iframeCourtesyTimerRef.current !== null) {
+      window.clearTimeout(iframeCourtesyTimerRef.current);
+      iframeCourtesyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearIframeCourtesyTimer();
+    };
+  }, [clearIframeCourtesyTimer]);
+
   // Reset stale transient "Guardando..." / "Error" state when opening a file
   useEffect(() => {
     resetTransientSaveState(node.id);
     setIsDirty(false);
     manualSavePendingRef.current = false;
     postMessageReadyRef.current = false;
+    formSubmittedRef.current = false;
+    clearIframeCourtesyTimer();
     return () => {
       clearForceSaveTimer();
+      clearIframeCourtesyTimer();
     };
-  }, [node.id, resetTransientSaveState, clearForceSaveTimer]);
+  }, [node.id, resetTransientSaveState, clearForceSaveTimer, clearIframeCourtesyTimer]);
 
   // Clear safety timer once SSE reports saved or error
   useEffect(() => {
@@ -182,30 +209,67 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Auto-wake sleeping Collabora Online when a user opens a document, then poll every 3s until ready
-  useEffect(() => {
-    if (!officeEnabled || officeReady) {
-      wakeRequestedRef.current = false;
-      return;
-    }
-    let active = true;
-    const wakeIfNeeded = async () => {
+  const triggerWake = useCallback(
+    async (force = false) => {
+      if (force) {
+        wakeRequestedRef.current = false;
+        setWakeError(null);
+      }
+      const shouldWake = isPublic || force || officeSleeping || officeAutosleep;
+      if (!shouldWake) {
+        if (isMountedRef.current) {
+          void fetchCapabilities();
+        }
+        return;
+      }
       if (wakeRequestedRef.current) return;
       wakeRequestedRef.current = true;
+      setWakeError(null);
+      if (force) {
+        setRetryingWake(true);
+      }
       try {
         if (isPublic) {
           // Public endpoint wakes Collabora Online on backend when returning 503 OFFICE_STARTING
           await api.getPublicOfficeConfig(publicShareToken!, node.id, publicAccessToken);
-        } else if (officeSleeping || officeAutosleep) {
+        } else {
           await api.wakeOfficeSuite();
         }
-      } catch {
-        // Ignore 503 OFFICE_STARTING — polling below will pick up readiness
+      } catch (err) {
+        // Ignore 503 OFFICE_STARTING — polling below will pick up readiness; surface any other failure
+        const msg = formatOfficeWakeError(err);
+        if (msg && isMountedRef.current) {
+          setWakeError(msg);
+        }
       } finally {
-        if (active) void fetchCapabilities();
+        if (isMountedRef.current) {
+          if (force) {
+            setRetryingWake(false);
+          }
+          void fetchCapabilities();
+        }
       }
-    };
-    void wakeIfNeeded();
+    },
+    [
+      isPublic,
+      publicShareToken,
+      node.id,
+      publicAccessToken,
+      officeSleeping,
+      officeAutosleep,
+      fetchCapabilities,
+    ]
+  );
+
+  // Auto-wake sleeping Collabora Online when a user opens a document, then poll every 3s until ready
+  useEffect(() => {
+    if (!officeEnabled || officeReady) {
+      wakeRequestedRef.current = false;
+      setWakeError(null);
+      return;
+    }
+    let active = true;
+    void triggerWake(false);
     const timer = window.setInterval(() => {
       if (active) void fetchCapabilities();
     }, 3000);
@@ -213,23 +277,15 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
       active = false;
       window.clearInterval(timer);
     };
-  }, [
-    officeEnabled,
-    officeReady,
-    officeSleeping,
-    officeAutosleep,
-    isPublic,
-    publicShareToken,
-    publicAccessToken,
-    node.id,
-    fetchCapabilities,
-  ]);
+  }, [officeEnabled, officeReady, triggerWake, fetchCapabilities]);
 
   const isDark = resolveEffectiveDark(themeMode);
 
   // Fetch WOPI editor config once suite is ready (token is posted via hidden form, never in URL)
   const loadConfig = useCallback(async () => {
     if (!officeEnabled || !officeReady) return;
+    clearIframeCourtesyTimer();
+    formSubmittedRef.current = false;
     setLoadingConfig(true);
     setLoadError(null);
     setEditorReady(false);
@@ -277,7 +333,9 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) {
-        // Backend may still be booting Collabora Online; refresh capabilities and wait
+        // Backend may still be booting Collabora Online or it went back to sleep;
+        // reset wake guard so the wake effect re-triggers if capabilities show !officeReady.
+        wakeRequestedRef.current = false;
         void fetchCapabilities();
         setLoadError(null);
       } else if (err instanceof ApiError && err.status === 423) {
@@ -304,6 +362,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     isMobile,
     setActiveEditors,
     fetchCapabilities,
+    clearIframeCourtesyTimer,
   ]);
 
   useEffect(() => {
@@ -315,11 +374,43 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     if (!officeReady || !fullActionUrl || !wopiAccessToken || submitSeq === 0) return;
     const form = formRef.current;
     if (!form) return;
+    clearIframeCourtesyTimer();
     setEditorReady(false);
     setLoadTimedOut(false);
     postMessageReadyRef.current = false;
+    formSubmittedRef.current = true;
     form.submit();
-  }, [officeReady, fullActionUrl, wopiAccessToken, wopiAccessTokenTtl, submitSeq]);
+  }, [officeReady, fullActionUrl, wopiAccessToken, wopiAccessTokenTtl, submitSeq, clearIframeCourtesyTimer]);
+
+  // Clear courtesy timer as soon as editorReady or loadError is reached
+  useEffect(() => {
+    if (editorReady || loadError) {
+      clearIframeCourtesyTimer();
+    }
+  }, [editorReady, loadError, clearIframeCourtesyTimer]);
+
+  const handleIframeLoad = useCallback(() => {
+    // Ignore the initial about:blank load before the WOPI POST form has been submitted
+    if (!formSubmittedRef.current || !expectedOrigin) return;
+
+    const targetWindow = iframeRef.current?.contentWindow;
+    if (targetWindow) {
+      try {
+        targetWindow.postMessage(buildHostPostmessageReadyMessage(), expectedOrigin);
+      } catch {
+        // Cross-origin or detached iframe; courtesy timer below still ensures overlay clears
+      }
+    }
+
+    clearIframeCourtesyTimer();
+    iframeCourtesyTimerRef.current = window.setTimeout(() => {
+      iframeCourtesyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setEditorReady(true);
+        setLoadTimedOut(false);
+      }
+    }, IFRAME_COURTESY_READY_MS);
+  }, [expectedOrigin, clearIframeCourtesyTimer]);
 
   // Non-intrusive fallback if Collabora Online iframe takes too long (>25s) to signal readiness
   useEffect(() => {
@@ -367,12 +458,24 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
 
       switch (msg.MessageId) {
         case 'App_LoadingStatus': {
-          const status = msg.Values?.Status;
-          if (status === 'Frame_Ready' || status === 'Document_Loaded') {
+          const action = classifyAppLoadingStatus(msg.Values);
+          if (action.failed) {
+            clearIframeCourtesyTimer();
+            setLoadingConfig(false);
+            setEditorReady(false);
+            setLoadTimedOut(false);
+            setLoadError(
+              action.errorMessage ||
+                'Collabora Online no pudo cargar el documento. Inténtalo de nuevo.'
+            );
+            break;
+          }
+          if (action.sendPostMessageReady) {
             postMessageReadyRef.current = true;
             sendToCollabora(buildHostPostmessageReadyMessage());
           }
-          if (status === 'Document_Loaded') {
+          if (action.markEditorReady) {
+            clearIframeCourtesyTimer();
             setEditorReady(true);
             setLoadTimedOut(false);
           }
@@ -436,7 +539,16 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [expectedOrigin, node.id, queryClient, setSaveStatus, markSaved, clearForceSaveTimer, handleBack]);
+  }, [
+    expectedOrigin,
+    node.id,
+    queryClient,
+    setSaveStatus,
+    markSaved,
+    clearForceSaveTimer,
+    clearIframeCourtesyTimer,
+    handleBack,
+  ]);
 
   const handleForceSave = useCallback(
     async (silent = false) => {
@@ -837,12 +949,25 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
                     : 'La suite ofimática se está iniciando, espera unos segundos... Comprobando disponibilidad automáticamente cada 3 segundos.'}
                 </p>
               </div>
+              {wakeError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-left text-xs text-destructive"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-semibold">Error al despertar Office Studio</p>
+                    <p className="break-words text-destructive/90">{wakeError}</p>
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
-                onClick={() => void fetchCapabilities()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                disabled={retryingWake}
+                onClick={() => void triggerWake(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className={`w-3.5 h-3.5 ${retryingWake ? 'animate-spin' : ''}`} />
                 Reintentar ahora
               </button>
             </div>
@@ -893,6 +1018,18 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearIframeCourtesyTimer();
+                          setEditorReady(true);
+                          setLoadTimedOut(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Ver editor
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -951,6 +1088,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
               ref={iframeRef}
               name={iframeName}
               title={`Collabora Online - ${node.name}`}
+              onLoad={handleIframeLoad}
               allow="clipboard-read; clipboard-write"
               className="w-full h-full border-0 bg-background"
             />
