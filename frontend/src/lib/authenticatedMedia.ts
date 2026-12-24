@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { apiFetchRaw } from '@/api/client';
-import { getApiBaseUrl, isNativeApp, onServerChange } from '@/lib/platform';
+import { apiFetchRaw, refreshAccessToken } from '@/api/client';
+import { getAccessToken, getApiBaseUrl, isNativeApp, onServerChange } from '@/lib/platform';
+import { useAuthStore } from '@/stores/authStore';
 
 export const STREAM_TICKET_TTL_MS = 3.5 * 60 * 1000; // 3.5 minutes
 export const STREAM_TICKET_NEGATIVE_TTL_MS = 60 * 1000; // 60 seconds negative cache for 404/405
@@ -398,13 +399,198 @@ export function useStreamTicketUrl(
   return state;
 }
 
+interface NativeDownloadResult {
+  uri: string;
+  displayPath: string;
+  size: number;
+}
+
+interface NexDriveNativePlugin {
+  downloadUrlToDownloads?: (opts: {
+    url: string;
+    filename: string;
+    mimeType?: string;
+    authHeader?: string;
+  }) => Promise<NativeDownloadResult>;
+  saveBase64ToDownloads?: (opts: {
+    filename: string;
+    mimeType?: string;
+    base64Data: string;
+  }) => Promise<NativeDownloadResult>;
+  openFileUri?: (opts: { uri: string; mimeType?: string }) => Promise<void>;
+}
+
+interface CapacitorFilesystemPlugin {
+  writeFile?: (opts: {
+    path: string;
+    data: string;
+    directory: string;
+    recursive?: boolean;
+  }) => Promise<{ uri?: string }>;
+}
+
+interface CapacitorWindow {
+  Capacitor?: {
+    Plugins?: {
+      NexDriveNative?: NexDriveNativePlugin;
+      Filesystem?: CapacitorFilesystemPlugin;
+    };
+  };
+}
+
+function getNexDriveNativePlugin(): NexDriveNativePlugin | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as CapacitorWindow).Capacitor?.Plugins?.NexDriveNative;
+}
+
+function getCapacitorFilesystemPlugin(): CapacitorFilesystemPlugin | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as CapacitorWindow).Capacitor?.Plugins?.Filesystem;
+}
+
+export function sanitizeDownloadFilename(filename: string): string {
+  const base = filename
+    .trim()
+    .replace(/[/\\:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/^\.+/, '');
+  if (!base) return 'download';
+  if (base.length <= 180) return base;
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx > 0 && base.length - dotIdx <= 16) {
+    const ext = base.slice(dotIdx);
+    return `${base.slice(0, 180 - ext.length)}${ext}`;
+  }
+  return base.slice(0, 180);
+}
+
+function resolveAbsoluteDownloadUrl(rawUrl: string): {
+  target: NormalizedApiTarget;
+  absoluteUrl: string;
+} {
+  const target = resolveApiTarget(rawUrl);
+  if (target.kind === 'public') {
+    return { target, absoluteUrl: target.url };
+  }
+  if (/^https?:\/\//i.test(rawUrl.trim())) {
+    return { target, absoluteUrl: rawUrl.trim() };
+  }
+  return { target, absoluteUrl: `${getApiBaseUrl()}${target.apiPath}` };
+}
+
+function isHttp401Error(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'status' in err && (err as { status?: unknown }).status === 401) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b401\b/.test(msg) || /unauthorized/i.test(msg);
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  if (typeof blob.arrayBuffer === 'function') {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const chunkSize = 0x4000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('No se pudo leer el archivo'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function showNativeSavedToast(displayPath: string, uri?: string, mimeType?: string): void {
+  const nativePlugin = getNexDriveNativePlugin();
+  const canOpen = Boolean(uri && typeof nativePlugin?.openFileUri === 'function');
+  toast.success(
+    `Guardado en ${displayPath}`,
+    canOpen
+      ? {
+          action: {
+            label: 'Abrir',
+            onClick: () => {
+              void nativePlugin!
+                .openFileUri!({ uri: uri!, mimeType })
+                .catch((err) => {
+                  toast.error(
+                    err instanceof Error
+                      ? `No se pudo abrir: ${err.message}`
+                      : 'No se pudo abrir el archivo'
+                  );
+                });
+            },
+          },
+        }
+      : undefined
+  );
+}
+
+/**
+ * Saves a Blob into native device storage via `NexDriveNative.saveBase64ToDownloads`
+ * (preferred) or `@capacitor/filesystem` (`DOCUMENTS/NexDrive/<filename>`).
+ * Never falls back to broken `<a href="blob:...">` links inside Android WebView.
+ */
+export async function saveBlobToNativeDownloads(
+  blob: Blob,
+  filename: string,
+  mimeType?: string
+): Promise<{ uri?: string; displayPath: string; size: number }> {
+  const safeName = sanitizeDownloadFilename(filename);
+  const effectiveMime = mimeType || blob.type || 'application/octet-stream';
+  const base64Data = await blobToBase64(blob);
+
+  const nativePlugin = getNexDriveNativePlugin();
+  if (typeof nativePlugin?.saveBase64ToDownloads === 'function') {
+    const result = await nativePlugin.saveBase64ToDownloads({
+      filename: safeName,
+      mimeType: effectiveMime,
+      base64Data,
+    });
+    showNativeSavedToast(result.displayPath, result.uri, effectiveMime);
+    return result;
+  }
+
+  const filesystemPlugin = getCapacitorFilesystemPlugin();
+  if (typeof filesystemPlugin?.writeFile === 'function') {
+    const path = `NexDrive/${safeName}`;
+    const result = await filesystemPlugin.writeFile({
+      path,
+      data: base64Data,
+      directory: 'DOCUMENTS',
+      recursive: true,
+    });
+    const displayPath = `Documentos/${path}`;
+    showNativeSavedToast(displayPath, result?.uri, effectiveMime);
+    return { uri: result?.uri, displayPath, size: blob.size };
+  }
+
+  throw new Error('El almacenamiento nativo de descargas no está disponible');
+}
+
 /**
  * Triggers a file download:
  * - On web: normal `<a href={url} download={filename}>` click.
- * - On native mobile: authenticated fetch with Bearer + 401 refresh, temporary `blob:` URL,
- *   anchor download, and delayed revocation.
+ * - On native mobile:
+ *   1. Uses `NexDriveNative.downloadUrlToDownloads` when available (with Bearer auth
+ *      on non-public URLs and a single 401 token refresh + retry).
+ *   2. Falls back to `fetchAuthenticatedBlob` + `saveBlobToNativeDownloads`
+ *      (`NexDriveNative.saveBase64ToDownloads` or `@capacitor/filesystem`).
+ *   Never falls back to broken `<a href="blob:...">` links inside Android WebView.
  */
-export async function downloadAuthenticatedFile(url: string, filename: string): Promise<void> {
+export async function downloadAuthenticatedFile(
+  url: string,
+  filename: string,
+  mimeType?: string
+): Promise<void> {
   if (!isNativeApp()) {
     const a = document.createElement('a');
     a.href = url;
@@ -416,15 +602,43 @@ export async function downloadAuthenticatedFile(url: string, filename: string): 
   }
 
   try {
-    const { blob } = await fetchAuthenticatedBlob(url);
-    const objUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(objUrl), 10_000);
+    const { target, absoluteUrl } = resolveAbsoluteDownloadUrl(url);
+    const isPublic = target.kind === 'public' || target.apiPath.includes('/public/');
+    const safeName = sanitizeDownloadFilename(filename);
+    const nativePlugin = getNexDriveNativePlugin();
+
+    if (typeof nativePlugin?.downloadUrlToDownloads === 'function') {
+      const token = isPublic
+        ? null
+        : useAuthStore.getState().accessToken || (await getAccessToken());
+      const buildOpts = (bearer?: string | null) => ({
+        url: absoluteUrl,
+        filename: safeName,
+        ...(mimeType ? { mimeType } : {}),
+        ...(!isPublic && bearer ? { authHeader: `Bearer ${bearer}` } : {}),
+      });
+
+      let result: NativeDownloadResult;
+      try {
+        result = await nativePlugin.downloadUrlToDownloads(buildOpts(token));
+      } catch (err) {
+        if (!isPublic && isHttp401Error(err)) {
+          const freshToken = await refreshAccessToken();
+          if (!freshToken) {
+            throw err;
+          }
+          result = await nativePlugin.downloadUrlToDownloads(buildOpts(freshToken));
+        } else {
+          throw err;
+        }
+      }
+
+      showNativeSavedToast(result.displayPath, result.uri, mimeType);
+      return;
+    }
+
+    const { blob, contentType } = await fetchAuthenticatedBlob(url);
+    await saveBlobToNativeDownloads(blob, safeName, mimeType || contentType);
   } catch (err) {
     toast.error(err instanceof Error ? `Error al descargar: ${err.message}` : 'No se pudo descargar el archivo');
   }

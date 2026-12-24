@@ -41,6 +41,7 @@ import {
   createLongPressController,
   registerTap,
   shouldFireOpen,
+  shouldSuppressPostLongPressClick,
   type OpenGuardState,
   type TapTrackerState,
 } from './explorerGestures';
@@ -202,6 +203,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const tapTrackerRef = useRef<TapTrackerState>({ lastId: null, lastTime: 0 });
   const openGuardRef = useRef<OpenGuardState>({ lastId: null, lastTime: 0 });
   const suppressNextClickRef = useRef(false);
+  const lastLongPressAtRef = useRef(0);
   const lastPointerTypeRef = useRef<string>('mouse');
   const longPressContextSuppressUntilRef = useRef(0);
 
@@ -347,7 +349,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     if (nodes.length === 1 && !nodes[0].is_folder) {
       await downloadAuthenticatedFile(
         api.getNodeDownloadUrl(nodes[0].id, false),
-        nodes[0].name
+        nodes[0].name,
+        nodes[0].mime_type || undefined
       );
       return;
     }
@@ -629,10 +632,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       // Ignore presses starting on nested action buttons / checkbox
       if ((e.target as HTMLElement).closest('button, [data-item-checkbox]')) return;
       longPressRef.current.start(node.id, e.clientX, e.clientY, () => {
+        const now = Date.now();
+        lastLongPressAtRef.current = now;
         suppressNextClickRef.current = true;
         tapTrackerRef.current.lastId = null;
         tapTrackerRef.current.lastTime = 0;
-        longPressContextSuppressUntilRef.current = Date.now() + 800;
+        longPressContextSuppressUntilRef.current = now + 800;
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
           navigator.vibrate(15);
         }
@@ -670,8 +675,18 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     [selectedIds]
   );
 
+  const handlePostLongPressClickCapture = useCallback((e: React.MouseEvent) => {
+    if (shouldSuppressPostLongPressClick(lastLongPressAtRef.current, Date.now())) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressNextClickRef.current = false;
+      tapTrackerRef.current.lastId = null;
+      tapTrackerRef.current.lastTime = 0;
+    }
+  }, []);
+
   // Item click/tap logic:
-  // - Long-press suppresses trailing click.
+  // - Long-press suppresses trailing click (plus 350ms post-long-press shield).
   // - Double-tap within 350ms opens immediately (deduped with onDoubleClick).
   // - Ctrl/Cmd/Shift performs standard multi/range selection.
   // - When selection mode is active (selectedIds.size > 0), single click toggles.
@@ -680,7 +695,10 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     e.stopPropagation();
     setContextMenu(null);
 
-    if (suppressNextClickRef.current) {
+    if (
+      suppressNextClickRef.current ||
+      shouldSuppressPostLongPressClick(lastLongPressAtRef.current, Date.now())
+    ) {
       suppressNextClickRef.current = false;
       tapTrackerRef.current.lastId = null;
       tapTrackerRef.current.lastTime = 0;
@@ -895,11 +913,14 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     : null;
 
   return (
-    <div className="flex flex-1 min-h-0 overflow-hidden">
+    <div
+      className="flex flex-1 min-h-0 overflow-hidden"
+      onClickCapture={handlePostLongPressClickCapture}
+    >
       <div className="flex-1 flex flex-col min-w-0">
         {/* Sub-header: Breadcrumbs + View/Details Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b bg-card/40">
-          <div className="flex items-center gap-1 text-sm font-medium min-w-0 overflow-x-auto">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-5 py-2.5 sm:py-3 border-b bg-card/40">
+          <div className="flex items-center gap-1 text-sm font-medium min-w-0 max-w-full overflow-x-auto">
             <button
               type="button"
               onClick={() => onNavigateFolder?.(null)}
@@ -946,7 +967,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
             {view === 'trash' && items.length > 0 && (
               <button
                 type="button"
@@ -1025,24 +1046,26 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           </div>
         </div>
 
-        {/* Dynamic Contextual Selection Toolbar */}
+        {/* Dynamic Contextual Selection Toolbar (floating overlay on <md so long-press never shifts cards) */}
         {selectedNodes.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 bg-primary/10 border-b text-xs">
-            <div className="flex items-center gap-2 font-medium">
-              <button
-                type="button"
-                onClick={() => setSelectedIds(new Set())}
-                className="p-1 rounded hover:bg-primary/15"
-                title="Limpiar selección (Esc)"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              <span>
-                {selectedNodes.length} seleccionado{selectedNodes.length > 1 ? 's' : ''}
-              </span>
+          <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-2 z-30 md:static md:inset-x-auto md:bottom-auto md:z-auto flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2 px-3 py-2.5 md:px-5 md:py-2 rounded-2xl md:rounded-none border md:border-0 md:border-b bg-background/95 md:bg-primary/10 backdrop-blur-md md:backdrop-blur-none shadow-2xl md:shadow-none text-xs">
+            <div className="flex items-center justify-between md:justify-start gap-2 font-medium shrink-0">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="p-1 rounded hover:bg-primary/15 shrink-0"
+                  title="Limpiar selección (Esc)"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <span className="whitespace-nowrap">
+                  {selectedNodes.length} seleccionado{selectedNodes.length > 1 ? 's' : ''}
+                </span>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center md:flex-wrap gap-1.5 overflow-x-auto md:overflow-visible pb-0.5 md:pb-0 [&_button]:shrink-0 [&_button]:whitespace-nowrap">
               {view === 'trash' ? (
                 <>
                   <button
@@ -1206,7 +1229,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             e.preventDefault();
             setContextMenu({ x: e.clientX, y: e.clientY, node: null });
           }}
-          className="relative flex-1 overflow-y-auto p-5 select-none"
+          className={`relative flex-1 overflow-y-auto p-3 sm:p-5 select-none ${
+            selectedNodes.length > 0 ? 'pb-36 md:pb-5' : ''
+          }`}
         >
           {/* Desktop Drop Overlay */}
           {dragOverDesktop && (

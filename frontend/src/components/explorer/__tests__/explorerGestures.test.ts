@@ -5,8 +5,10 @@ import {
   LONG_PRESS_MS,
   movedBeyondThreshold,
   OPEN_DEDUPE_MS,
+  POST_LONG_PRESS_CLICK_SHIELD_MS,
   registerTap,
   shouldFireOpen,
+  shouldSuppressPostLongPressClick,
 } from '../explorerGestures';
 
 describe('explorerGestures', () => {
@@ -73,5 +75,20 @@ describe('explorerGestures', () => {
     controller.cancel();
     vi.advanceTimersByTime(LONG_PRESS_MS);
     expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  it('shouldSuppressPostLongPressClick swallows synthetic clicks for 350ms after long-press', () => {
+    expect(POST_LONG_PRESS_CLICK_SHIELD_MS).toBe(350);
+    expect(shouldSuppressPostLongPressClick(0, 1000)).toBe(false);
+    expect(shouldSuppressPostLongPressClick(1000, 999)).toBe(false);
+    expect(shouldSuppressPostLongPressClick(1000, 1000)).toBe(true);
+    expect(shouldSuppressPostLongPressClick(1000, 1000 + POST_LONG_PRESS_CLICK_SHIELD_MS - 1)).toBe(
+      true
+    );
+    expect(shouldSuppressPostLongPressClick(1000, 1000 + POST_LONG_PRESS_CLICK_SHIELD_MS)).toBe(
+      false
+    );
+    expect(shouldSuppressPostLongPressClick(1000, 1000 + 200, 150)).toBe(false);
+    expect(shouldSuppressPostLongPressClick(1000, 1000 + 149, 150)).toBe(true);
   });
 });
