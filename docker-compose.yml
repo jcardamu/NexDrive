@@ -481,17 +481,17 @@ services:
       TZ: ${TZ:-Europe/Madrid}
       DONT_GEN_SSL_CERT: "true"
       aliasgroup1: "${COLLABORA_ALIASGROUP:-https?://.*}"
-      extra_params: "--o:ssl.enable=false --o:ssl.termination=true --o:net.service_root=/office --o:net.proto=IPv4 --o:user_interface.mode=notebookbar --o:per_document.idle_timeout_secs=1200 --o:num_prespawn_children=1"
+      extra_params: "--o:ssl.enable=false --o:ssl.termination=${COLLABORA_SSL_TERMINATION:-false} --o:net.service_root=/office --o:net.proto=IPv4 --o:user_interface.mode=notebookbar --o:welcome.enable=false --o:per_document.idle_timeout_secs=1200 --o:num_prespawn_children=1"
     networks:
       - nexdrive_net
     cpu_shares: 256
     mem_limit: ${COLLABORA_MEM_LIMIT:-1024m}
     cpus: ${COLLABORA_CPUS:-1.5}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9980/office/hosting/discovery >/dev/null || exit 1"]
+      test: ["CMD", "/usr/bin/coolwsd", "--probe", "--use-env-vars"]
       interval: 45s
       timeout: 10s
-      retries: 5
+      retries: 3
       start_period: 45s
 
 networks:
