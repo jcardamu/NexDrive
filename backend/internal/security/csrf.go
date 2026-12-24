@@ -286,12 +286,17 @@ func originMatchesAllowed(r *http.Request, gotOrigin, expectedPublicOrigin strin
 	if expectedPublicOrigin != "" && gotOrigin == expectedPublicOrigin {
 		return true
 	}
-	if expectedPublicOrigin == "" && r.Host != "" {
+	if r.Host != "" {
 		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		fwdProto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+		if idx := strings.IndexByte(fwdProto, ','); idx >= 0 {
+			fwdProto = strings.TrimSpace(fwdProto[:idx])
+		}
+		if r.TLS != nil || strings.EqualFold(fwdProto, "https") {
 			scheme = "https"
 		}
-		if gotOrigin == scheme+"://"+strings.ToLower(strings.TrimSpace(r.Host)) {
+		reqOrigin := normalizeOrigin(scheme + "://" + strings.TrimSpace(r.Host))
+		if reqOrigin != "" && gotOrigin == reqOrigin {
 			return true
 		}
 	}

@@ -198,6 +198,32 @@ func TestCSRFMiddleware(t *testing.T) {
 			t.Fatalf("expected bootstrap path %s to succeed, got %d", path, recBoot.Code)
 		}
 	}
+
+	// 8. Same-host LAN/Tailscale/alternate Host origin succeeds even when PublicURL differs,
+	//    while cross-site Origin against that Host is still rejected.
+	reqAltHost := httptest.NewRequest(http.MethodPost, "/api/v1/office/wake", nil)
+	reqAltHost.Host = "100.64.0.10:8090"
+	reqAltHost.Header.Set("Origin", "http://100.64.0.10:8090")
+	reqAltHost.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	reqAltHost.AddCookie(&http.Cookie{Name: "nexdrive_access", Value: "cookie-jwt"})
+	reqAltHost.AddCookie(csrfCookie)
+	recAltHost := httptest.NewRecorder()
+	mw.ServeHTTP(recAltHost, reqAltHost)
+	if recAltHost.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-host alternate origin, got %d", recAltHost.Code)
+	}
+
+	reqAltCrossSite := httptest.NewRequest(http.MethodPost, "/api/v1/office/wake", nil)
+	reqAltCrossSite.Host = "100.64.0.10:8090"
+	reqAltCrossSite.Header.Set("Origin", "https://evil.example")
+	reqAltCrossSite.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	reqAltCrossSite.AddCookie(&http.Cookie{Name: "nexdrive_access", Value: "cookie-jwt"})
+	reqAltCrossSite.AddCookie(csrfCookie)
+	recAltCrossSite := httptest.NewRecorder()
+	mw.ServeHTTP(recAltCrossSite, reqAltCrossSite)
+	if recAltCrossSite.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site origin against alternate host, got %d", recAltCrossSite.Code)
+	}
 }
 
 func TestValidateSafeSVG(t *testing.T) {
