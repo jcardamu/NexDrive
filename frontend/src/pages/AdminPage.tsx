@@ -423,12 +423,12 @@ export const AdminPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-              {/* ONLYOFFICE Suite */}
+              {/* Collabora Online Suite */}
               <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-xs font-semibold">
                     <FileText className="w-4 h-4 text-blue-500" />
-                    Suite Ofimática (ONLYOFFICE)
+                    Suite Ofimática (Collabora Online)
                   </span>
                 </div>
                 <span
@@ -459,13 +459,13 @@ export const AdminPage: React.FC = () => {
                             setOfficeActionBusy('wake');
                             try {
                               await api.wakeOfficeSuite();
-                              toast.success('Despertando ONLYOFFICE…');
+                              toast.success('Despertando Collabora Online…');
                               await Promise.all([
                                 officeStatusQuery.refetch(),
                                 capabilities.fetchCapabilities(),
                               ]);
                             } catch (err) {
-                              toast.error(err instanceof Error ? err.message : 'No se pudo despertar ONLYOFFICE');
+                              toast.error(err instanceof Error ? err.message : 'No se pudo despertar Collabora Online');
                             } finally {
                               setOfficeActionBusy(null);
                             }
@@ -483,13 +483,13 @@ export const AdminPage: React.FC = () => {
                             setOfficeActionBusy('sleep');
                             try {
                               await api.sleepOfficeSuite(false);
-                              toast.success('ONLYOFFICE suspendido (0 MB RAM)');
+                              toast.success('Collabora Online suspendido (0 MB RAM)');
                               await Promise.all([
                                 officeStatusQuery.refetch(),
                                 capabilities.fetchCapabilities(),
                               ]);
                             } catch (err) {
-                              toast.error(err instanceof Error ? err.message : 'No se pudo suspender ONLYOFFICE');
+                              toast.error(err instanceof Error ? err.message : 'No se pudo suspender Collabora Online');
                             } finally {
                               setOfficeActionBusy(null);
                             }
