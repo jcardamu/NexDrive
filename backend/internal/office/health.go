@@ -39,6 +39,7 @@ type HealthCache struct {
 	internalURL string
 	client      *http.Client
 	autoSleep   *AutoSleepClient
+	onNotReady  func()
 
 	mu        sync.RWMutex
 	lastCheck time.Time
@@ -66,6 +67,17 @@ func (hc *HealthCache) SetAutoSleep(client *AutoSleepClient) {
 	hc.mu.Lock()
 	hc.autoSleep = client
 	hc.lastCheck = time.Time{}
+	hc.mu.Unlock()
+}
+
+// SetOnNotReady registers an optional hook invoked whenever a probe observes a non-ready state
+// (e.g. to invalidate cached WOPI discovery URLs while Collabora is sleeping or restarting).
+func (hc *HealthCache) SetOnNotReady(fn func()) {
+	if hc == nil {
+		return
+	}
+	hc.mu.Lock()
+	hc.onNotReady = fn
 	hc.mu.Unlock()
 }
 
@@ -113,9 +125,13 @@ func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
 		return resp
 	}
 	autoSleep := hc.autoSleep
+	onNotReady := hc.onNotReady
 	hc.mu.RUnlock()
 
 	resp := hc.probe(ctx, now, autoSleep)
+	if !resp.Ready && onNotReady != nil {
+		onNotReady()
+	}
 
 	hc.mu.Lock()
 	hc.lastCheck = now

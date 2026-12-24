@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/config"
 	"github.com/nexdrive/backend/internal/office"
 	"github.com/nexdrive/backend/internal/permissions"
@@ -261,5 +264,196 @@ func TestWOPIHandlersEndToEnd(t *testing.T) {
 	hOff.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/wopi/files/"+nodeID.String()+"?access_token="+editTok, nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled office expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResolveRequestPostMessageOrigin(t *testing.T) {
+	h := &Handler{
+		Cfg: &config.Config{
+			PublicURL:            "https://drive.example.com/",
+			EnableMobileAPI:      true,
+			MobileAllowedOrigins: []string{"capacitor://localhost", "http://localhost", "https://localhost"},
+		},
+	}
+
+	tests := []struct {
+		name           string
+		host           string
+		origin         string
+		forwardedProto string
+		forwardedHost  string
+		withTLS        bool
+		want           string
+	}{
+		{
+			name:           "LAN IP without Origin header",
+			host:           "backend:8080",
+			forwardedProto: "http",
+			forwardedHost:  "192.168.1.220:8090",
+			want:           "http://192.168.1.220:8090",
+		},
+		{
+			name:           "LAN IP with matching Origin header",
+			host:           "192.168.1.220:8090",
+			origin:         "http://192.168.1.220:8090",
+			forwardedProto: "http",
+			forwardedHost:  "192.168.1.220:8090",
+			want:           "http://192.168.1.220:8090",
+		},
+		{
+			name:           "Tailscale IP with multi-value forwarded headers",
+			host:           "backend:8080",
+			forwardedProto: "https, http",
+			forwardedHost:  "100.88.42.10:8090, backend:8080",
+			want:           "https://100.88.42.10:8090",
+		},
+		{
+			name:           "127.0.0.1 with explicit public port accepted",
+			host:           "127.0.0.1:8095",
+			forwardedProto: "http",
+			want:           "http://127.0.0.1:8095",
+		},
+		{
+			name: "bare 127.0.0.1 without port falls back to PUBLIC_URL",
+			host: "127.0.0.1",
+			want: "https://drive.example.com",
+		},
+		{
+			name: "localhost with port accepted",
+			host: "localhost:8090",
+			want: "http://localhost:8090",
+		},
+		{
+			name:           "Capacitor mobile origin allowed",
+			host:           "192.168.1.220:8090",
+			origin:         "capacitor://localhost",
+			forwardedProto: "http",
+			forwardedHost:  "192.168.1.220:8090",
+			want:           "capacitor://localhost",
+		},
+		{
+			name:           "Origin matching PUBLIC_URL takes precedence",
+			host:           "192.168.1.220:8090",
+			origin:         "https://drive.example.com",
+			forwardedProto: "http",
+			forwardedHost:  "192.168.1.220:8090",
+			want:           "https://drive.example.com",
+		},
+		{
+			name:           "untrusted Origin ignored in favor of request host",
+			host:           "192.168.1.220:8090",
+			origin:         "https://evil.example.net",
+			forwardedProto: "http",
+			forwardedHost:  "192.168.1.220:8090",
+			want:           "http://192.168.1.220:8090",
+		},
+		{
+			name: "internal backend host falls back to PUBLIC_URL",
+			host: "backend:8080",
+			want: "https://drive.example.com",
+		},
+		{
+			name:    "TLS request with domain host uses https",
+			host:    "nas.tailnet.ts.net",
+			withTLS: true,
+			want:    "https://nas.tailnet.ts.net",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/office/files/123/config", nil)
+			req.Host = tc.host
+			if tc.withTLS {
+				req.TLS = &tls.ConnectionState{}
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.forwardedProto != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.forwardedProto)
+			}
+			if tc.forwardedHost != "" {
+				req.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+			}
+			if got := h.resolveRequestPostMessageOrigin(req); got != tc.want {
+				t.Fatalf("resolveRequestPostMessageOrigin() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPostOfficeSleepInvalidatesDiscoveryCache(t *testing.T) {
+	const discXML = `<?xml version="1.0" encoding="utf-8"?>
+<wopi-discovery>
+  <net-zone name="external-http">
+    <app name="writer">
+      <action ext="docx" name="edit" urlsrc="http://collabora:9980/office/browser/v1/cool.html?"/>
+    </app>
+  </net-zone>
+</wopi-discovery>`
+
+	secret := "post-sleep-test-secret-at-least-32-bytes-long!"
+	var sleeping atomic.Bool
+
+	collaboraSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sleeping.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(discXML))
+	}))
+	defer collaboraSrv.Close()
+
+	ctrlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/sleep" && r.Method == http.MethodPost {
+			sleeping.Store(true)
+			_, _ = w.Write([]byte(`{"found":true,"running":false,"sleeping":true,"idle_shutdown_minutes":20}`))
+			return
+		}
+		if sleeping.Load() {
+			_, _ = w.Write([]byte(`{"found":true,"running":false,"sleeping":true,"idle_shutdown_minutes":20}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"found":true,"running":true,"healthy":true,"sleeping":false,"idle_shutdown_minutes":20}`))
+	}))
+	defer ctrlSrv.Close()
+
+	cfg := &config.Config{
+		EnableOfficeSuite:     true,
+		OfficeJWTSecret:       secret,
+		OfficeAutoSleep:       true,
+		OfficeAutoSleepURL:    ctrlSrv.URL,
+		CollaboraInternalURL:  collaboraSrv.URL,
+		CollaboraInternalHost: "127.0.0.1",
+	}
+	h := &Handler{
+		Cfg:    cfg,
+		Office: office.NewService(cfg, nil, nil, nil, nil, nil, nil),
+	}
+
+	// Populate discovery cache while awake.
+	if u, err := h.Office.Discovery.ResolveActionURL(context.Background(), "docx", true); err != nil || u != "/office/browser/v1/cool.html" {
+		t.Fatalf("warm ResolveActionURL: got=%q err=%v", u, err)
+	}
+
+	// Admin calls PostOfficeSleep -> must invalidate both HealthCache and Discovery cache.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/office/sleep", nil)
+	req = req.WithContext(auth.WithUser(req.Context(), auth.AuthUser{ID: uuid.New(), Role: "admin"}))
+	rec := httptest.NewRecorder()
+	h.PostOfficeSleep(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PostOfficeSleep expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Discovery cache must now be empty so stale URL is not returned while sleeping.
+	if _, err := h.Office.Discovery.ResolveActionURL(context.Background(), "docx", true); err == nil {
+		t.Fatal("expected discovery error after PostOfficeSleep invalidated cache")
 	}
 }

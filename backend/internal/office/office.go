@@ -83,6 +83,7 @@ func NewService(
 	var discovery *DiscoveryClient
 	if enabled {
 		discovery = NewDiscoveryClient(baseURL, allowed)
+		hc.SetOnNotReady(discovery.Invalidate)
 	}
 	return &Service{
 		Cfg:          cfg,
@@ -117,11 +118,12 @@ func (s *Service) TouchAsync() {
 	}
 }
 
-// WakeAsync starts a sleeping ONLYOFFICE container in the background.
+// WakeAsync starts a sleeping Collabora Online container in the background.
 func (s *Service) WakeAsync() {
 	if s.AutoSleepEnabled() {
 		s.AutoSleep.WakeAsync()
 		s.HealthCache.Invalidate()
+		s.Discovery.Invalidate()
 	}
 }
 

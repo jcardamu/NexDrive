@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/nexdrive/backend/internal/config"
 )
 
 const (
@@ -26,7 +28,7 @@ const (
 	defaultDockerSocketPath     = "/var/run/docker.sock"
 	defaultTargetService        = "collabora"
 	defaultIdleShutdownMinutes  = 20
-	devFallbackControllerSecret = "nexdrive-dev-office-jwt-secret-please-set-in-production-2026"
+	devFallbackControllerSecret = config.DevFallbackOfficeJWTSecret
 )
 
 // ControllerStatus is the JSON contract returned by office-controller endpoints.
@@ -201,7 +203,7 @@ func (c *dockerSockClient) startContainer(ctx context.Context, id string) error 
 }
 
 func (c *dockerSockClient) stopContainer(ctx context.Context, id string) error {
-	status, body, err := c.doJSON(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/stop?t=30", nil)
+	status, body, err := c.doJSON(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/stop?t=10", nil)
 	if err != nil {
 		return err
 	}
