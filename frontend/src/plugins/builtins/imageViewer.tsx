@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Download,
+  Loader2,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -9,6 +10,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { getFileExtension } from '@/lib/format';
+import { useAuthenticatedBlobUrl } from '@/lib/authenticatedMedia';
 import type { FilePlugin, PluginViewerProps } from '../types';
 
 const ImageViewerComponent: React.FC<PluginViewerProps> = ({
@@ -25,6 +27,8 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
   const ext = getFileExtension(node.name);
   const isSvg =
     ext === '.svg' || node.mime_type.toLowerCase().includes('svg');
+  const { src: resolvedSrc, loading: imageLoading, error: imageLoadError } =
+    useAuthenticatedBlobUrl(isSvg ? null : inlineUrl);
 
   useEffect(() => {
     setError(false);
@@ -119,7 +123,12 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
               Descargar archivo
             </button>
           </div>
-        ) : error ? (
+        ) : imageLoading ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="w-5 h-5 animate-spin" />
+            Cargando imagen...
+          </div>
+        ) : error || imageLoadError || !resolvedSrc ? (
           <div className="text-center space-y-3">
             <p className="text-sm text-muted-foreground">
               No se pudo cargar la vista previa de esta imagen.
@@ -134,8 +143,8 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
           </div>
         ) : (
           <img
-            key={inlineUrl}
-            src={inlineUrl}
+            key={resolvedSrc}
+            src={resolvedSrc}
             alt={node.name}
             onError={() => setError(true)}
             style={{

@@ -1,7 +1,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import type { HLJSApi } from 'highlight.js';
 import { Check, Code2, Copy, Download, Eye, Loader2 } from 'lucide-react';
-import { useAuthStore } from '@/stores/authStore';
+import { fetchAuthenticatedText } from '@/lib/authenticatedMedia';
 import { formatBytes, getFileExtension } from '@/lib/format';
 import type { FilePlugin, PluginViewerProps } from '../types';
 
@@ -95,19 +95,7 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
     setLoading(true);
     setError(null);
 
-    const token = useAuthStore.getState().accessToken;
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-
-    fetch(inlineUrl, {
-      credentials: 'include',
-      headers,
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`Error ${res.status} al cargar el archivo`);
-        return res.text();
-      })
+    fetchAuthenticatedText(inlineUrl, controller.signal)
       .then((text) => {
         setContent(text);
         setLoading(false);

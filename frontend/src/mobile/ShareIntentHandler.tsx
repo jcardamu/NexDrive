@@ -10,6 +10,8 @@ import type { SharedIntentFile } from './types';
 interface ShareIntentHandlerProps {
   open: boolean;
   files: SharedIntentFile[];
+  initialSpaceId?: string | null;
+  initialParentId?: string | null;
   onClose: () => void;
   onComplete?: () => void;
 }
@@ -37,6 +39,8 @@ async function resolveSharedFileBlob(item: SharedIntentFile): Promise<Blob> {
 export const ShareIntentHandler: React.FC<ShareIntentHandlerProps> = ({
   open,
   files,
+  initialSpaceId = null,
+  initialParentId = null,
   onClose,
   onComplete,
 }) => {
@@ -55,13 +59,17 @@ export const ShareIntentHandler: React.FC<ShareIntentHandlerProps> = ({
         if (!active) return;
         const list = res.items ?? [];
         setSpaces(list);
-        if (list.length > 0) setSelectedSpaceId(list[0].id);
+        if (initialSpaceId && list.some((s) => s.id === initialSpaceId)) {
+          setSelectedSpaceId(initialSpaceId);
+        } else if (list.length > 0) {
+          setSelectedSpaceId(list[0].id);
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [open]);
+  }, [open, initialSpaceId]);
 
   if (!open || files.length === 0) return null;
 
@@ -83,9 +91,11 @@ export const ShareIntentHandler: React.FC<ShareIntentHandlerProps> = ({
         setCurrentLabel(`${item.name} (${i + 1}/${files.length})`);
         const blob = await resolveSharedFileBlob(item);
 
+        const targetParentId =
+          selectedSpaceId === initialSpaceId ? (initialParentId ?? null) : null;
         await uploadBlobChunked({
           spaceId: selectedSpaceId,
-          parentId: null,
+          parentId: targetParentId,
           filename: item.name || `archivo_${i + 1}`,
           mimeType: item.mimeType || blob.type || 'application/octet-stream',
           blob,

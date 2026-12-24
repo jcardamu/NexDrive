@@ -65,7 +65,9 @@ interface AppShellProps {
     createFolderOpen: boolean;
     setCreateFolderOpen: (open: boolean) => void;
     triggerFileUpload: () => void;
+    triggerMediaUpload: () => void;
     triggerFolderUpload: () => void;
+    openNewDocument: (docType: NewDocType) => void;
   }) => React.ReactNode;
   activeSpaceId?: string;
   activeFolderId?: string | null;
@@ -102,6 +104,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [previewInitialMode, setPreviewInitialMode] = useState<'view' | 'edit'>('view');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   useUploadQueue();
@@ -462,6 +465,17 @@ export const AppShell: React.FC<AppShellProps> = ({
         }}
       />
       <input
+        ref={mediaInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          handleFilesSelected(e.target.files, false);
+          e.target.value = '';
+        }}
+      />
+      <input
         ref={folderInputRef}
         type="file"
         multiple
@@ -645,7 +659,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             createFolderOpen,
             setCreateFolderOpen,
             triggerFileUpload: () => fileInputRef.current?.click(),
+            triggerMediaUpload: () => mediaInputRef.current?.click(),
             triggerFolderUpload: () => folderInputRef.current?.click(),
+            openNewDocument: (docType) => setNewDocType(docType),
           })}
         </main>
       </div>

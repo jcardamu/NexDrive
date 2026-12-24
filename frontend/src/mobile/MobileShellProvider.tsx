@@ -1,5 +1,4 @@
 import React, { Suspense, useEffect, useState } from 'react';
-import { toast } from 'sonner';
 import { isNativeApp, registerDeepLinkHandler } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
@@ -66,7 +65,12 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
   const ready = useMobileStore((s) => s.ready);
   const activeServer = useMobileStore((s) => s.activeServer);
   const activeTab = useMobileStore((s) => s.activeTab);
+  const storeActiveSpaceId = useMobileStore((s) => s.activeSpaceId);
+  const storeActiveFolderId = useMobileStore((s) => s.activeFolderId);
   const activeModal = useMobileStore((s) => s.activeModal);
+
+  const resolvedSpaceId = activeSpaceId ?? storeActiveSpaceId;
+  const resolvedFolderId = activeSpaceId ? activeFolderId : (activeFolderId ?? storeActiveFolderId);
   const fabSheetOpen = useMobileStore((s) => s.fabSheetOpen);
   const isLocked = useMobileStore((s) => s.isLocked);
   const pendingShareFiles = useMobileStore((s) => s.pendingShareFiles);
@@ -274,8 +278,10 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
       default:
         if (onHostAction) {
           onHostAction(action);
-        } else {
-          toast.info('Abre tu unidad para completar esta acción.');
+        } else if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('nexdrive:mobile-action', { detail: { action } })
+          );
         }
         break;
     }
@@ -332,8 +338,8 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
         <Suspense fallback={null}>
           <LazyDocumentScannerModal
             open
-            spaceId={activeSpaceId}
-            parentId={activeFolderId}
+            spaceId={resolvedSpaceId}
+            parentId={resolvedFolderId}
             onClose={closeModal}
           />
         </Suspense>
@@ -356,6 +362,8 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
           <LazyShareIntentHandler
             open
             files={pendingShareFiles}
+            initialSpaceId={resolvedSpaceId}
+            initialParentId={resolvedFolderId}
             onClose={() => {
               clearPendingShareFiles();
               closeModal();

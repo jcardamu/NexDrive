@@ -50,8 +50,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError } from '@/api/client';
+import { fetchAuthenticatedText } from '@/lib/authenticatedMedia';
 import { formatBytes, getFileExtension } from '@/lib/format';
-import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -232,19 +232,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
     setLoading(true);
     setLoadError(null);
 
-    const token = useAuthStore.getState().accessToken;
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-
-    fetch(inlineUrl, {
-      credentials: 'include',
-      headers,
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`Error ${res.status} al cargar el archivo`);
-        return res.text();
-      })
+    fetchAuthenticatedText(inlineUrl, controller.signal)
       .then((text) => {
         lastSavedContentRef.current = text;
         contentRef.current = text;

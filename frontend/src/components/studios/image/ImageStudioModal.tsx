@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { fetchAuthenticatedBlob } from '@/lib/authenticatedMedia';
 import { formatBytes, getFileExtension } from '@/lib/format';
 import type { DriveNode, PluginContext } from '@/plugins/types';
 
@@ -213,12 +214,9 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     setLoading(true);
     setLoadError(null);
 
-    fetch(inlineUrl, { credentials: 'include', cache: 'no-store' })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.blob();
-      })
-      .then((blob) => {
+    const controller = new AbortController();
+    fetchAuthenticatedBlob(inlineUrl, controller.signal)
+      .then(({ blob }) => {
         if (cancelled) return;
         objUrl = URL.createObjectURL(blob);
         const image = new Image();
@@ -237,13 +235,14 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
         image.src = objUrl;
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
         setLoadError(err instanceof Error ? err.message : 'Error cargando imagen');
         setLoading(false);
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
   }, [inlineUrl]);

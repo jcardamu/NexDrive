@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
 import { pluginRegistry, type PluginContext } from '@/plugins';
 import { OFFICE_STUDIO_PLUGIN_ID } from '@/plugins/builtins/officeStudio';
 import { OfficeStudioModal } from '@/components/studios/office/OfficeStudioModal';
@@ -117,15 +118,21 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
       node.effective_permission === 'editor');
 
   const triggerDownload = (target: DriveNode) => {
+    const isPublic = Boolean(getDownloadUrl || publicShareToken || publicAccessToken);
     const url = getDownloadUrl
       ? getDownloadUrl(target, false)
       : api.getNodeDownloadUrl(target.id, false);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = target.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    if (isPublic) {
+      // Do NOT attach user Bearer token for public share downloads
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = target.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    void downloadAuthenticatedFile(url, target.name);
   };
 
   const ctx: PluginContext = {

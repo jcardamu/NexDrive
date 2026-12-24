@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
 import { formatBytes, formatDateTime, formatRelativeDate } from '@/lib/format';
 import { NodeThumbnail } from '@/components/ui/FileIcon';
 import type { DriveNode } from '@/types/api';
@@ -346,12 +347,18 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
                         {v.sha256}
                       </p>
                       <div className="flex items-center gap-2 pt-1">
-                        <a
-                          href={api.getNodeVersionDownloadUrl(node.id, v.id, false)}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadAuthenticatedFile(
+                              api.getNodeVersionDownloadUrl(node.id, v.id, false),
+                              node.name
+                            )
+                          }
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent font-medium"
                         >
                           <Download className="w-3 h-3" /> Descargar
-                        </a>
+                        </button>
                         {!isCurrent && canWrite && (
                           <button
                             type="button"

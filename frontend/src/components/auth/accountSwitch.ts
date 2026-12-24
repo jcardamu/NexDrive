@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { clearStreamTicketCache } from '@/lib/authenticatedMedia';
 import { useAuthStore } from '@/stores/authStore';
 import { useJobStore } from '@/stores/jobStore';
 import { useOfficeStore } from '@/stores/officeStore';
@@ -10,6 +11,7 @@ import type { AuthResponse } from '@/types/api';
  * data from Account A ever flashes or leaks when switching to Account B.
  */
 export function clearTransientClientState(queryClient: QueryClient): void {
+  clearStreamTicketCache();
   queryClient.clear();
   useJobStore.setState({ jobs: [], unreadCount: 0, previewNode: null });
   useOfficeStore.setState({ activeEditorsByNode: {}, saveStateByNode: {} });

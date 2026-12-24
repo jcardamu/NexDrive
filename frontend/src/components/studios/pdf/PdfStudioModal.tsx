@@ -50,6 +50,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { fetchAuthenticatedBlob } from '@/lib/authenticatedMedia';
 import { useAuthStore } from '@/stores/authStore';
 import { Dialog } from '@/components/ui/Dialog';
 import { DestinationModal } from '@/components/modals/DestinationModal';
@@ -193,11 +194,9 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     setLoading(true);
     setLoadError(null);
 
-    fetch(inlineUrl, { credentials: 'include', cache: 'no-store' })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.arrayBuffer();
-      })
+    const controller = new AbortController();
+    fetchAuthenticatedBlob(inlineUrl, controller.signal)
+      .then(({ blob }) => blob.arrayBuffer())
       .then(async (buf) => {
         if (cancelled) return;
         const rawBytes = new Uint8Array(buf);
@@ -223,7 +222,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         setLoading(false);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
         const msg = err instanceof Error ? err.message : '';
         const name =
           err && typeof err === 'object' && 'name' in err
@@ -246,6 +245,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
 
     return () => {
       cancelled = true;
+      controller.abort();
       for (const doc of pdfjsDocsRef.current) {
         void doc.destroy();
       }
@@ -730,11 +730,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   };
 
   const handleInsertCloudImage = async (imgNode: DriveNode) => {
-    const res = await fetch(api.getNodeDownloadUrl(imgNode.id, true), {
-      credentials: 'include',
-    });
-    if (!res.ok) throw new Error('No se pudo descargar la imagen');
-    const blob = await res.blob();
+    const { blob } = await fetchAuthenticatedBlob(api.getNodeDownloadUrl(imgNode.id, true));
     const reader = new FileReader();
     const dataUrl = await new Promise<string>((resolve, reject) => {
       reader.onload = () => resolve(String(reader.result));
@@ -830,11 +826,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   };
 
   const handleMergeCloudPdf = async (pdfNode: DriveNode) => {
-    const res = await fetch(api.getNodeDownloadUrl(pdfNode.id, true), {
-      credentials: 'include',
-    });
-    if (!res.ok) throw new Error('No se pudo descargar el PDF');
-    const buf = await res.arrayBuffer();
+    const { blob } = await fetchAuthenticatedBlob(api.getNodeDownloadUrl(pdfNode.id, true));
+    const buf = await blob.arrayBuffer();
     const rawBytes = new Uint8Array(buf);
     const docIdx = sourceDocsBytesRef.current.length;
     sourceDocsBytesRef.current.push(rawBytes);

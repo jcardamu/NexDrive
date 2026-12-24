@@ -4,6 +4,7 @@ import {
   setAccessToken as setPlatformAccessToken,
   setRefreshToken as setPlatformRefreshToken,
 } from '@/lib/platform';
+import { clearStreamTicketCache } from '@/lib/authenticatedMedia';
 import type {
   AuthResponse,
   Mandatory2FASetupResponse,
@@ -108,6 +109,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   setSudoExpiresAt: (sudoExpiresAt) => set({ sudoExpiresAt }),
   clearAuth: (notice) => {
     void clearPlatformTokens();
+    clearStreamTicketCache();
     set((state) => ({
       user: null,
       accessToken: null,
