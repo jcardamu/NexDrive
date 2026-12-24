@@ -159,17 +159,17 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
       onOpenChange={onOpenChange}
       title="Crear desde plantilla"
       description="Elige una plantilla prediseñada en español o una de tus plantillas guardadas."
-      maxWidthClass="max-w-4xl"
+      maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-4xl max-h-[90dvh] overflow-y-auto"
     >
       <div className="space-y-4">
         {/* Category Tabs */}
-        <div className="flex flex-wrap gap-1.5 border-b pb-3">
+        <div className="flex gap-1.5 border-b pb-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden touch-pan-x sm:flex-wrap">
           {TABS.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 whitespace-nowrap ${
                 tab === t.id
                   ? 'bg-primary text-primary-foreground shadow-sm'
                   : 'text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -238,7 +238,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                               type="button"
                               onClick={(e) => void handleDeleteCustom(tpl, e)}
                               disabled={deletingId === tpl.id}
-                              className="p-1 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-destructive/15 text-muted-foreground hover:text-destructive transition-all"
+                              className="p-1 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/15 text-muted-foreground hover:text-destructive transition-all"
                               title="Eliminar plantilla"
                             >
                               {deletingId === tpl.id ? (

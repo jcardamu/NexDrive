@@ -92,7 +92,12 @@ export const CloudNodePickerModal: React.FC<CloudNodePickerModalProps> = ({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={title} maxWidthClass="max-w-xl">
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-xl max-h-[90dvh] overflow-y-auto"
+    >
       <div className="space-y-3 text-xs">
         <div className="flex flex-wrap gap-1.5">
           {spaces.map((sp) => (

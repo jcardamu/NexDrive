@@ -183,9 +183,12 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
     ext === '.markdown' ||
     (!ext && node.mime_type.toLowerCase().includes('markdown'));
 
-  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(
-    isMarkdown ? (canEdit ? 'split' : 'preview') : 'edit'
-  );
+  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(() => {
+    if (!isMarkdown) return 'edit';
+    if (!canEdit) return 'preview';
+    const isSmall = typeof window !== 'undefined' && window.innerWidth < 768;
+    return isSmall ? 'edit' : 'split';
+  });
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -527,14 +530,16 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background text-foreground">
       {/* Header */}
-      <header className="h-12 px-3 sm:px-4 border-b bg-card flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+      <header className="h-12 px-2 sm:px-4 border-b bg-card flex items-center justify-between gap-1 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => void handleClose()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-accent text-xs font-medium shrink-0"
+            className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg hover:bg-accent text-xs font-medium shrink-0 min-h-[36px] sm:min-h-0"
+            title="Volver"
+            aria-label="Volver"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">Volver</span>
           </button>
 
@@ -613,46 +618,48 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {isMarkdown && (
-            <div className="inline-flex rounded-lg border p-0.5 bg-muted/50">
+            <div className="inline-flex rounded-lg border p-0.5 bg-muted/50 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('edit')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap ${
                   viewMode === 'edit'
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
-                title="Solo editor"
+                title="Editar"
+                aria-label="Editar"
               >
-                <Code2 className="w-3.5 h-3.5" />
+                <Code2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden lg:inline">Editor</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('split')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium ${
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap ${
                   viewMode === 'split'
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
                 title="Vista dividida"
               >
-                <Columns2 className="w-3.5 h-3.5" />
+                <Columns2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden lg:inline">Dividida</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('preview')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap ${
                   viewMode === 'preview'
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
                 title="Vista previa"
+                aria-label="Vista previa"
               >
-                <Eye className="w-3.5 h-3.5" />
+                <Eye className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden lg:inline">Previa</span>
               </button>
             </div>
@@ -680,13 +687,14 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
               type="button"
               onClick={() => void performSave(contentRef.current, false)}
               disabled={saveState === 'saving' || saveState === 'saved' || loading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95 disabled:opacity-50 shrink-0 min-h-[34px] sm:min-h-0"
               title="Guardar (Ctrl+S)"
+              aria-label="Guardar"
             >
               {saveState === 'saving' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : (
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5 shrink-0" />
               )}
               <span className="hidden sm:inline">Guardar</span>
             </button>
@@ -696,8 +704,9 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
             <button
               type="button"
               onClick={() => onDownload(node)}
-              className="p-1.5 rounded-lg border hover:bg-accent text-muted-foreground hover:text-foreground"
+              className="p-1.5 rounded-lg border hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
               title="Descargar archivo"
+              aria-label="Descargar archivo"
             >
               <Download className="w-4 h-4" />
             </button>
@@ -707,11 +716,11 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
 
       {/* Markdown Formatting Toolbar */}
       {isMarkdown && canEdit && viewMode !== 'preview' && !loading && !loadError && (
-        <div className="px-3 py-1.5 border-b bg-muted/30 flex items-center gap-1 overflow-x-auto shrink-0">
+        <div className="px-2 sm:px-3 py-1.5 border-b bg-muted/30 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden touch-pan-x shrink-0">
           <button
             type="button"
             onClick={() => insertLinePrefix('# ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Título H1"
           >
             <Heading1 className="w-4 h-4" />
@@ -719,7 +728,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertLinePrefix('## ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Título H2"
           >
             <Heading2 className="w-4 h-4" />
@@ -727,16 +736,16 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertLinePrefix('### ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Título H3"
           >
             <Heading3 className="w-4 h-4" />
           </button>
-          <div className="h-4 w-px bg-border mx-1" />
+          <div className="h-4 w-px bg-border mx-1 shrink-0" />
           <button
             type="button"
             onClick={() => insertSnippet('**', '**', 'negrita')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Negrita"
           >
             <Bold className="w-4 h-4" />
@@ -744,7 +753,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertSnippet('*', '*', 'cursiva')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Cursiva"
           >
             <Italic className="w-4 h-4" />
@@ -752,16 +761,16 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertLinePrefix('> ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Cita"
           >
             <Quote className="w-4 h-4" />
           </button>
-          <div className="h-4 w-px bg-border mx-1" />
+          <div className="h-4 w-px bg-border mx-1 shrink-0" />
           <button
             type="button"
             onClick={() => insertLinePrefix('- ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Lista con viñetas"
           >
             <List className="w-4 h-4" />
@@ -769,7 +778,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertLinePrefix('1. ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Lista numerada"
           >
             <ListOrdered className="w-4 h-4" />
@@ -777,12 +786,12 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertLinePrefix('- [ ] ')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Lista de tareas"
           >
             <ListChecks className="w-4 h-4" />
           </button>
-          <div className="h-4 w-px bg-border mx-1" />
+          <div className="h-4 w-px bg-border mx-1 shrink-0" />
           <button
             type="button"
             onClick={() =>
@@ -791,7 +800,7 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
                 ''
               )
             }
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Insertar tabla"
           >
             <Table className="w-4 h-4" />
@@ -799,13 +808,13 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           <button
             type="button"
             onClick={() => insertSnippet('\n```\n', '\n```\n', 'código')}
-            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
             title="Bloque de código"
           >
             <Code2 className="w-4 h-4" />
           </button>
 
-          <span className="ml-auto text-[11px] text-muted-foreground hidden sm:inline px-2">
+          <span className="ml-auto text-[11px] text-muted-foreground hidden sm:inline px-2 shrink-0 whitespace-nowrap">
             {lineCount} líneas · Ctrl+S para guardar
           </span>
         </div>

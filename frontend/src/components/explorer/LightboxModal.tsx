@@ -228,19 +228,20 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background/95 backdrop-blur-md">
       {/* Header bar */}
-      <header className="flex items-center justify-between gap-4 px-4 py-3 border-b bg-card/80">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="flex items-center justify-between gap-2 sm:gap-4 px-2.5 sm:px-4 py-2 sm:py-3 border-b bg-card/80 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-2 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
             title="Cerrar vista previa (Esc)"
+            aria-label="Cerrar vista previa"
           >
             <X className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold truncate">{node.name}</h2>
-            <p className="text-[11px] text-muted-foreground">
+            <h2 className="text-xs sm:text-sm font-semibold truncate">{node.name}</h2>
+            <p className="text-[11px] text-muted-foreground truncate">
               {currentIdx >= 0
                 ? `${currentIdx + 1} de ${previewableFiles.length}`
                 : node.mime_type}
@@ -248,7 +249,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {matchingViewers.length > 1 && (
             <div className="hidden sm:flex items-center gap-1.5 text-xs">
               <Puzzle className="w-3.5 h-3.5 text-muted-foreground" />
@@ -280,10 +281,12 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           <button
             type="button"
             onClick={() => triggerDownload(node)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95 shrink-0 min-h-[34px] sm:min-h-0"
+            title="Descargar"
+            aria-label="Descargar"
           >
-            <Download className="w-3.5 h-3.5" />
-            Descargar
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden min-[340px]:inline">Descargar</span>
           </button>
         </div>
       </header>
@@ -294,10 +297,10 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           <button
             type="button"
             onClick={() => onSelectNode(previewableFiles[currentIdx - 1])}
-            className="absolute left-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-card/90 border shadow-lg hover:bg-accent transition-colors"
+            className="absolute left-1.5 sm:left-3 top-1/2 -translate-y-1/2 z-20 p-2 sm:p-2.5 rounded-full bg-card/90 border shadow-lg hover:bg-accent transition-colors"
             title="Archivo anterior (←)"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         )}
 
@@ -318,10 +321,10 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           <button
             type="button"
             onClick={() => onSelectNode(previewableFiles[currentIdx + 1])}
-            className="absolute right-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-card/90 border shadow-lg hover:bg-accent transition-colors"
+            className="absolute right-1.5 sm:right-3 top-1/2 -translate-y-1/2 z-20 p-2 sm:p-2.5 rounded-full bg-card/90 border shadow-lg hover:bg-accent transition-colors"
             title="Archivo siguiente (→)"
           >
-            <ChevronRight className="w-5 h-5" />
+            <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         )}
       </div>

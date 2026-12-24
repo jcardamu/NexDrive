@@ -203,7 +203,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
       onOpenChange={onOpenChange}
       title="Firmar documento"
       description="Dibuja, escribe o sube tu firma y guárdala para reutilizarla."
-      maxWidthClass="max-w-2xl"
+      maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-2xl max-h-[90dvh] overflow-y-auto"
     >
       <div className="space-y-4 text-xs">
         {/* Saved Signatures */}
@@ -236,7 +236,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                       e.stopPropagation();
                       void handleDeleteSaved(sig.id);
                     }}
-                    className="absolute top-1.5 right-1.5 p-1 rounded-md bg-background/80 text-destructive opacity-0 group-hover:opacity-100 hover:bg-destructive hover:text-destructive-foreground transition-opacity"
+                    className="absolute top-1.5 right-1.5 p-1 rounded-md bg-background/80 text-destructive opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive hover:text-destructive-foreground transition-opacity"
                     title="Eliminar firma"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -318,7 +318,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="w-full h-44 cursor-crosshair block"
+              className="w-full h-44 cursor-crosshair block touch-none"
             />
           </div>
         )}
@@ -332,7 +332,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               placeholder="Escribe tu nombre completo..."
               className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
             />
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {FONT_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -371,8 +371,8 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
         )}
 
         {/* Save toggle & Action */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -388,12 +388,12 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
                 value={sigName}
                 onChange={(e) => setSigName(e.target.value)}
                 placeholder="Nombre de firma"
-                className="w-36 rounded-lg border bg-background px-2 py-1 text-xs"
+                className="w-full sm:w-36 rounded-lg border bg-background px-2 py-1.5 sm:py-1 text-xs"
               />
             )}
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => onOpenChange(false)}

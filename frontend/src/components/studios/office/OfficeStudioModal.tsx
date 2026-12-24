@@ -98,6 +98,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editorReady, setEditorReady] = useState(false);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [forcingSave, setForcingSave] = useState(false);
   const [converting, setConverting] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
@@ -265,6 +266,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
 
     const mount = async () => {
       setEditorReady(false);
+      setLoadTimedOut(false);
       setLoadError(null);
       try {
         const docsApi = await loadOnlyOfficeApi(configResp.api_js_url);
@@ -334,6 +336,18 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
       }
     };
   }, [configResp, officeReady, node.id, setSaveStatus]);
+
+  // Non-intrusive fallback if ONLYOFFICE iframe takes too long (>25s) to signal readiness
+  useEffect(() => {
+    if (!configResp || !officeReady || editorReady || loadError) {
+      setLoadTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLoadTimedOut(true);
+    }, 25_000);
+    return () => window.clearTimeout(timer);
+  }, [configResp, officeReady, editorReady, loadError]);
 
   const handleForceSave = useCallback(
     async (silent = false) => {
@@ -524,15 +538,16 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background text-foreground">
       {/* Compact NexDrive Office Studio Header */}
-      <header className="h-12 px-3 sm:px-4 border-b bg-card flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+      <header className="h-12 px-2 sm:px-4 border-b bg-card flex items-center justify-between gap-1 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={handleBack}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-accent text-xs font-medium shrink-0"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg hover:bg-accent text-xs font-medium shrink-0 min-h-[36px] sm:min-h-0"
             title="Volver"
+            aria-label="Volver"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">Volver</span>
           </button>
 
@@ -620,13 +635,14 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
               type="button"
               onClick={() => void handleForceSave(false)}
               disabled={forcingSave}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent disabled:opacity-50 shrink-0 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0"
               title="Forzar guardado ahora"
+              aria-label="Guardar"
             >
               {forcingSave ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : (
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5 shrink-0" />
               )}
               <span className="hidden sm:inline">Guardar</span>
             </button>
@@ -636,9 +652,11 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
             <button
               type="button"
               onClick={() => onShare(node)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95"
+              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95 shrink-0 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0"
+              title="Compartir"
+              aria-label="Compartir"
             >
-              <Share2 className="w-3.5 h-3.5" />
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">Compartir</span>
             </button>
           )}
@@ -647,8 +665,9 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
             <button
               type="button"
               onClick={() => onDownload(node)}
-              className="p-1.5 rounded-lg border hover:bg-accent text-muted-foreground hover:text-foreground"
+              className="p-1.5 rounded-lg border hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
               title="Descargar archivo"
+              aria-label="Descargar archivo"
             >
               <Download className="w-4 h-4" />
             </button>
@@ -764,11 +783,50 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         ) : (
           <>
             {(loadingConfig || !editorReady) && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background/80 backdrop-blur-xs">
-                <Loader2 className="w-7 h-7 animate-spin text-primary" />
-                <p className="text-xs text-muted-foreground">
-                  {loadingConfig ? 'Preparando sesión segura...' : 'Cargando editor ofimático...'}
-                </p>
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 p-4 bg-background/85 backdrop-blur-xs">
+                {loadTimedOut ? (
+                  <div className="max-w-sm w-full rounded-2xl border bg-card p-5 text-center space-y-3 shadow-lg">
+                    <AlertTriangle className="w-7 h-7 text-amber-500 mx-auto" />
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-semibold">
+                        Office Studio está tardando en cargar
+                      </h3>
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        El editor aún no ha respondido. Si estás en la app móvil y el visor queda bloqueado, comprueba que el servidor (<span className="font-mono">app-proxy</span>) esté actualizado para permitir el embebido móvil.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoadTimedOut(false);
+                          void loadConfig();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Reintentar
+                      </button>
+                      {onDownload && (
+                        <button
+                          type="button"
+                          onClick={() => onDownload(node)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Descargar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <Loader2 className="w-7 h-7 animate-spin text-primary" />
+                    <p className="text-xs text-muted-foreground text-center">
+                      {loadingConfig ? 'Preparando sesión segura...' : 'Cargando editor ofimático...'}
+                    </p>
+                  </>
+                )}
               </div>
             )}
             <div id={containerIdRef.current} className="w-full h-full" />
