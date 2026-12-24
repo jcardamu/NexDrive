@@ -1,97 +1,173 @@
 import { getApiBaseUrl, isNativeApp } from '@/lib/platform';
 
-export interface OnlyOfficeDocEditor {
-  destroyEditor?: () => void;
-  downloadAs?: (format?: string) => void;
-  requestEditRights?: () => void;
-  showMessage?: (message: string) => void;
+export interface WopiPostMessage<T = Record<string, unknown>> {
+  MessageId: string;
+  SendTime: number;
+  Values?: T;
 }
 
-export interface OnlyOfficeDocsAPI {
-  DocEditor: new (placeholderId: string, config: Record<string, unknown>) => OnlyOfficeDocEditor;
-}
-
-declare global {
-  interface Window {
-    DocsAPI?: OnlyOfficeDocsAPI;
-  }
-}
-
-const loadingPromises = new Map<string, Promise<OnlyOfficeDocsAPI>>();
-
-/**
- * Resolves the ONLYOFFICE api.js URL safely:
- * - Only allows relative paths starting with `/` (defense in depth against untrusted URLs).
- * - On native mobile, prepends the active server origin so WebView loads from the real server.
- */
-export function resolveOnlyOfficeScriptUrl(apiJsUrl: string): string {
-  const relativePath = apiJsUrl.startsWith('/')
-    ? apiJsUrl
-    : '/office/web-apps/apps/api/documents/api.js';
-  if (!isNativeApp()) {
-    return relativePath;
-  }
-  const origin = getApiBaseUrl().replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
-  return origin ? `${origin}${relativePath}` : relativePath;
+export interface ActionSaveOptions {
+  dontTerminateEdit?: boolean;
+  dontSaveIfUnmodified?: boolean;
+  notify?: boolean;
 }
 
 /**
- * Dynamically injects ONLYOFFICE api.js ONLY when the user opens an Office
- * file while the suite is enabled & ready. Guarantees zero requests in Mode OFF.
+ * Returns the active server origin (without `/api/v1` or trailing slash) when running
+ * inside a native Capacitor shell, or an empty string on same-origin web.
  */
-export function loadOnlyOfficeApi(apiJsUrl: string): Promise<OnlyOfficeDocsAPI> {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('ONLYOFFICE requiere un navegador web'));
+export function resolveServerOrigin(): string {
+  if (!isNativeApp()) return '';
+  return getApiBaseUrl().replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
+}
+
+/**
+ * Resolves a Collabora Online WOPI `action_url` safely:
+ * - Relative paths starting with `/` (and NOT `//`) are kept relative on web,
+ *   and prefixed with the active server origin on native mobile.
+ * - Absolute URLs are accepted ONLY if they match the expected origin
+ *   (current `window.location.origin` on web, or active server origin on mobile).
+ * - Invalid / untrusted URLs return `''`.
+ */
+export function resolveOfficeActionUrl(actionUrl: string): string {
+  const trimmed = (actionUrl || '').trim();
+  if (!trimmed) return '';
+
+  // Reject protocol-relative URLs (e.g. "//evil.com/cool.html")
+  if (trimmed.startsWith('//')) return '';
+
+  const nativeOrigin = resolveServerOrigin();
+
+  if (trimmed.startsWith('/')) {
+    return nativeOrigin ? `${nativeOrigin}${trimmed}` : trimmed;
   }
 
-  if (window.DocsAPI?.DocEditor) {
-    return Promise.resolve(window.DocsAPI);
-  }
-
-  const safeUrl = resolveOnlyOfficeScriptUrl(apiJsUrl);
-
-  const existing = loadingPromises.get(safeUrl);
-  if (existing) return existing;
-
-  const promise = new Promise<OnlyOfficeDocsAPI>((resolve, reject) => {
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      `script[data-nexdrive-onlyoffice="${safeUrl}"]`
-    );
-
-    const handleLoad = () => {
-      if (window.DocsAPI?.DocEditor) {
-        resolve(window.DocsAPI);
-      } else {
-        loadingPromises.delete(safeUrl);
-        reject(new Error('El script de ONLYOFFICE no expuso DocsAPI.DocEditor'));
-      }
-    };
-
-    const handleError = () => {
-      loadingPromises.delete(safeUrl);
-      reject(new Error('No se pudo cargar la API de ONLYOFFICE. Comprueba que la suite esté iniciada.'));
-    };
-
-    if (existingScript) {
-      existingScript.addEventListener('load', handleLoad, { once: true });
-      existingScript.addEventListener('error', handleError, { once: true });
-      return;
+  // Absolute URL: validate protocol & origin against expected server origin
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
     }
-
-    const script = document.createElement('script');
-    script.src = safeUrl;
-    script.async = true;
-    script.defer = true;
-    script.dataset.nexdriveOnlyoffice = safeUrl;
-    script.addEventListener('load', handleLoad, { once: true });
-    script.addEventListener('error', handleError, { once: true });
-    document.head.appendChild(script);
-  });
-
-  loadingPromises.set(safeUrl, promise);
-  return promise;
+    const expectedOrigin =
+      nativeOrigin ||
+      (typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin.replace(/\/+$/, '')
+        : '');
+    if (!expectedOrigin || parsed.origin !== expectedOrigin) {
+      return '';
+    }
+    return trimmed;
+  } catch {
+    return '';
+  }
 }
 
-export function resetOnlyOfficeLoaderForTests(): void {
-  loadingPromises.clear();
+/**
+ * Returns the strict origin expected for Collabora Online WOPI `postMessage`
+ * communication (both inbound event validation and outbound `targetOrigin`).
+ */
+export function getOfficeExpectedOrigin(resolvedActionUrl: string): string {
+  const trimmed = (resolvedActionUrl || '').trim();
+  if (!trimmed) return '';
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      return new URL(trimmed).origin;
+    } catch {
+      return '';
+    }
+  }
+
+  const nativeOrigin = resolveServerOrigin();
+  if (nativeOrigin) {
+    try {
+      return new URL(nativeOrigin).origin;
+    } catch {
+      return '';
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return '';
+}
+
+/**
+ * Strict origin verification for inbound WOPI `postMessage` events.
+ */
+export function isAllowedOfficeOrigin(eventOrigin: string, expectedOrigin: string): boolean {
+  if (!eventOrigin || !expectedOrigin) return false;
+  return eventOrigin === expectedOrigin;
+}
+
+/**
+ * Serializes a WOPI PostMessage envelope as JSON string for Collabora Online.
+ */
+export function serializeWopiMessage(
+  messageId: string,
+  values: Record<string, unknown> = {},
+  sendTime = Date.now()
+): string {
+  const payload: WopiPostMessage = {
+    MessageId: messageId,
+    SendTime: sendTime,
+    Values: values,
+  };
+  return JSON.stringify(payload);
+}
+
+/**
+ * Safely parses an inbound WOPI PostMessage payload from Collabora Online.
+ * Returns `null` if the payload is malformed or missing a valid `MessageId`.
+ */
+export function parseWopiMessage(data: unknown): WopiPostMessage | null {
+  let raw: unknown = data;
+  if (typeof data === 'string') {
+    if (!data.trim()) return null;
+    try {
+      raw = JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.MessageId !== 'string' || !obj.MessageId.trim()) {
+    return null;
+  }
+  const values =
+    obj.Values && typeof obj.Values === 'object' && !Array.isArray(obj.Values)
+      ? (obj.Values as Record<string, unknown>)
+      : undefined;
+  return {
+    MessageId: obj.MessageId,
+    SendTime: typeof obj.SendTime === 'number' ? obj.SendTime : 0,
+    Values: values,
+  };
+}
+
+export function buildHostPostmessageReadyMessage(sendTime = Date.now()): string {
+  return serializeWopiMessage('Host_PostmessageReady', {}, sendTime);
+}
+
+export function buildActionSaveMessage(
+  opts: ActionSaveOptions = {},
+  sendTime = Date.now()
+): string {
+  return serializeWopiMessage(
+    'Action_Save',
+    {
+      DontTerminateEdit: opts.dontTerminateEdit ?? true,
+      DontSaveIfUnmodified: opts.dontSaveIfUnmodified ?? true,
+      Notify: opts.notify ?? true,
+    },
+    sendTime
+  );
+}
+
+export function buildActionCloseMessage(sendTime = Date.now()): string {
+  return serializeWopiMessage('Action_Close', {}, sendTime);
 }

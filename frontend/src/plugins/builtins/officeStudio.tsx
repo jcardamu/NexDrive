@@ -114,7 +114,7 @@ export function createOfficeStudioPlugin(extensions: string[]): FilePlugin {
 
   return {
     id: OFFICE_STUDIO_PLUGIN_ID,
-    name: 'Office Studio (ONLYOFFICE)',
+    name: 'Office Studio (Collabora Online)',
     version: '4.0.0',
     icon: 'FileText',
     kind: 'editor',

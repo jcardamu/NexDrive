@@ -121,7 +121,19 @@ export type OfficeTemplatesResponse = components['schemas']['OfficeTemplatesResp
 export type CreateOfficeTemplateFromNodeRequest = components['schemas']['CreateOfficeTemplateFromNodeRequest'];
 export type CreateOfficeDocumentRequest = components['schemas']['CreateOfficeDocumentRequest'];
 export type OfficeEditorPresence = components['schemas']['OfficeEditorPresence'];
-export type OfficeEditorConfigResponse = components['schemas']['OfficeEditorConfigResponse'];
+export type OfficeEditorConfigResponse = Omit<
+  components['schemas']['OfficeEditorConfigResponse'],
+  'api_js_url' | 'config' | 'can_edit' | 'version_number'
+> & {
+  api_js_url?: string;
+  config?: Record<string, unknown>;
+  engine?: 'collabora' | 'onlyoffice';
+  action_url?: string; // e.g. "/office/browser/.../cool.html?WOPISrc=..."
+  wopi_access_token?: string;
+  wopi_access_token_ttl?: number; // Unix ms
+  version_number?: number;
+  can_edit?: boolean;
+};
 export type OfficeCallbackRequest = components['schemas']['OfficeCallbackRequest'];
 export type OfficeCallbackResponse = components['schemas']['OfficeCallbackResponse'];
 export type OfficeForceSaveResponse = components['schemas']['OfficeForceSaveResponse'];

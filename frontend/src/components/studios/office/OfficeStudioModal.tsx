@@ -23,7 +23,14 @@ import {
 } from '@/stores/capabilitiesStore';
 import { useOfficeStore } from '@/stores/officeStore';
 import { useThemeStore } from '@/stores/themeStore';
-import { loadOnlyOfficeApi, type OnlyOfficeDocEditor } from './officeScriptLoader';
+import {
+  buildActionSaveMessage,
+  buildHostPostmessageReadyMessage,
+  getOfficeExpectedOrigin,
+  isAllowedOfficeOrigin,
+  parseWopiMessage,
+  resolveOfficeActionUrl,
+} from './officeScriptLoader';
 import type { DriveNode, OfficeEditorConfigResponse, OfficeEditorPresence } from '@/types/api';
 
 interface OfficeStudioModalProps {
@@ -92,9 +99,11 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const sseSaveState = useOfficeStore((s) => s.saveStateByNode[node.id]);
   const setActiveEditors = useOfficeStore((s) => s.setActiveEditors);
   const setSaveStatus = useOfficeStore((s) => s.setSaveStatus);
+  const markSaved = useOfficeStore((s) => s.markSaved);
   const resetTransientSaveState = useOfficeStore((s) => s.resetTransientSaveState);
 
   const [configResp, setConfigResp] = useState<OfficeEditorConfigResponse | null>(null);
+  const [submitSeq, setSubmitSeq] = useState(0);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editorReady, setEditorReady] = useState(false);
@@ -108,38 +117,58 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
   const [nameDraft, setNameDraft] = useState(node.name);
   const [savingName, setSavingName] = useState(false);
 
-  const editorRef = useRef<OnlyOfficeDocEditor | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const postMessageReadyRef = useRef(false);
+  const manualSavePendingRef = useRef(false);
   const forceSaveTimerRef = useRef<number | null>(null);
-  const containerIdRef = useRef<string>(`nexdrive-office-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}`);
+  const iframeName = useMemo(
+    () => `nexdrive-office-frame-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+    [node.id]
+  );
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
+
+  const fullActionUrl = useMemo(
+    () => (configResp?.action_url ? resolveOfficeActionUrl(configResp.action_url) : ''),
+    [configResp?.action_url]
+  );
+  const expectedOrigin = useMemo(
+    () => getOfficeExpectedOrigin(fullActionUrl),
+    [fullActionUrl]
+  );
+  const wopiAccessToken = configResp?.wopi_access_token ?? '';
+  const wopiAccessTokenTtl = configResp?.wopi_access_token_ttl ?? 0;
+
+  const clearForceSaveTimer = useCallback(() => {
+    if (forceSaveTimerRef.current !== null) {
+      window.clearTimeout(forceSaveTimerRef.current);
+      forceSaveTimerRef.current = null;
+    }
+  }, []);
 
   // Reset stale transient "Guardando..." / "Error" state when opening a file
   useEffect(() => {
     resetTransientSaveState(node.id);
     setIsDirty(false);
+    manualSavePendingRef.current = false;
+    postMessageReadyRef.current = false;
     return () => {
-      if (forceSaveTimerRef.current !== null) {
-        window.clearTimeout(forceSaveTimerRef.current);
-        forceSaveTimerRef.current = null;
-      }
+      clearForceSaveTimer();
     };
-  }, [node.id, resetTransientSaveState]);
+  }, [node.id, resetTransientSaveState, clearForceSaveTimer]);
 
   // Clear safety timer once SSE reports saved or error
   useEffect(() => {
-    if (
-      (sseSaveState?.status === 'saved' || sseSaveState?.status === 'error') &&
-      forceSaveTimerRef.current !== null
-    ) {
-      window.clearTimeout(forceSaveTimerRef.current);
-      forceSaveTimerRef.current = null;
+    if (sseSaveState?.status === 'saved' || sseSaveState?.status === 'error') {
+      clearForceSaveTimer();
+      setForcingSave(false);
       if (sseSaveState.status === 'saved') {
         setIsDirty(false);
       }
     }
-  }, [sseSaveState?.status]);
+  }, [sseSaveState?.status, clearForceSaveTimer]);
 
   useEffect(() => {
     setNameDraft(node.name);
@@ -153,7 +182,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Auto-wake sleeping ONLYOFFICE when a user opens a document, then poll every 3s until ready
+  // Auto-wake sleeping Collabora Online when a user opens a document, then poll every 3s until ready
   useEffect(() => {
     if (!officeEnabled || officeReady) {
       wakeRequestedRef.current = false;
@@ -165,7 +194,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
       wakeRequestedRef.current = true;
       try {
         if (isPublic) {
-          // Public endpoint wakes ONLYOFFICE on backend when returning 503 OFFICE_STARTING
+          // Public endpoint wakes Collabora Online on backend when returning 503 OFFICE_STARTING
           await api.getPublicOfficeConfig(publicShareToken!, node.id, publicAccessToken);
         } else if (officeSleeping || officeAutosleep) {
           await api.wakeOfficeSuite();
@@ -198,11 +227,14 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
 
   const isDark = resolveEffectiveDark(themeMode);
 
-  // Fetch signed editor config once suite is ready (includes theme & type inside the signed JWT)
+  // Fetch WOPI editor config once suite is ready (token is posted via hidden form, never in URL)
   const loadConfig = useCallback(async () => {
     if (!officeEnabled || !officeReady) return;
     setLoadingConfig(true);
     setLoadError(null);
+    setEditorReady(false);
+    setLoadTimedOut(false);
+    postMessageReadyRef.current = false;
     try {
       const uiOpts = {
         theme: (isDark ? 'dark' : 'light') as 'dark' | 'light',
@@ -220,13 +252,32 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
             effectiveCanEdit ? 'edit' : 'view',
             uiOpts
           );
+
+      if (!resp.action_url || !resp.wopi_access_token) {
+        setConfigResp(null);
+        setLoadError(
+          'La configuración del servidor no incluye los parámetros WOPI de Collabora Online.'
+        );
+        return;
+      }
+
+      const resolved = resolveOfficeActionUrl(resp.action_url);
+      if (!resolved) {
+        setConfigResp(null);
+        setLoadError(
+          'La URL de Collabora Online devuelta por el servidor no es válida o no pertenece a este origen.'
+        );
+        return;
+      }
+
       setConfigResp(resp);
+      setSubmitSeq((n) => n + 1);
       if (resp.active_editors && !isPublic) {
         setActiveEditors(node.id, resp.active_editors);
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) {
-        // Backend may still be booting ONLYOFFICE; refresh capabilities and wait
+        // Backend may still be booting Collabora Online; refresh capabilities and wait
         void fetchCapabilities();
         setLoadError(null);
       } else if (err instanceof ApiError && err.status === 423) {
@@ -235,7 +286,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
         setLoadError(
           err instanceof Error
             ? err.message
-            : 'No se pudo obtener la configuración del editor ofimático.'
+            : 'No se pudo obtener la configuración del editor Collabora Online.'
         );
       }
     } finally {
@@ -259,85 +310,18 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     void loadConfig();
   }, [loadConfig]);
 
-  // Mount ONLYOFFICE DocEditor inside placeholder div without mutating signed JWT fields
+  // Submit the hidden WOPI POST form into the target iframe whenever a fresh config is ready
   useEffect(() => {
-    if (!configResp || !officeReady) return;
-    let cancelled = false;
+    if (!officeReady || !fullActionUrl || !wopiAccessToken || submitSeq === 0) return;
+    const form = formRef.current;
+    if (!form) return;
+    setEditorReady(false);
+    setLoadTimedOut(false);
+    postMessageReadyRef.current = false;
+    form.submit();
+  }, [officeReady, fullActionUrl, wopiAccessToken, wopiAccessTokenTtl, submitSeq]);
 
-    const mount = async () => {
-      setEditorReady(false);
-      setLoadTimedOut(false);
-      setLoadError(null);
-      try {
-        const docsApi = await loadOnlyOfficeApi(configResp.api_js_url);
-        if (cancelled) return;
-
-        // Destroy any previous instance cleanly
-        if (editorRef.current?.destroyEditor) {
-          try {
-            editorRef.current.destroyEditor();
-          } catch {
-            // ignore teardown error
-          }
-          editorRef.current = null;
-        }
-
-        const rawConfig = (configResp.config ?? {}) as Record<string, unknown>;
-        const mergedConfig: Record<string, unknown> = {
-          ...rawConfig,
-          width: '100%',
-          height: '100%',
-          ...(configResp.token ? { token: configResp.token } : {}),
-          events: {
-            onAppReady: () => {
-              if (!cancelled) setEditorReady(true);
-            },
-            onDocumentReady: () => {
-              if (!cancelled) setEditorReady(true);
-            },
-            onDocumentStateChange: (ev: { data?: boolean }) => {
-              if (!cancelled) {
-                const dirty = Boolean(ev?.data);
-                setIsDirty(dirty);
-                if (dirty) {
-                  setSaveStatus(node.id, 'editing');
-                }
-              }
-            },
-            onError: (ev: { data?: { errorDescription?: string } }) => {
-              if (cancelled) return;
-              const desc = ev?.data?.errorDescription;
-              setLoadError(desc || 'Error interno en el editor ONLYOFFICE.');
-            },
-          },
-        };
-
-        const instance = new docsApi.DocEditor(containerIdRef.current, mergedConfig);
-        editorRef.current = instance;
-      } catch (err) {
-        if (cancelled) return;
-        setLoadError(
-          err instanceof Error ? err.message : 'No se pudo inicializar Office Studio.'
-        );
-      }
-    };
-
-    void mount();
-
-    return () => {
-      cancelled = true;
-      if (editorRef.current?.destroyEditor) {
-        try {
-          editorRef.current.destroyEditor();
-        } catch {
-          // ignore teardown errors
-        }
-        editorRef.current = null;
-      }
-    };
-  }, [configResp, officeReady, node.id, setSaveStatus]);
-
-  // Non-intrusive fallback if ONLYOFFICE iframe takes too long (>25s) to signal readiness
+  // Non-intrusive fallback if Collabora Online iframe takes too long (>25s) to signal readiness
   useEffect(() => {
     if (!configResp || !officeReady || editorReady || loadError) {
       setLoadTimedOut(false);
@@ -349,56 +333,6 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [configResp, officeReady, editorReady, loadError]);
 
-  const handleForceSave = useCallback(
-    async (silent = false) => {
-      if (isPublic || !effectiveCanEdit || forcingSave) return;
-      if (forceSaveTimerRef.current !== null) {
-        window.clearTimeout(forceSaveTimerRef.current);
-        forceSaveTimerRef.current = null;
-      }
-      setForcingSave(true);
-      setSaveStatus(node.id, 'saving');
-      try {
-        const res = await api.forceSaveOfficeDocument(node.id);
-        if (res.error_code === 4) {
-          setSaveStatus(node.id, 'saved');
-          setIsDirty(false);
-          if (!silent) {
-            toast.info('No hay cambios pendientes por guardar');
-          }
-        } else if (res.requested) {
-          if (!silent) {
-            toast.success('Guardado solicitado a Office Studio');
-          }
-          // Safety fallback in case SSE event is missed
-          forceSaveTimerRef.current = window.setTimeout(() => {
-            forceSaveTimerRef.current = null;
-            void queryClient.invalidateQueries({ queryKey: ['nodes'] });
-            void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
-            const cur = useOfficeStore.getState().saveStateByNode[node.id];
-            if (cur?.status === 'saving') {
-              setSaveStatus(node.id, 'idle');
-            }
-          }, 15_000);
-        } else {
-          setSaveStatus(node.id, 'idle');
-          if (!silent) {
-            toast.info('Office Studio no reportó cambios para guardar');
-          }
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Error al forzar guardado';
-        setSaveStatus(node.id, 'error', msg);
-        if (!silent) {
-          toast.error(msg);
-        }
-      } finally {
-        setForcingSave(false);
-      }
-    },
-    [isPublic, effectiveCanEdit, forcingSave, node.id, queryClient, setSaveStatus]
-  );
-
   const handleBack = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['nodes'] });
     void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
@@ -407,7 +341,170 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
     onClose();
   }, [queryClient, node.id, onClose]);
 
-  // Preventive ForceSave 2 minutes before session expiration (Phase 3 sessionExpiresAt)
+  // Collabora Online WOPI postMessage protocol listener
+  useEffect(() => {
+    if (typeof window === 'undefined' || !expectedOrigin) return;
+
+    const sendToCollabora = (payload: string) => {
+      const targetWindow = iframeRef.current?.contentWindow;
+      if (!targetWindow) return false;
+      targetWindow.postMessage(payload, expectedOrigin);
+      return true;
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (!isAllowedOfficeOrigin(event.origin, expectedOrigin)) return;
+      if (
+        iframeRef.current?.contentWindow &&
+        event.source &&
+        event.source !== iframeRef.current.contentWindow
+      ) {
+        return;
+      }
+
+      const msg = parseWopiMessage(event.data);
+      if (!msg) return;
+
+      switch (msg.MessageId) {
+        case 'App_LoadingStatus': {
+          const status = msg.Values?.Status;
+          if (status === 'Frame_Ready' || status === 'Document_Loaded') {
+            postMessageReadyRef.current = true;
+            sendToCollabora(buildHostPostmessageReadyMessage());
+          }
+          if (status === 'Document_Loaded') {
+            setEditorReady(true);
+            setLoadTimedOut(false);
+          }
+          break;
+        }
+        case 'Doc_ModifiedStatus': {
+          const modified = Boolean(msg.Values?.Modified);
+          setIsDirty(modified);
+          if (modified) {
+            setSaveStatus(node.id, 'editing');
+          }
+          break;
+        }
+        case 'Action_Save_Resp': {
+          clearForceSaveTimer();
+          setForcingSave(false);
+          const success = Boolean(msg.Values?.success);
+          const result =
+            typeof msg.Values?.result === 'string' ? msg.Values.result : undefined;
+          const errorMsg =
+            typeof msg.Values?.errorMsg === 'string' ? msg.Values.errorMsg : undefined;
+          const wasManual = manualSavePendingRef.current;
+          manualSavePendingRef.current = false;
+
+          if (success) {
+            setIsDirty(false);
+            markSaved(node.id, undefined, new Date().toISOString());
+            void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+            void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
+            if (wasManual) {
+              if (result === 'unmodified') {
+                toast.info('No hay cambios pendientes por guardar');
+              } else {
+                toast.success('Documento guardado en NexDrive');
+              }
+            }
+          } else if (result === 'unmodified') {
+            setIsDirty(false);
+            setSaveStatus(node.id, 'saved');
+            if (wasManual) {
+              toast.info('No hay cambios pendientes por guardar');
+            }
+          } else {
+            const errText = errorMsg || 'Error al guardar en Collabora Online';
+            setSaveStatus(node.id, 'error', errText);
+            if (wasManual) {
+              toast.error(errText);
+            }
+          }
+          break;
+        }
+        case 'UI_Close':
+        case 'Action_Close': {
+          handleBack();
+          break;
+        }
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [expectedOrigin, node.id, queryClient, setSaveStatus, markSaved, clearForceSaveTimer, handleBack]);
+
+  const handleForceSave = useCallback(
+    async (silent = false) => {
+      if (isPublic || !effectiveCanEdit || forcingSave) return;
+
+      const targetWindow = iframeRef.current?.contentWindow;
+      const canPostSave = Boolean(
+        targetWindow && (editorReady || postMessageReadyRef.current) && expectedOrigin
+      );
+
+      if (!canPostSave) {
+        if (!silent) {
+          toast.info('El editor aún se está cargando. Espera unos segundos para guardar.');
+        }
+        return;
+      }
+
+      clearForceSaveTimer();
+      manualSavePendingRef.current = !silent;
+      setForcingSave(true);
+      setSaveStatus(node.id, 'saving');
+
+      try {
+        targetWindow!.postMessage(
+          buildActionSaveMessage({
+            dontTerminateEdit: true,
+            dontSaveIfUnmodified: true,
+            notify: true,
+          }),
+          expectedOrigin
+        );
+
+        // Safety fallback in case Action_Save_Resp is missed
+        forceSaveTimerRef.current = window.setTimeout(() => {
+          forceSaveTimerRef.current = null;
+          manualSavePendingRef.current = false;
+          setForcingSave(false);
+          void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+          void queryClient.invalidateQueries({ queryKey: ['node-versions', node.id] });
+          const cur = useOfficeStore.getState().saveStateByNode[node.id];
+          if (cur?.status === 'saving') {
+            setSaveStatus(node.id, 'idle');
+          }
+        }, 15_000);
+      } catch (err) {
+        manualSavePendingRef.current = false;
+        setForcingSave(false);
+        const msg = err instanceof Error ? err.message : 'Error al solicitar guardado';
+        setSaveStatus(node.id, 'error', msg);
+        if (!silent) {
+          toast.error(msg);
+        }
+      }
+    },
+    [
+      isPublic,
+      effectiveCanEdit,
+      forcingSave,
+      editorReady,
+      expectedOrigin,
+      clearForceSaveTimer,
+      node.id,
+      queryClient,
+      setSaveStatus,
+    ]
+  );
+
+  // Preventive Save 2 minutes before session expiration (Phase 3 sessionExpiresAt)
   useEffect(() => {
     if (isPublic || !effectiveCanEdit || !sessionExpiresAt || !officeReady) return;
     const expiresMs = Date.parse(sessionExpiresAt);
@@ -636,7 +733,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
               onClick={() => void handleForceSave(false)}
               disabled={forcingSave}
               className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent disabled:opacity-50 shrink-0 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0"
-              title="Forzar guardado ahora"
+              title="Guardar cambios"
               aria-label="Guardar"
             >
               {forcingSave ? (
@@ -708,7 +805,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
               <AlertCircle className="w-10 h-10 text-muted-foreground mx-auto" />
               <h2 className="text-base font-semibold">Suite ofimática desactivada</h2>
               <p className="text-xs text-muted-foreground">
-                ONLYOFFICE no está habilitado en este servidor. Puedes descargar el archivo para abrirlo localmente.
+                Collabora Online no está habilitado en este servidor. Puedes descargar el archivo para abrirlo localmente.
               </p>
               {onDownload && (
                 <button
@@ -736,7 +833,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
                 </h2>
                 <p className="text-xs text-muted-foreground leading-relaxed">
                   {officeAutosleep || officeSleeping
-                    ? 'ONLYOFFICE estaba en suspensión para ahorrar memoria (0 MB RAM) y se está arrancando automáticamente. El documento se abrirá en unos segundos…'
+                    ? 'Collabora Online estaba en suspensión para ahorrar memoria (0 MB RAM) y se está arrancando automáticamente. El documento se abrirá en unos segundos…'
                     : 'La suite ofimática se está iniciando, espera unos segundos... Comprobando disponibilidad automáticamente cada 3 segundos.'}
                 </p>
               </div>
@@ -823,13 +920,40 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
                   <>
                     <Loader2 className="w-7 h-7 animate-spin text-primary" />
                     <p className="text-xs text-muted-foreground text-center">
-                      {loadingConfig ? 'Preparando sesión segura...' : 'Cargando editor ofimático...'}
+                      {loadingConfig
+                        ? 'Preparando sesión segura...'
+                        : 'Cargando Collabora Online...'}
                     </p>
                   </>
                 )}
               </div>
             )}
-            <div id={containerIdRef.current} className="w-full h-full" />
+
+            {/* Hidden WOPI POST form: keeps access_token out of browser URL */}
+            {fullActionUrl && wopiAccessToken && (
+              <form
+                ref={formRef}
+                method="POST"
+                action={fullActionUrl}
+                target={iframeName}
+                className="hidden"
+              >
+                <input type="hidden" name="access_token" value={wopiAccessToken} />
+                <input
+                  type="hidden"
+                  name="access_token_ttl"
+                  value={String(wopiAccessTokenTtl)}
+                />
+              </form>
+            )}
+
+            <iframe
+              ref={iframeRef}
+              name={iframeName}
+              title={`Collabora Online - ${node.name}`}
+              allow="clipboard-read; clipboard-write"
+              className="w-full h-full border-0 bg-background"
+            />
           </>
         )}
       </div>
