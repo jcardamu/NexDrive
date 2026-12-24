@@ -41,31 +41,31 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
 
   return (
     <div className="flex flex-col h-full w-full">
-      <div className="flex items-center justify-center gap-1.5 px-4 py-2 border-b bg-card/70 backdrop-blur-sm">
+      <div className="flex items-center justify-start sm:justify-center gap-1 sm:gap-1.5 px-2 sm:px-4 py-1.5 sm:py-2 border-b bg-card/70 backdrop-blur-sm overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden touch-pan-x shrink-0">
         <button
           type="button"
           onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.25).toFixed(2)))}
-          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
           title="Alejar"
         >
           <ZoomOut className="w-4 h-4" />
         </button>
-        <span className="text-xs font-medium min-w-[52px] text-center tabular-nums">
+        <span className="text-xs font-medium min-w-[44px] sm:min-w-[52px] text-center tabular-nums shrink-0 whitespace-nowrap">
           {Math.round(zoom * 100)}%
         </span>
         <button
           type="button"
           onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
-          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
           title="Acercar"
         >
           <ZoomIn className="w-4 h-4" />
         </button>
-        <div className="w-px h-5 bg-border mx-1" />
+        <div className="w-px h-5 bg-border mx-0.5 sm:mx-1 shrink-0" />
         <button
           type="button"
           onClick={() => setRotation((r) => (r - 90 + 360) % 360)}
-          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
           title="Rotar izquierda"
         >
           <RotateCcw className="w-4 h-4" />
@@ -73,7 +73,7 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
         <button
           type="button"
           onClick={() => setRotation((r) => (r + 90) % 360)}
-          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors"
+          className="p-2 rounded-md hover:bg-accent text-foreground transition-colors shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
           title="Rotar derecha"
         >
           <RotateCw className="w-4 h-4" />
@@ -81,35 +81,36 @@ const ImageViewerComponent: React.FC<PluginViewerProps> = ({
         <button
           type="button"
           onClick={handleReset}
-          className="px-2.5 py-1.5 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5"
+          className="px-2 sm:px-2.5 py-1.5 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5 shrink-0 whitespace-nowrap min-h-[36px]"
           title="Restablecer vista"
+          aria-label="Restablecer vista"
         >
-          <Maximize2 className="w-3.5 h-3.5" />
-          Restablecer
+          <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Restablecer</span>
         </button>
-        <div className="w-px h-5 bg-border mx-1" />
+        <div className="w-px h-5 bg-border mx-0.5 sm:mx-1 shrink-0" />
         {canEdit && onOpenEditor && (
           <button
             type="button"
             onClick={onOpenEditor}
-            className="px-2.5 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium flex items-center gap-1.5 hover:opacity-95"
+            className="px-2.5 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium flex items-center gap-1.5 hover:opacity-95 shrink-0 whitespace-nowrap min-h-[36px]"
             title="Abrir estudio de imagen"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
             Editar
           </button>
         )}
         <button
           type="button"
           onClick={() => ctx.downloadFile(node)}
-          className="px-2.5 py-1.5 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5"
+          className="px-2.5 py-1.5 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5 shrink-0 whitespace-nowrap min-h-[36px]"
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-3.5 h-3.5 shrink-0" />
           Descargar
         </button>
       </div>
 
-      <div className="flex-1 overflow-auto flex items-center justify-center p-6 bg-black/5 dark:bg-black/30">
+      <div className="flex-1 overflow-auto flex items-center justify-center p-2 sm:p-6 bg-black/5 dark:bg-black/30">
         {isSvg ? (
           <div className="text-center space-y-3 max-w-sm">
             <p className="text-sm text-muted-foreground">

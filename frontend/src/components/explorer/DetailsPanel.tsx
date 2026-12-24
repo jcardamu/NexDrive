@@ -117,7 +117,13 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
   const shares = sharesQuery.data?.items ?? [];
 
   return (
-    <aside className="w-80 xl:w-88 border-l bg-card/80 backdrop-blur-sm flex flex-col h-full shrink-0">
+    <>
+      <div
+        className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px] md:hidden"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className="fixed inset-0 left-auto z-50 w-full max-w-[340px] md:static md:inset-auto md:z-auto md:w-80 xl:w-88 md:max-w-none border-l bg-card md:bg-card/80 backdrop-blur-sm shadow-2xl md:shadow-none flex flex-col h-full shrink-0">
       <div className="flex items-center justify-between px-4 py-3 border-b gap-2">
         <span className="text-sm font-semibold truncate">{node.name}</span>
         <button
@@ -383,6 +389,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
           </div>
         )}
       </div>
-    </aside>
+      </aside>
+    </>
   );
 };

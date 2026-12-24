@@ -68,6 +68,9 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   onOpenEditor,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const autoFitAppliedRef = useRef(false);
   const [pdfDoc, setPdfDoc] = useState<PdfjsTypes.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [pageNumber, setPageNumber] = useState(1);
@@ -82,17 +85,20 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   const [unlockSeq, setUnlockSeq] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchMatches, setSearchMatches] = useState<number[]>([]);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
   useEffect(() => {
+    autoFitAppliedRef.current = false;
     setPasswordInput('');
     setShowPassword(false);
     setSubmittedPassword(undefined);
     setUnlockSeq(0);
     setNeedsPassword(false);
     setPasswordError(null);
+    setMobileSearchOpen(false);
   }, [inlineUrl]);
 
   useEffect(() => {
@@ -190,6 +196,38 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
   };
 
   useEffect(() => {
+    if (!pdfDoc || autoFitAppliedRef.current) return;
+    if (typeof window === 'undefined' || window.innerWidth >= 768) {
+      autoFitAppliedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    pdfDoc
+      .getPage(1)
+      .then((page) => {
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale: 1 });
+        const containerW = containerRef.current?.clientWidth || window.innerWidth;
+        const availableW = Math.max(240, containerW - 16);
+        const fit = Math.min(2.5, Math.max(0.4, +(availableW / Math.max(1, viewport.width)).toFixed(2)));
+        autoFitAppliedRef.current = true;
+        setScale(fit);
+      })
+      .catch(() => {
+        autoFitAppliedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc]);
+
+  useEffect(() => {
+    if (mobileSearchOpen) {
+      searchInputRef.current?.focus();
+    }
+  }, [mobileSearchOpen]);
+
+  useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
     let renderTask: PdfjsTypes.RenderTask | null = null;
@@ -267,67 +305,86 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
 
   return (
     <div className="flex flex-col h-full w-full">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b bg-card/80 backdrop-blur-sm">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={pageNumber <= 1}
-            onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
-            className="p-1.5 rounded-md hover:bg-accent disabled:opacity-40"
-            title="Página anterior"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span className="text-xs font-medium tabular-nums px-1">
-            Página{' '}
-            <input
-              type="number"
-              min={1}
-              max={Math.max(1, numPages)}
-              value={pageNumber}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (v >= 1 && v <= numPages) setPageNumber(v);
-              }}
-              className="w-12 text-center rounded border bg-background px-1 py-0.5 text-xs"
-            />{' '}
-            / {numPages || '—'}
-          </span>
-          <button
-            type="button"
-            disabled={pageNumber >= numPages}
-            onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
-            className="p-1.5 rounded-md hover:bg-accent disabled:opacity-40"
-            title="Página siguiente"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2 sm:px-4 py-1.5 sm:py-2 border-b bg-card/80 backdrop-blur-sm">
+        <div className="flex items-center justify-between sm:justify-start w-full sm:w-auto gap-1 sm:gap-1.5">
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={pageNumber <= 1}
+              onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+              className="p-1.5 rounded-md hover:bg-accent disabled:opacity-40 shrink-0"
+              title="Página anterior"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="text-xs font-medium tabular-nums px-0.5 sm:px-1 whitespace-nowrap">
+              Página{' '}
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, numPages)}
+                value={pageNumber}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v >= 1 && v <= numPages) setPageNumber(v);
+                }}
+                className="w-10 sm:w-12 text-center rounded border bg-background px-1 py-0.5 text-xs"
+              />{' '}
+              / {numPages || '—'}
+            </span>
+            <button
+              type="button"
+              disabled={pageNumber >= numPages}
+              onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+              className="p-1.5 rounded-md hover:bg-accent disabled:opacity-40 shrink-0"
+              title="Página siguiente"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
 
-          <div className="w-px h-5 bg-border mx-1" />
+          <div className="hidden sm:block w-px h-5 bg-border mx-1" />
 
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.max(0.5, +(s - 0.2).toFixed(2)))}
-            className="p-1.5 rounded-md hover:bg-accent"
-            title="Alejar"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <span className="text-xs font-medium min-w-[46px] text-center tabular-nums">
-            {Math.round(scale * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.min(3, +(s + 0.2).toFixed(2)))}
-            className="p-1.5 rounded-md hover:bg-accent"
-            title="Acercar"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))}
+              className="p-1.5 rounded-md hover:bg-accent shrink-0"
+              title="Alejar"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <span className="text-xs font-medium min-w-[40px] sm:min-w-[46px] text-center tabular-nums">
+              {Math.round(scale * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setScale((s) => Math.min(3, +(s + 0.15).toFixed(2)))}
+              className="p-1.5 rounded-md hover:bg-accent shrink-0"
+              title="Acercar"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <form onSubmit={handleSearch} className="flex items-center gap-1">
+        <div className="flex items-center justify-between sm:justify-end w-full sm:w-auto gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileSearchOpen((v) => !v)}
+            className={`sm:hidden p-1.5 rounded-md border text-xs shrink-0 min-h-[34px] min-w-[34px] flex items-center justify-center ${
+              mobileSearchOpen ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
+            }`}
+            title="Buscar texto en PDF"
+            aria-label="Buscar texto en PDF"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          <form
+            onSubmit={handleSearch}
+            className="hidden sm:flex items-center gap-1"
+          >
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -368,29 +425,80 @@ const PdfViewerComponent: React.FC<PluginViewerProps> = ({
             )}
           </form>
 
-          {canEdit && onOpenEditor && (
+          <div className="flex items-center gap-1.5 ml-auto sm:ml-0 shrink-0">
+            {canEdit && onOpenEditor && (
+              <button
+                type="button"
+                onClick={onOpenEditor}
+                className="px-2.5 py-1.5 sm:py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium flex items-center gap-1.5 hover:opacity-95 whitespace-nowrap shrink-0 min-h-[34px] sm:min-h-0"
+                title="Abrir PDF Studio"
+              >
+                <FilePenLine className="w-3.5 h-3.5 shrink-0" />
+                Editar
+              </button>
+            )}
             <button
               type="button"
-              onClick={onOpenEditor}
-              className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium flex items-center gap-1.5 hover:opacity-95"
-              title="Abrir PDF Studio"
+              onClick={() => ctx.downloadFile(node)}
+              className="px-2.5 py-1.5 sm:py-1 rounded-md border sm:border-transparent hover:bg-accent text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 min-h-[34px] sm:min-h-0"
             >
-              <FilePenLine className="w-3.5 h-3.5" />
-              Editar
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              Descargar
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => ctx.downloadFile(node)}
-            className="px-2.5 py-1 rounded-md hover:bg-accent text-xs font-medium flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Descargar
-          </button>
+          </div>
         </div>
+
+        {mobileSearchOpen && (
+          <form onSubmit={handleSearch} className="flex sm:hidden items-center gap-1.5 w-full pt-1 border-t border-border/60">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar texto en PDF..."
+                className="pl-8 pr-2.5 py-1.5 text-xs rounded-md border bg-background w-full focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={searching || !pdfDoc}
+              className="px-3 py-1.5 rounded-md bg-secondary text-secondary-foreground text-xs font-medium hover:bg-accent shrink-0"
+            >
+              {searching ? '...' : 'Buscar'}
+            </button>
+            {searchMatches.length > 0 && (
+              <div className="flex items-center gap-0.5 text-xs text-muted-foreground shrink-0">
+                <span className="tabular-nums">
+                  {activeMatchIdx + 1}/{searchMatches.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => jumpMatch(-1)}
+                  className="p-1 rounded hover:bg-accent"
+                  aria-label="Coincidencia anterior"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jumpMatch(1)}
+                  className="p-1 rounded hover:bg-accent"
+                  aria-label="Coincidencia siguiente"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </form>
+        )}
       </div>
 
-      <div className="flex-1 overflow-auto flex justify-center items-start p-6 bg-black/10 dark:bg-black/35">
+      <div
+        ref={containerRef}
+        className="flex-1 overflow-auto flex justify-center items-start p-2 sm:p-6 bg-black/10 dark:bg-black/35"
+      >
         {loading && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground my-auto">
             <Loader2 className="w-5 h-5 animate-spin" />

@@ -209,10 +209,10 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
       onOpenChange={onOpenChange}
       title={`Herramientas PDF — ${node.name}`}
       description="Procesamiento pesado en segundo plano con progreso en tiempo real."
-      maxWidthClass="max-w-2xl"
+      maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-2xl max-h-[90dvh] overflow-y-auto"
     >
       <div className="space-y-4 text-xs">
-        <div className="flex flex-wrap gap-1.5 pb-2 border-b">
+        <div className="flex gap-1.5 pb-2 border-b overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden touch-pan-x sm:flex-wrap">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -221,7 +221,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
                 setTab(t.id);
                 setSaveMode(defaultSaveModeFor(t.id));
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition-colors shrink-0 whitespace-nowrap ${
                 tab === t.id
                   ? 'bg-primary text-primary-foreground border-primary'
                   : 'hover:bg-accent'
@@ -242,7 +242,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
           {tab === 'compress' && (
             <div className="space-y-2">
               <label className="font-medium">Nivel de compresión</label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {(
                   [
                     { id: 'low', title: 'Baja', desc: 'Alta calidad (300 dpi)' },
@@ -426,7 +426,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
 
           {tab === 'page_numbers' && (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="text-[11px] text-muted-foreground">Posición</label>
                   <select
@@ -556,7 +556,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
             )}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => onOpenChange(false)}

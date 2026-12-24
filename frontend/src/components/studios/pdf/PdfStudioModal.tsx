@@ -28,7 +28,9 @@ import {
   Italic,
   Loader2,
   Minus,
+  MoreVertical,
   MousePointer2,
+  PanelLeft,
   Pen,
   PenTool,
   Plus,
@@ -37,6 +39,7 @@ import {
   RotateCw,
   Save,
   Scissors,
+  SlidersHorizontal,
   Square,
   Stamp,
   Trash2,
@@ -158,6 +161,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   const [historyVersion, setHistoryVersion] = useState(0);
 
   // Canvas Refs
+  const canvasViewportRef = useRef<HTMLDivElement | null>(null);
+  const autoFitAppliedRef = useRef(false);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fabricElRef = useRef<HTMLCanvasElement | null>(null);
   const fabricCanvasRef = useRef<FabricCanvas | null>(null);
@@ -166,6 +171,11 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   pagesRef.current = pages;
   const currentIdxRef = useRef(0);
   currentIdxRef.current = currentIdx;
+
+  // Mobile drawers & compact header menu
+  const [pagesDrawerOpen, setPagesDrawerOpen] = useState(false);
+  const [propsDrawerOpen, setPropsDrawerOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Sub-modals
   const [signatureOpen, setSignatureOpen] = useState(false);
@@ -191,6 +201,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   // Load initial PDF
   useEffect(() => {
     let cancelled = false;
+    autoFitAppliedRef.current = false;
     setLoading(true);
     setLoadError(null);
 
@@ -329,6 +340,24 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     );
   }, []);
 
+  // Auto fit-to-width initial PDF scale on mobile viewports (<md)
+  useEffect(() => {
+    if (loading || pages.length === 0 || autoFitAppliedRef.current) return;
+    if (typeof window === 'undefined' || window.innerWidth >= 768) {
+      autoFitAppliedRef.current = true;
+      return;
+    }
+    const vis = getVisualPageSize(pages[0]);
+    const containerW = canvasViewportRef.current?.clientWidth || window.innerWidth;
+    const availW = Math.max(240, containerW - 16);
+    const fitScale = Math.min(
+      2.5,
+      Math.max(0.4, +(availW / Math.max(1, vis.width)).toFixed(2))
+    );
+    autoFitAppliedRef.current = true;
+    setScale(fitScale);
+  }, [loading, pages]);
+
   // Initialize Fabric canvas once DOM canvas exists
   useEffect(() => {
     if (loading || !fabricElRef.current) return;
@@ -336,6 +365,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
       selection: true,
       preserveObjectStacking: true,
     });
+    fc.upperCanvasEl.style.touchAction = 'none';
+    fc.lowerCanvasEl.style.touchAction = 'none';
     fabricCanvasRef.current = fc;
 
     const recordMutation = () => {
@@ -1004,37 +1035,84 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
       />
 
       {/* Top Primary Header */}
-      <header className="h-14 border-b bg-card px-4 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-14 border-b bg-card px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={handleAttemptClose}
-            className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
             title="Cerrar PDF Studio"
+            aria-label="Cerrar PDF Studio"
           >
             <X className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold truncate flex items-center gap-2">
-              PDF Studio — {node.name}
+            <h2 className="text-xs sm:text-sm font-semibold truncate flex items-center gap-1.5 sm:gap-2">
+              <span className="hidden sm:inline shrink-0">PDF Studio —</span>
+              <span className="truncate">{node.name}</span>
               {isDirty && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold">
+                <span className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold shrink-0">
                   Sin guardar
                 </span>
               )}
+              {isDirty && (
+                <span
+                  className="sm:hidden w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                  title="Sin guardar"
+                />
+              )}
             </h2>
-            <p className="text-[11px] text-muted-foreground">
-              Página {pages.length > 0 ? currentIdx + 1 : 0} de {pages.length}
-              {acroFields.length > 0 && ` · ${acroFields.length} campos AcroForm`}
+            <p className="text-[11px] text-muted-foreground truncate">
+              <span className="sm:hidden">
+                {pages.length > 0 ? currentIdx + 1 : 0}/{pages.length} págs
+              </span>
+              <span className="hidden sm:inline">
+                Página {pages.length > 0 ? currentIdx + 1 : 0} de {pages.length}
+                {acroFields.length > 0 && ` · ${acroFields.length} campos AcroForm`}
+              </span>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          {/* Mobile drawer toggles */}
+          <button
+            type="button"
+            onClick={() => {
+              setPropsDrawerOpen(false);
+              setMobileMenuOpen(false);
+              setPagesDrawerOpen((v) => !v);
+            }}
+            className={`md:hidden inline-flex items-center justify-center gap-1 p-2 rounded-xl border text-xs font-medium shrink-0 min-w-[36px] min-h-[36px] ${
+              pagesDrawerOpen ? 'bg-primary/10 border-primary text-primary' : 'hover:bg-accent'
+            }`}
+            title="Páginas"
+            aria-label="Páginas"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPagesDrawerOpen(false);
+              setMobileMenuOpen(false);
+              setPropsDrawerOpen((v) => !v);
+            }}
+            className={`md:hidden inline-flex items-center justify-center gap-1 p-2 rounded-xl border text-xs font-medium shrink-0 min-w-[36px] min-h-[36px] ${
+              propsDrawerOpen ? 'bg-primary/10 border-primary text-primary' : 'hover:bg-accent'
+            }`}
+            title="Ajustes"
+            aria-label="Ajustes"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+
           <button
             type="button"
             onClick={() => setToolsModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent shrink-0"
+            title="Herramientas"
           >
             <Wrench className="w-3.5 h-3.5 text-primary" />
             Herramientas
@@ -1044,45 +1122,93 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             type="button"
             disabled={saving || loading}
             onClick={() => setSaveCopyOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50"
+            className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50 shrink-0"
+            title="Guardar como copia..."
           >
             <Copy className="w-3.5 h-3.5" />
             Guardar como copia...
           </button>
+
+          {/* Compact mobile overflow menu for secondary actions */}
+          <div className="relative md:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="p-2 rounded-xl border hover:bg-accent shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
+              title="Más opciones"
+              aria-label="Más opciones"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+            {mobileMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setMobileMenuOpen(false)}
+                />
+                <div className="absolute right-0 top-full mt-1 z-50 w-52 rounded-xl border bg-popover p-1.5 shadow-xl space-y-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setToolsModalOpen(true);
+                    }}
+                    className="sm:hidden w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-accent text-left font-medium"
+                  >
+                    <Wrench className="w-4 h-4 text-primary" />
+                    Herramientas PDF
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || loading}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setSaveCopyOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-accent text-left font-medium disabled:opacity-50"
+                  >
+                    <Copy className="w-4 h-4" />
+                    Guardar como copia...
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
 
           {canEdit && (
             <button
               type="button"
               disabled={saving || loading}
               onClick={() => void handleSave('replace')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50 shrink-0 min-h-[36px]"
+              title="Guardar"
             >
               {saving ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : (
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5 shrink-0" />
               )}
-              Guardar
+              <span className="hidden min-[350px]:inline">Guardar</span>
             </button>
           )}
         </div>
       </header>
 
       {/* Editing Tools Ribbon */}
-      <div className="border-b bg-card/80 px-4 py-2 flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+      <div className="border-b bg-card/80 px-2 sm:px-4 py-1.5 sm:py-2 flex items-center gap-1.5 text-xs shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden touch-pan-x md:flex-wrap md:overflow-x-visible">
         {/* Core Tools */}
         {(
           [
-            { id: 'select', label: 'Seleccionar', icon: <MousePointer2 className="w-3.5 h-3.5" /> },
-            { id: 'text', label: 'Texto', icon: <Type className="w-3.5 h-3.5" /> },
-            { id: 'pen', label: 'Dibujar', icon: <Pen className="w-3.5 h-3.5" /> },
-            { id: 'highlighter', label: 'Resaltar', icon: <Highlighter className="w-3.5 h-3.5" /> },
-            { id: 'rect', label: 'Rectángulo', icon: <Square className="w-3.5 h-3.5" /> },
-            { id: 'circle', label: 'Círculo', icon: <Circle className="w-3.5 h-3.5" /> },
-            { id: 'line', label: 'Línea', icon: <Minus className="w-3.5 h-3.5" /> },
-            { id: 'arrow', label: 'Flecha', icon: <ArrowUpRight className="w-3.5 h-3.5" /> },
-            { id: 'redact_white', label: 'Corrector', icon: <Eraser className="w-3.5 h-3.5" /> },
-            { id: 'redact_black', label: 'Censura', icon: <Square className="w-3.5 h-3.5 fill-current" /> },
+            { id: 'select', label: 'Seleccionar', icon: <MousePointer2 className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'text', label: 'Texto', icon: <Type className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'pen', label: 'Dibujar', icon: <Pen className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'highlighter', label: 'Resaltar', icon: <Highlighter className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'rect', label: 'Rectángulo', icon: <Square className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'circle', label: 'Círculo', icon: <Circle className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'line', label: 'Línea', icon: <Minus className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'arrow', label: 'Flecha', icon: <ArrowUpRight className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'redact_white', label: 'Corrector', icon: <Eraser className="w-4 h-4 md:w-3.5 md:h-3.5" /> },
+            { id: 'redact_black', label: 'Censura', icon: <Square className="w-4 h-4 md:w-3.5 md:h-3.5 fill-current" /> },
           ] as const
         ).map((t) => (
           <button
@@ -1090,7 +1216,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             type="button"
             onClick={() => setTool(t.id)}
             title={t.label}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
+            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors shrink-0 min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 ${
               tool === t.id
                 ? 'bg-primary text-primary-foreground'
                 : 'hover:bg-accent text-muted-foreground hover:text-foreground'
@@ -1101,27 +1227,28 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
           </button>
         ))}
 
-        <div className="w-px h-5 bg-border mx-1" />
+        <div className="w-px h-5 bg-border mx-0.5 md:mx-1 shrink-0" />
 
         {/* Insert Image / Stamp */}
-        <div className="relative">
+        <div className="relative shrink-0">
           <button
             type="button"
             onClick={() => setStampMenuOpen((o) => !o)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-accent font-medium"
+            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-accent font-medium shrink-0 min-h-[40px] md:min-h-0 whitespace-nowrap"
+            title="Imagen / Sello"
           >
-            <ImageIcon className="w-3.5 h-3.5 text-sky-500" />
+            <ImageIcon className="w-4 h-4 md:w-3.5 md:h-3.5 text-sky-500 shrink-0" />
             <span className="hidden sm:inline">Imagen / Sello</span>
           </button>
           {stampMenuOpen && (
-            <div className="absolute left-0 top-full mt-1 z-40 w-52 rounded-xl border bg-popover p-1.5 shadow-xl space-y-1">
+            <div className="fixed sm:absolute left-4 sm:left-0 top-28 sm:top-full mt-1 z-50 w-56 sm:w-52 rounded-xl border bg-popover p-1.5 shadow-xl space-y-1">
               <button
                 type="button"
                 onClick={() => {
                   setStampMenuOpen(false);
                   localImgInputRef.current?.click();
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-accent text-left"
+                className="w-full flex items-center gap-2 px-3 py-2 sm:py-1.5 rounded-lg hover:bg-accent text-left"
               >
                 <ImageIcon className="w-3.5 h-3.5" /> Desde mi equipo...
               </button>
@@ -1131,7 +1258,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                   setStampMenuOpen(false);
                   setCloudImgOpen(true);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-accent text-left"
+                className="w-full flex items-center gap-2 px-3 py-2 sm:py-1.5 rounded-lg hover:bg-accent text-left"
               >
                 <Cloud className="w-3.5 h-3.5 text-primary" /> Desde NexDrive...
               </button>
@@ -1144,7 +1271,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                     key={st.label}
                     type="button"
                     onClick={() => insertPresetStamp(st.label, st.color, st.bg)}
-                    className="w-full px-3 py-1.5 rounded-lg hover:bg-accent text-left font-bold"
+                    className="w-full px-3 py-2 sm:py-1.5 rounded-lg hover:bg-accent text-left font-bold"
                     style={{ color: st.color }}
                   >
                     {st.label}
@@ -1159,88 +1286,90 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         <button
           type="button"
           onClick={() => setSignatureOpen(true)}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-accent font-medium text-primary"
+          className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-accent font-medium text-primary shrink-0 min-h-[40px] md:min-h-0 whitespace-nowrap"
         >
-          <PenTool className="w-3.5 h-3.5" />
+          <PenTool className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
           <span>Firmar</span>
         </button>
 
-        <div className="w-px h-5 bg-border mx-1" />
+        <div className="hidden md:block w-px h-5 bg-border mx-1 shrink-0" />
 
-        {/* Style Controls: Color, Size/Thickness, Font, Bold/Italic, Opacity */}
-        <input
-          type="color"
-          value={strokeColor}
-          onChange={(e) => setStrokeColor(e.target.value)}
-          title="Color"
-          className="w-7 h-7 rounded-lg border bg-background p-0.5 cursor-pointer"
-        />
-
-        <select
-          value={fontFamily}
-          onChange={(e) => setFontFamily(e.target.value)}
-          className="rounded-lg border bg-background px-2 py-1 text-xs"
-          title="Fuente"
-        >
-          <option value="Helvetica">Helvetica</option>
-          <option value="Times New Roman">Times</option>
-          <option value="Courier New">Courier</option>
-          <option value="Georgia">Georgia</option>
-        </select>
-
-        <input
-          type="number"
-          min={8}
-          max={72}
-          value={fontSize}
-          onChange={(e) => setFontSize(Number(e.target.value) || 14)}
-          title="Tamaño de texto"
-          className="w-14 rounded-lg border bg-background px-2 py-1 text-xs"
-        />
-
-        <button
-          type="button"
-          onClick={() => setFontBold((b) => !b)}
-          className={`p-1.5 rounded-lg ${fontBold ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'}`}
-          title="Negrita"
-        >
-          <Bold className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setFontItalic((i) => !i)}
-          className={`p-1.5 rounded-lg ${fontItalic ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'}`}
-          title="Cursiva"
-        >
-          <Italic className="w-3.5 h-3.5" />
-        </button>
-
-        <label className="flex items-center gap-1 text-[11px] text-muted-foreground ml-1" title="Grosor de trazo">
-          <span>Grosor</span>
+        {/* Style Controls: inline on desktop (md+), moved to Ajustes bottom-sheet on mobile */}
+        <div className="hidden md:flex items-center gap-1.5">
           <input
-            type="range"
-            min={1}
-            max={20}
-            value={strokeWidth}
-            onChange={(e) => setStrokeWidth(Number(e.target.value))}
-            className="w-16 accent-primary"
+            type="color"
+            value={strokeColor}
+            onChange={(e) => setStrokeColor(e.target.value)}
+            title="Color"
+            className="w-7 h-7 rounded-lg border bg-background p-0.5 cursor-pointer"
           />
-        </label>
 
-        <label className="flex items-center gap-1 text-[11px] text-muted-foreground" title="Opacidad">
-          <span>Opac.</span>
+          <select
+            value={fontFamily}
+            onChange={(e) => setFontFamily(e.target.value)}
+            className="rounded-lg border bg-background px-2 py-1 text-xs"
+            title="Fuente"
+          >
+            <option value="Helvetica">Helvetica</option>
+            <option value="Times New Roman">Times</option>
+            <option value="Courier New">Courier</option>
+            <option value="Georgia">Georgia</option>
+          </select>
+
           <input
-            type="range"
-            min={0.1}
-            max={1}
-            step={0.1}
-            value={opacity}
-            onChange={(e) => setOpacity(Number(e.target.value))}
-            className="w-14 accent-primary"
+            type="number"
+            min={8}
+            max={72}
+            value={fontSize}
+            onChange={(e) => setFontSize(Number(e.target.value) || 14)}
+            title="Tamaño de texto"
+            className="w-14 rounded-lg border bg-background px-2 py-1 text-xs"
           />
-        </label>
 
-        <div className="w-px h-5 bg-border mx-1" />
+          <button
+            type="button"
+            onClick={() => setFontBold((b) => !b)}
+            className={`p-1.5 rounded-lg ${fontBold ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'}`}
+            title="Negrita"
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setFontItalic((i) => !i)}
+            className={`p-1.5 rounded-lg ${fontItalic ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'}`}
+            title="Cursiva"
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+
+          <label className="flex items-center gap-1 text-[11px] text-muted-foreground ml-1" title="Grosor de trazo">
+            <span>Grosor</span>
+            <input
+              type="range"
+              min={1}
+              max={20}
+              value={strokeWidth}
+              onChange={(e) => setStrokeWidth(Number(e.target.value))}
+              className="w-16 accent-primary"
+            />
+          </label>
+
+          <label className="flex items-center gap-1 text-[11px] text-muted-foreground" title="Opacidad">
+            <span>Opac.</span>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.1}
+              value={opacity}
+              onChange={(e) => setOpacity(Number(e.target.value))}
+              className="w-14 accent-primary"
+            />
+          </label>
+        </div>
+
+        <div className="w-px h-5 bg-border mx-0.5 md:mx-1 shrink-0" />
 
         {/* Undo / Redo / Delete Selected */}
         <button
@@ -1248,7 +1377,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
           disabled={!currentHistory.canUndo}
           onClick={handleUndo}
           title="Deshacer (Ctrl+Z)"
-          className="p-1.5 rounded-lg hover:bg-accent disabled:opacity-35"
+          className="inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-accent disabled:opacity-35 shrink-0 min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0"
         >
           <Undo2 className="w-4 h-4" />
         </button>
@@ -1257,7 +1386,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
           disabled={!currentHistory.canRedo}
           onClick={handleRedo}
           title="Rehacer (Ctrl+Y)"
-          className="p-1.5 rounded-lg hover:bg-accent disabled:opacity-35"
+          className="inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-accent disabled:opacity-35 shrink-0 min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0"
         >
           <Redo2 className="w-4 h-4" />
         </button>
@@ -1265,13 +1394,13 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
           type="button"
           onClick={deleteSelectedObject}
           title="Eliminar elemento seleccionado (Supr)"
-          className="p-1.5 rounded-lg hover:bg-accent text-destructive"
+          className="inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-accent text-destructive shrink-0 min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0"
         >
           <Trash2 className="w-4 h-4" />
         </button>
 
         {acroFields.length > 0 && (
-          <>
+          <div className="hidden md:flex items-center">
             <div className="w-px h-5 bg-border mx-1" />
             <label
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border bg-muted/40 cursor-pointer"
@@ -1288,26 +1417,26 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               />
               <span className="font-medium">Aplanar PDF</span>
             </label>
-          </>
+          </div>
         )}
 
         {/* Zoom Controls */}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="md:ml-auto flex items-center gap-0.5 sm:gap-1 shrink-0 pl-1">
           <button
             type="button"
-            onClick={() => setScale((s) => Math.max(0.5, +(s - 0.15).toFixed(2)))}
-            className="p-1.5 rounded-lg hover:bg-accent"
+            onClick={() => setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))}
+            className="inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-accent shrink-0 min-h-[40px] min-w-[36px] md:min-h-0 md:min-w-0"
             title="Alejar"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="text-[11px] font-semibold tabular-nums min-w-[44px] text-center">
+          <span className="text-[11px] font-semibold tabular-nums min-w-[42px] text-center shrink-0">
             {Math.round(scale * 100)}%
           </span>
           <button
             type="button"
             onClick={() => setScale((s) => Math.min(2.5, +(s + 0.15).toFixed(2)))}
-            className="p-1.5 rounded-lg hover:bg-accent"
+            className="inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-accent shrink-0 min-h-[40px] min-w-[36px] md:min-h-0 md:min-w-0"
             title="Acercar"
           >
             <ZoomIn className="w-4 h-4" />
@@ -1316,11 +1445,25 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
       </div>
 
       {/* Body: Left Page Manager + Center Canvas */}
-      <div className="flex-1 min-h-0 flex">
-        {/* Left Page Manager */}
-        <aside className="w-56 border-r bg-card/60 flex flex-col shrink-0">
+      <div className="flex-1 min-h-0 flex relative">
+        {/* Mobile Backdrop for Left Pages Drawer */}
+        {pagesDrawerOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] md:hidden"
+            onClick={() => setPagesDrawerOpen(false)}
+          />
+        )}
+
+        {/* Left Page Manager (drawer on <md, static sidebar on md+) */}
+        <aside
+          className={`${
+            pagesDrawerOpen
+              ? 'fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] flex bg-card shadow-2xl border-r'
+              : 'hidden md:flex md:w-56 border-r bg-card/60'
+          } flex-col shrink-0`}
+        >
           <div className="p-2.5 border-b space-y-2 text-xs">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">
                 Páginas ({pages.length})
               </span>
@@ -1329,7 +1472,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                   type="button"
                   onClick={() => rotateTargetPages(-90)}
                   title="Rotar 90° izquierda"
-                  className="p-1 rounded hover:bg-accent"
+                  className="p-1.5 md:p-1 rounded hover:bg-accent"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
@@ -1337,7 +1480,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                   type="button"
                   onClick={() => rotateTargetPages(90)}
                   title="Rotar 90° derecha"
-                  className="p-1 rounded hover:bg-accent"
+                  className="p-1.5 md:p-1 rounded hover:bg-accent"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                 </button>
@@ -1345,9 +1488,17 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                   type="button"
                   onClick={() => rotateTargetPages(180)}
                   title="Rotar 180°"
-                  className="px-1 py-0.5 rounded hover:bg-accent text-[10px] font-bold"
+                  className="px-1.5 md:px-1 py-1 md:py-0.5 rounded hover:bg-accent text-[10px] font-bold"
                 >
                   180°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPagesDrawerOpen(false)}
+                  title="Cerrar panel de páginas"
+                  className="md:hidden p-1.5 ml-1 rounded-lg hover:bg-accent text-muted-foreground"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -1413,6 +1564,9 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                   onClick={() => {
                     syncActiveCanvasToPage();
                     setCurrentIdx(idx);
+                    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                      setPagesDrawerOpen(false);
+                    }
                   }}
                   className={`group relative rounded-xl border p-2 cursor-pointer transition-all ${
                     isCurrent
@@ -1440,7 +1594,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                       />
                       <span className="font-semibold">Pág. {idx + 1}</span>
                     </label>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1487,7 +1641,10 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         </aside>
 
         {/* Center Interactive PDF + Fabric Canvas */}
-        <div className="flex-1 overflow-auto bg-neutral-900/15 dark:bg-black/40 flex justify-center items-start p-8">
+        <div
+          ref={canvasViewportRef}
+          className="flex-1 overflow-auto bg-neutral-900/15 dark:bg-black/40 flex justify-center items-start p-2 sm:p-4 md:p-8"
+        >
           {loading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground my-auto">
               <Loader2 className="w-5 h-5 animate-spin" /> Cargando PDF Studio...
@@ -1508,8 +1665,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               <canvas ref={pdfCanvasRef} className="block rounded" />
 
               {/* Fabric Interactive Layer */}
-              <div className="absolute inset-0">
-                <canvas ref={fabricElRef} />
+              <div className="absolute inset-0 touch-none [&_canvas]:touch-none">
+                <canvas ref={fabricElRef} className="touch-none" />
               </div>
 
               {/* Interactive AcroForm Overlay Fields */}
@@ -1590,6 +1747,141 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             </div>
           ) : null}
         </div>
+
+        {/* Mobile Right Properties Bottom-Sheet Drawer */}
+        {propsDrawerOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] md:hidden"
+              onClick={() => setPropsDrawerOpen(false)}
+            />
+            <aside className="fixed inset-x-0 bottom-0 z-50 max-h-[75dvh] overflow-y-auto rounded-t-2xl border-t bg-card shadow-2xl p-4 space-y-4 text-xs md:hidden">
+              <div className="flex items-center justify-between border-b pb-2.5">
+                <span className="font-semibold text-sm flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-primary" />
+                  Propiedades y estilo
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPropsDrawerOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
+                  aria-label="Cerrar ajustes"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-muted-foreground block">Color</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={strokeColor}
+                      onChange={(e) => setStrokeColor(e.target.value)}
+                      className="w-10 h-9 rounded-lg border bg-background p-0.5 cursor-pointer"
+                    />
+                    <span className="font-mono text-[11px] uppercase">{strokeColor}</span>
+                  </div>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] text-muted-foreground block">Tamaño texto</span>
+                  <input
+                    type="number"
+                    min={8}
+                    max={72}
+                    value={fontSize}
+                    onChange={(e) => setFontSize(Number(e.target.value) || 14)}
+                    className="w-full h-9 rounded-lg border bg-background px-2.5 text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-end gap-2">
+                <label className="flex-1 space-y-1">
+                  <span className="text-[11px] text-muted-foreground block">Fuente</span>
+                  <select
+                    value={fontFamily}
+                    onChange={(e) => setFontFamily(e.target.value)}
+                    className="w-full h-9 rounded-lg border bg-background px-2.5 text-xs"
+                  >
+                    <option value="Helvetica">Helvetica</option>
+                    <option value="Times New Roman">Times</option>
+                    <option value="Courier New">Courier</option>
+                    <option value="Georgia">Georgia</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setFontBold((b) => !b)}
+                  className={`h-9 w-10 rounded-lg border flex items-center justify-center ${
+                    fontBold ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
+                  }`}
+                  title="Negrita"
+                >
+                  <Bold className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFontItalic((i) => !i)}
+                  className={`h-9 w-10 rounded-lg border flex items-center justify-center ${
+                    fontItalic ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
+                  }`}
+                  title="Cursiva"
+                >
+                  <Italic className="w-4 h-4" />
+                </button>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-muted-foreground">Grosor de trazo</span>
+                  <span className="font-semibold tabular-nums">{strokeWidth}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={20}
+                  value={strokeWidth}
+                  onChange={(e) => setStrokeWidth(Number(e.target.value))}
+                  className="w-full accent-primary"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-muted-foreground">Opacidad</span>
+                  <span className="font-semibold tabular-nums">{Math.round(opacity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.1}
+                  value={opacity}
+                  onChange={(e) => setOpacity(Number(e.target.value))}
+                  className="w-full accent-primary"
+                />
+              </label>
+
+              {acroFields.length > 0 && (
+                <label className="flex items-center gap-2 p-2.5 rounded-xl border bg-muted/40 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={flattenForm}
+                    onChange={(e) => {
+                      setFlattenForm(e.target.checked);
+                      setIsDirty(true);
+                    }}
+                    className="rounded border"
+                  />
+                  <span className="font-medium">Aplanar campos AcroForm al guardar</span>
+                </label>
+              )}
+            </aside>
+          </>
+        )}
       </div>
 
       {/* Sub-Modals */}
@@ -1632,7 +1924,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         onOpenChange={setExtractOpen}
         title="Extraer páginas a un nuevo PDF"
         description="Se creará un nuevo PDF en tu nube con las páginas indicadas."
-        maxWidthClass="max-w-sm"
+        maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-sm max-h-[90dvh] overflow-y-auto"
       >
         <form onSubmit={handleExtractPages} className="space-y-4 text-xs">
           <div className="space-y-1">
@@ -1670,7 +1962,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         open={saveCopyOpen}
         onOpenChange={setSaveCopyOpen}
         title="Guardar como copia"
-        maxWidthClass="max-w-md"
+        maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-md max-h-[90dvh] overflow-y-auto"
       >
         <div className="space-y-4 text-xs">
           <div className="space-y-1">

@@ -405,9 +405,9 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [imgEl, loading, renderOutputCanvas, targetMime, quality]);
 
-  // Freeform crop pointer handlers
+  // Freeform crop pointer handlers (touch + mouse)
   useEffect(() => {
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       const op = dragOpRef.current;
       if (!op) return;
       const dx = (ev.clientX - op.startX) / Math.max(1, op.bounds.width);
@@ -440,11 +440,13 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     const onUp = () => {
       dragOpRef.current = null;
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, []);
 
@@ -533,30 +535,36 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background text-foreground">
       {/* Top Header */}
-      <header className="h-14 border-b bg-card px-4 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-14 border-b bg-card px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground"
+            className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
             title="Cerrar estudio"
+            aria-label="Cerrar estudio"
           >
             <X className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold truncate">Estudio de imagen — {node.name}</h2>
-            <p className="text-[11px] text-muted-foreground">
-              {imgEl ? `${imgEl.naturalWidth} × ${imgEl.naturalHeight} px` : 'Cargando...'} ·{' '}
-              Salida: {resizeWidth} × {resizeHeight} px
+            <h2 className="text-xs sm:text-sm font-semibold truncate">
+              <span className="hidden sm:inline">Estudio de imagen — </span>
+              {node.name}
+            </h2>
+            <p className="text-[11px] text-muted-foreground truncate">
+              {imgEl ? `${imgEl.naturalWidth}×${imgEl.naturalHeight}` : 'Cargando...'}
+              <span className="hidden sm:inline"> px</span> ·{' '}
+              <span className="hidden sm:inline">Salida: </span>
+              {resizeWidth}×{resizeHeight} px
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowOriginal((v) => !v)}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors shrink-0 ${
               showOriginal ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
             }`}
             title="Comparar Antes / Después"
@@ -568,19 +576,24 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
           <button
             type="button"
             onClick={handleResetAll}
-            className="px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent"
+            className="p-2 sm:px-3 sm:py-1.5 rounded-xl border text-xs font-medium hover:bg-accent shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
+            title="Restablecer"
+            aria-label="Restablecer"
           >
-            Restablecer
+            <RotateCcw className="w-4 h-4 sm:hidden" />
+            <span className="hidden sm:inline">Restablecer</span>
           </button>
 
           <button
             type="button"
             disabled={saving || loading}
             onClick={() => void handleSave('copy')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 p-2 sm:px-3 sm:py-1.5 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50 shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0"
+            title="Guardar copia"
+            aria-label="Guardar copia"
           >
-            <CopyPlus className="w-3.5 h-3.5" />
-            Guardar copia
+            <CopyPlus className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Guardar copia</span>
           </button>
 
           {canEdit && (
@@ -588,19 +601,25 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
               type="button"
               disabled={saving || loading}
               onClick={() => void handleSave('new_version')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50 shrink-0 min-h-[36px]"
+              title="Guardar versión"
             >
-              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              Guardar versión
+              {saving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Save className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="sm:hidden">Guardar</span>
+              <span className="hidden sm:inline">Guardar versión</span>
             </button>
           )}
         </div>
       </header>
 
       {/* Main Workspace + Right Controls */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
         {/* Canvas Viewport */}
-        <div className="flex-1 min-h-0 relative bg-neutral-950/90 flex items-center justify-center p-6 overflow-hidden">
+        <div className="flex-1 min-h-[44dvh] md:min-h-0 relative bg-neutral-950/90 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-hidden">
           {loading ? (
             <div className="flex items-center gap-2 text-sm text-white/70">
               <Loader2 className="w-5 h-5 animate-spin" /> Cargando imagen en estudio...
@@ -609,16 +628,16 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             <p className="text-sm text-destructive">{loadError}</p>
           ) : activeTab === 'crop' && transformedUrl ? (
             aspectPreset === 'free' ? (
-              <div className="relative inline-block max-w-full max-h-full select-none">
+              <div className="relative inline-block max-w-full max-h-full select-none touch-none">
                 <img
                   ref={freeCropImgRef}
                   src={transformedUrl}
                   alt="Recorte libre"
-                  className="max-h-[calc(100vh-12rem)] max-w-full object-contain rounded"
+                  className="max-h-[40dvh] md:max-h-[calc(100vh-12rem)] max-w-full object-contain rounded"
                   draggable={false}
                 />
                 <div
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
                     const bounds = freeCropImgRef.current?.getBoundingClientRect();
                     if (!bounds) return;
                     dragOpRef.current = {
@@ -635,12 +654,12 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                     width: `${freeCrop.w * 100}%`,
                     height: `${freeCrop.h * 100}%`,
                   }}
-                  className="absolute border-2 border-primary bg-primary/10 cursor-move shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]"
+                  className="absolute border-2 border-primary bg-primary/10 cursor-move touch-none shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]"
                 >
                   {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
                     <div
                       key={corner}
-                      onMouseDown={(e) => {
+                      onPointerDown={(e) => {
                         e.stopPropagation();
                         const bounds = freeCropImgRef.current?.getBoundingClientRect();
                         if (!bounds) return;
@@ -652,21 +671,21 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                           bounds,
                         };
                       }}
-                      className={`absolute w-3.5 h-3.5 bg-white border-2 border-primary rounded-sm ${
+                      className={`absolute w-5 h-5 md:w-3.5 md:h-3.5 bg-white border-2 border-primary rounded-sm touch-none ${
                         corner === 'nw'
-                          ? '-top-1.5 -left-1.5 cursor-nwse-resize'
+                          ? '-top-2.5 -left-2.5 md:-top-1.5 md:-left-1.5 cursor-nwse-resize'
                           : corner === 'ne'
-                          ? '-top-1.5 -right-1.5 cursor-nesw-resize'
+                          ? '-top-2.5 -right-2.5 md:-top-1.5 md:-right-1.5 cursor-nesw-resize'
                           : corner === 'sw'
-                          ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
-                          : '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                          ? '-bottom-2.5 -left-2.5 md:-bottom-1.5 md:-left-1.5 cursor-nesw-resize'
+                          : '-bottom-2.5 -right-2.5 md:-bottom-1.5 md:-right-1.5 cursor-nwse-resize'
                       }`}
                     />
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="relative w-full h-full">
+              <div className="relative w-full h-full min-h-[40dvh]">
                 <Cropper
                   image={transformedUrl}
                   crop={easyCrop}
@@ -681,47 +700,49 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
           ) : (
             <canvas
               ref={previewCanvasRef}
-              className="max-w-full max-h-full object-contain rounded shadow-2xl bg-checkered"
+              className="max-w-full max-h-[40dvh] md:max-h-full object-contain rounded shadow-2xl bg-checkered"
             />
           )}
         </div>
 
-        {/* Right Tool Sidebar */}
-        <aside className="w-full lg:w-80 border-t lg:border-t-0 lg:border-l bg-card flex flex-col max-h-[45vh] lg:max-h-full shrink-0">
+        {/* Right Tool Sidebar (bottom pane on <md, right sidebar on md+) */}
+        <aside className="w-full md:w-80 border-t md:border-t-0 md:border-l bg-card flex flex-col max-h-[46dvh] md:max-h-full shrink-0">
           {/* Tabs */}
           <div className="grid grid-cols-3 border-b text-xs font-medium shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('crop')}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 ${
+              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 whitespace-nowrap ${
                 activeTab === 'crop'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Crop className="w-3.5 h-3.5" /> Recorte
+              <Crop className="w-3.5 h-3.5 shrink-0" /> Recorte
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('adjust')}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 ${
+              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 whitespace-nowrap ${
                 activeTab === 'adjust'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" /> Ajustes
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" /> Ajustes
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('resize')}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 ${
+              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 whitespace-nowrap ${
                 activeTab === 'resize'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" /> Tamaño/Exp.
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="md:hidden">Exportar</span>
+              <span className="hidden md:inline">Tamaño/Exp.</span>
             </button>
           </div>
 

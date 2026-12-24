@@ -183,7 +183,7 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
             : `Convertir ${nodes.length} archivos`
         }
         description="Conversión en segundo plano con progreso en tiempo real."
-        maxWidthClass="max-w-lg"
+        maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-lg max-h-[90dvh] overflow-y-auto"
       >
         {formatsQuery.isLoading ? (
           <div className="py-12 flex items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -241,7 +241,7 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
             {isBatch && !(allImages && targetFormat === 'pdf' && mergeImagesToPdf) && (
               <div className="space-y-1.5">
                 <label className="font-medium">Salida por lotes</label>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                   {(
                     [
                       { id: 'same_folder', label: 'Misma carpeta' },
@@ -546,7 +546,7 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => onOpenChange(false)}

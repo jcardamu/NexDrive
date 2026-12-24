@@ -153,42 +153,42 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
 
   return (
     <div className="flex flex-col h-full w-full">
-      <div className="flex items-center justify-between px-4 py-2 border-b bg-card/80 backdrop-blur-sm">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-mono bg-muted px-2 py-0.5 rounded text-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-4 py-2 border-b bg-card/80 backdrop-blur-sm shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-muted-foreground min-w-0 max-w-full">
+          <span className="font-mono bg-muted px-2 py-0.5 rounded text-foreground truncate max-w-[140px] sm:max-w-none shrink-0">
             {EXT_TO_LANG[ext] ?? node.mime_type}
           </span>
-          <span>{formatBytes(node.size_bytes)}</span>
+          <span className="shrink-0 whitespace-nowrap">{formatBytes(node.size_bytes)}</span>
           {!loading && !error && (
-            <span>· {content.split('\n').length} líneas</span>
+            <span className="shrink-0 whitespace-nowrap">· {content.split('\n').length} líneas</span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto flex-wrap justify-end">
           {isMarkdown && (
-            <div className="inline-flex rounded-lg border p-0.5 bg-muted/50 mr-1">
+            <div className="inline-flex rounded-lg border p-0.5 bg-muted/50 sm:mr-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setMdMode('rendered')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   mdMode === 'rendered'
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Eye className="w-3.5 h-3.5" />
+                <Eye className="w-3.5 h-3.5 shrink-0" />
                 Vista previa
               </button>
               <button
                 type="button"
                 onClick={() => setMdMode('raw')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   mdMode === 'raw'
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Code2 className="w-3.5 h-3.5" />
+                <Code2 className="w-3.5 h-3.5 shrink-0" />
                 Código
               </button>
             </div>
@@ -198,18 +198,18 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-accent text-xs font-medium"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-accent text-xs font-medium shrink-0 whitespace-nowrap"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
               Copiar
             </button>
           )}
           <button
             type="button"
             onClick={() => ctx.downloadFile(node)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-accent text-xs font-medium"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-accent text-xs font-medium shrink-0 whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 shrink-0" />
             Descargar
           </button>
         </div>
@@ -244,7 +244,7 @@ const CodeTextViewerComponent: React.FC<PluginViewerProps> = ({
             <LazyMarkdownPreview content={content} />
           </Suspense>
         ) : (
-          <div className="min-h-full bg-[#0d1117] text-zinc-100 p-5 font-mono text-xs sm:text-sm leading-6 overflow-x-auto">
+          <div className="min-h-full bg-[#0d1117] text-zinc-100 p-3 sm:p-5 font-mono text-xs sm:text-sm leading-6 overflow-x-auto">
             <pre>
               <code
                 className="hljs !bg-transparent !p-0"
