@@ -120,6 +120,35 @@ interface CapacitorPluginsMap {
     enableTorch?: () => Promise<void>;
     disableTorch?: () => Promise<void>;
   };
+  NexDriveNative?: {
+    downloadUrlToDownloads: (opts: NativeDownloadUrlOptions) => Promise<NativeSavedFileResult>;
+    saveBase64ToDownloads: (opts: NativeSaveBase64Options) => Promise<NativeSavedFileResult>;
+    openFileUri: (opts: NativeOpenFileUriOptions) => Promise<void>;
+  };
+}
+
+export interface NativeSavedFileResult {
+  uri: string;
+  displayPath: string;
+  size: number;
+}
+
+export interface NativeDownloadUrlOptions {
+  url: string;
+  filename: string;
+  mimeType?: string;
+  authHeader?: string;
+}
+
+export interface NativeSaveBase64Options {
+  filename: string;
+  mimeType?: string;
+  base64Data: string;
+}
+
+export interface NativeOpenFileUriOptions {
+  uri: string;
+  mimeType?: string;
 }
 
 function getCapacitorPlugins(): CapacitorPluginsMap {
@@ -707,6 +736,102 @@ export async function toggleNativeTorch(enable: boolean): Promise<boolean> {
 
 export function hasNativeBarcodeScanner(): boolean {
   return Boolean(getCapacitorPlugins().BarcodeScanner?.scan);
+}
+
+function sanitizeDownloadFilename(raw: string): string {
+  const base = raw.replace(/\\/g, '/').split('/').pop() ?? '';
+  let cleaned = base.replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, '_');
+  while (cleaned.includes('..')) {
+    cleaned = cleaned.replace('..', '.');
+  }
+  cleaned = cleaned.trim().replace(/^\.+|\.+$/g, '').trim();
+  if (!cleaned) return 'archivo';
+  const maxLen = 150;
+  if (cleaned.length > maxLen) {
+    const dot = cleaned.lastIndexOf('.');
+    if (dot > 0 && cleaned.length - dot <= 16) {
+      const ext = cleaned.slice(dot);
+      return `${cleaned.slice(0, maxLen - ext.length)}${ext}`;
+    }
+    return cleaned.slice(0, maxLen);
+  }
+  return cleaned;
+}
+
+function stripBase64DataUrlPrefix(raw: string): string {
+  const trimmed = raw.trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx > 0) {
+    const prefix = trimmed.slice(0, commaIdx);
+    if (prefix.startsWith('data:') && prefix.includes(';base64')) {
+      return trimmed.slice(commaIdx + 1);
+    }
+  }
+  return trimmed;
+}
+
+function estimateBase64ByteLength(base64Payload: string): number {
+  const compact = base64Payload.replace(/\s+/g, '');
+  if (!compact) return 0;
+  const padding = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((compact.length * 3) / 4) - padding);
+}
+
+export function hasNexDriveNativeDownloader(): boolean {
+  const plugin = getCapacitorPlugins().NexDriveNative;
+  return Boolean(
+    plugin &&
+      typeof plugin.downloadUrlToDownloads === 'function' &&
+      typeof plugin.saveBase64ToDownloads === 'function'
+  );
+}
+
+export async function nativeDownloadUrlToDownloads(
+  opts: NativeDownloadUrlOptions
+): Promise<NativeSavedFileResult> {
+  const plugin = getCapacitorPlugins().NexDriveNative;
+  if (!plugin || typeof plugin.downloadUrlToDownloads !== 'function') {
+    throw new Error('NexDriveNative downloader plugin is not available');
+  }
+  return plugin.downloadUrlToDownloads(opts);
+}
+
+export async function nativeSaveBase64ToDownloads(
+  opts: NativeSaveBase64Options
+): Promise<NativeSavedFileResult> {
+  const plugin = getCapacitorPlugins().NexDriveNative;
+  if (plugin && typeof plugin.saveBase64ToDownloads === 'function') {
+    return plugin.saveBase64ToDownloads(opts);
+  }
+
+  // iOS fallback via @capacitor/filesystem into Directory.Documents/NexDrive
+  const fs = getCapacitorPlugins().Filesystem;
+  if (fs && typeof fs.writeFile === 'function') {
+    const safeName = sanitizeDownloadFilename(opts.filename);
+    const payload = stripBase64DataUrlPrefix(opts.base64Data);
+    const relativePath = `NexDrive/${safeName}`;
+    const res = await fs.writeFile({
+      path: relativePath,
+      data: payload,
+      directory: 'DOCUMENTS',
+      recursive: true,
+    });
+    return {
+      uri: res.uri,
+      displayPath: `Documentos/NexDrive/${safeName}`,
+      size: estimateBase64ByteLength(payload),
+    };
+  }
+
+  throw new Error('NexDriveNative downloader plugin is not available');
+}
+
+export async function nativeOpenFileUri(opts: NativeOpenFileUriOptions): Promise<void> {
+  const plugin = getCapacitorPlugins().NexDriveNative;
+  if (!plugin || typeof plugin.openFileUri !== 'function') {
+    throw new Error('NexDriveNative openFileUri plugin is not available');
+  }
+  await plugin.openFileUri(opts);
 }
 
 export function getNativeFilesystem() {
