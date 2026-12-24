@@ -49,7 +49,6 @@ export const PublicSharePage: React.FC = () => {
   const { mode: themeMode, cycleMode } = useThemeStore();
   const systemStatus = useAuthStore((s) => s.systemStatus);
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
-  const officeReady = useCapabilitiesStore((s) => s.officeReady);
   const enqueue = useUploadStore((s) => s.enqueue);
   useUploadQueue();
 
@@ -370,7 +369,7 @@ export const PublicSharePage: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-3">
-                {!(isKnownOfficeExtension(info.node.name) && (!officeEnabled || !officeReady)) ? (
+                {!(isKnownOfficeExtension(info.node.name) && !officeEnabled) ? (
                   <button
                     type="button"
                     onClick={() => setPreviewNode(info.node!)}

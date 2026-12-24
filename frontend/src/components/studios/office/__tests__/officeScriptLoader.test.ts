@@ -4,12 +4,15 @@ import {
   buildActionCloseMessage,
   buildActionSaveMessage,
   buildHostPostmessageReadyMessage,
+  classifyAppLoadingStatus,
+  formatOfficeWakeError,
   getOfficeExpectedOrigin,
   isAllowedOfficeOrigin,
   parseWopiMessage,
   resolveOfficeActionUrl,
   serializeWopiMessage,
 } from '@/components/studios/office/officeScriptLoader';
+import { ApiError } from '@/api/client';
 import { registerPlatformAdapter, resetPlatformAdapter } from '@/lib/platform';
 
 describe('officeScriptLoader Collabora WOPI helpers', () => {
@@ -151,6 +154,84 @@ describe('officeScriptLoader Collabora WOPI helpers', () => {
       expect(parseWopiMessage({ SendTime: 1 })).toBeNull();
       expect(parseWopiMessage({ MessageId: '   ' })).toBeNull();
       expect(parseWopiMessage(42)).toBeNull();
+    });
+  });
+
+  describe('classifyAppLoadingStatus', () => {
+    it('clears overlay on Frame_Ready, View_Added, Doc_Layer_Loaded, and Document_Loaded', () => {
+      expect(classifyAppLoadingStatus({ Status: 'Frame_Ready' })).toEqual({
+        sendPostMessageReady: true,
+        markEditorReady: true,
+        failed: false,
+      });
+      expect(classifyAppLoadingStatus({ Status: 'View_Added' })).toEqual({
+        sendPostMessageReady: false,
+        markEditorReady: true,
+        failed: false,
+      });
+      expect(classifyAppLoadingStatus({ Status: 'Doc_Layer_Loaded' })).toEqual({
+        sendPostMessageReady: false,
+        markEditorReady: true,
+        failed: false,
+      });
+      expect(classifyAppLoadingStatus({ Status: 'Document_Loaded' })).toEqual({
+        sendPostMessageReady: true,
+        markEditorReady: true,
+        failed: false,
+      });
+    });
+
+    it('reports failure with detail or fallback message on Failed status', () => {
+      expect(
+        classifyAppLoadingStatus({ Status: 'Failed', Error: 'WOPI lock conflict' })
+      ).toEqual({
+        sendPostMessageReady: false,
+        markEditorReady: false,
+        failed: true,
+        errorMessage: 'Collabora Online no pudo cargar el documento: WOPI lock conflict',
+      });
+      expect(classifyAppLoadingStatus({ Status: 'Failed' })).toEqual({
+        sendPostMessageReady: false,
+        markEditorReady: false,
+        failed: true,
+        errorMessage: 'Collabora Online no pudo cargar el documento. Inténtalo de nuevo.',
+      });
+    });
+
+    it('ignores unknown or missing status values', () => {
+      expect(classifyAppLoadingStatus({ Status: 'Unknown_Status' })).toEqual({
+        sendPostMessageReady: false,
+        markEditorReady: false,
+        failed: false,
+      });
+      expect(classifyAppLoadingStatus(undefined)).toEqual({
+        sendPostMessageReady: false,
+        markEditorReady: false,
+        failed: false,
+      });
+    });
+  });
+
+  describe('formatOfficeWakeError', () => {
+    it('returns null for expected 503 OFFICE_STARTING errors', () => {
+      const err503 = new ApiError(503, 'OFFICE_STARTING', 'Collabora starting');
+      expect(formatOfficeWakeError(err503)).toBeNull();
+    });
+
+    it('returns readable messages for non-503 ApiError and generic errors', () => {
+      expect(
+        formatOfficeWakeError(new ApiError(502, 'BAD_GATEWAY', 'Docker proxy unreachable'))
+      ).toBe('Docker proxy unreachable');
+      expect(formatOfficeWakeError(new ApiError(500, 'INTERNAL', ''))).toBe(
+        'Error al despertar Collabora Online (HTTP 500).'
+      );
+      expect(
+        formatOfficeWakeError(new ApiError(401, 'UNAUTHORIZED', 'Sesión expirada'))
+      ).toBe('Sesión expirada');
+      expect(formatOfficeWakeError(new Error('Network offline'))).toBe('Network offline');
+      expect(formatOfficeWakeError('unexpected')).toBe(
+        'No se pudo despertar Collabora Online. Comprueba el estado del servidor.'
+      );
     });
   });
 });

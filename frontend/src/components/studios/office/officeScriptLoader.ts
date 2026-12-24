@@ -171,3 +171,84 @@ export function buildActionSaveMessage(
 export function buildActionCloseMessage(sendTime = Date.now()): string {
   return serializeWopiMessage('Action_Close', {}, sendTime);
 }
+
+/**
+ * Collabora Online `App_LoadingStatus` values indicating the editor frame/document
+ * is interactive enough to dismiss the loading overlay.
+ */
+export const INTERACTIVE_LOADING_STATUSES = new Set([
+  'Frame_Ready',
+  'View_Added',
+  'Doc_Layer_Loaded',
+  'Document_Loaded',
+]);
+
+export interface AppLoadingStatusAction {
+  sendPostMessageReady: boolean;
+  markEditorReady: boolean;
+  failed: boolean;
+  errorMessage?: string;
+}
+
+/**
+ * Classifies an inbound Collabora Online `App_LoadingStatus` payload into UI actions.
+ */
+export function classifyAppLoadingStatus(
+  values?: Record<string, unknown>
+): AppLoadingStatusAction {
+  const status = typeof values?.Status === 'string' ? values.Status : '';
+  if (status === 'Failed') {
+    const detail =
+      (typeof values?.Error === 'string' && values.Error.trim()) ||
+      (typeof values?.Message === 'string' && values.Message.trim()) ||
+      (typeof values?.Reason === 'string' && values.Reason.trim()) ||
+      (typeof values?.errorMsg === 'string' && values.errorMsg.trim()) ||
+      '';
+    return {
+      sendPostMessageReady: false,
+      markEditorReady: false,
+      failed: true,
+      errorMessage: detail
+        ? `Collabora Online no pudo cargar el documento: ${detail}`
+        : 'Collabora Online no pudo cargar el documento. Inténtalo de nuevo.',
+    };
+  }
+
+  return {
+    sendPostMessageReady: status === 'Frame_Ready' || status === 'Document_Loaded',
+    markEditorReady: INTERACTIVE_LOADING_STATUSES.has(status),
+    failed: false,
+  };
+}
+
+/**
+ * Formats an error thrown by the office wake endpoint into a user-readable message.
+ * Returns `null` for HTTP 503 (`OFFICE_STARTING`), which is an expected transitional state
+ * handled by capability polling.
+ */
+export function formatOfficeWakeError(err: unknown): string | null {
+  if (
+    err &&
+    typeof err === 'object' &&
+    'status' in err &&
+    (err as { status?: unknown }).status === 503
+  ) {
+    return null;
+  }
+
+  if (err instanceof Error) {
+    const trimmed = err.message.trim();
+    if (trimmed) return trimmed;
+  }
+
+  if (
+    err &&
+    typeof err === 'object' &&
+    'status' in err &&
+    typeof (err as { status?: unknown }).status === 'number'
+  ) {
+    return `Error al despertar Collabora Online (HTTP ${(err as { status: number }).status}).`;
+  }
+
+  return 'No se pudo despertar Collabora Online. Comprueba el estado del servidor.';
+}
