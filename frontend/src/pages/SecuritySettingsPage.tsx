@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Download,
+  Fingerprint,
   KeyRound,
   Laptop,
   Link2,
@@ -37,7 +38,16 @@ import { SudoModal } from '@/components/security/SudoModal';
 import { Dialog } from '@/components/ui/Dialog';
 import { formatDateTime, formatRelativeDate } from '@/lib/format';
 import { saveBlobToNativeDownloads } from '@/lib/authenticatedMedia';
-import { isNativeApp } from '@/lib/platform';
+import { getPlatform, isNativeApp } from '@/lib/platform';
+import {
+  clearStoredBiometricCredential,
+  clearStoredMfaTrustToken,
+  getDeviceDisplayName,
+  getStoredBiometricCredential,
+  saveStoredBiometricCredential,
+  type StoredBiometricCredential,
+} from '@/mobile/biometricLogin';
+import { checkBiometricAvailability, verifyBiometric } from '@/mobile/nativeAdapter';
 import {
   evaluatePasswordStrength,
   formatLockoutCountdown,
@@ -45,7 +55,12 @@ import {
 } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
-import type { OAuthProvider, UserSessionInfo } from '@/types/api';
+import type {
+  BiometricCredential,
+  OAuthProvider,
+  TrustedMFADevice,
+  UserSessionInfo,
+} from '@/types/api';
 
 type PendingSudoAction =
   | { type: 'disable-2fa' }
@@ -74,6 +89,8 @@ export const SecuritySettingsPage: React.FC = () => {
   const require2faAllUsers = useCapabilitiesStore((s) => s.require2faAllUsers);
   const oauthProviders = useCapabilitiesStore((s) => s.oauthProviders);
   const qrLoginEnabled = useCapabilitiesStore((s) => s.qrLoginEnabled);
+  const mfaTrustDays = useCapabilitiesStore((s) => s.mfaTrustDays);
+  const nativeApp = isNativeApp();
 
   // Live clock for session countdowns
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -148,6 +165,17 @@ export const SecuritySettingsPage: React.FC = () => {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = useState(false);
 
+  // Native biometric enrollment state
+  const [bioAvailable, setBioAvailable] = useState(false);
+  const [localBioCred, setLocalBioCred] = useState<StoredBiometricCredential | null>(null);
+  const [enrollingBio, setEnrollingBio] = useState(false);
+  const [revokingBioId, setRevokingBioId] = useState<string | null>(null);
+  const [revokingAllBio, setRevokingAllBio] = useState(false);
+
+  // Trusted MFA devices state
+  const [revokingTrustedId, setRevokingTrustedId] = useState<string | null>(null);
+  const [revokingAllTrusted, setRevokingAllTrusted] = useState(false);
+
   // Change password state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -172,6 +200,35 @@ export const SecuritySettingsPage: React.FC = () => {
     queryFn: () => api.getPinStatus(),
     enabled: Boolean(user),
   });
+
+  const biometricCredentialsQuery = useQuery({
+    queryKey: ['auth', 'biometric'],
+    queryFn: () => api.listBiometricCredentials(),
+    enabled: Boolean(user),
+  });
+
+  const trustedDevicesQuery = useQuery({
+    queryKey: ['auth', 'mfa-trusted-devices'],
+    queryFn: () => api.listTrustedMFADevices(),
+    enabled: Boolean(user),
+  });
+
+  useEffect(() => {
+    if (!nativeApp) return;
+    let active = true;
+    void (async () => {
+      const [available, cred] = await Promise.all([
+        checkBiometricAvailability(),
+        getStoredBiometricCredential(),
+      ]);
+      if (!active) return;
+      setBioAvailable(available);
+      setLocalBioCred(cred);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [nativeApp, user?.email]);
 
   const isSudoActive = Boolean(sudoExpiresAt && Date.parse(sudoExpiresAt) > nowMs);
 
@@ -440,6 +497,150 @@ export const SecuritySettingsPage: React.FC = () => {
     }
   };
 
+  const handleEnrollBiometric = async () => {
+    if (!nativeApp || !user) return;
+    setEnrollingBio(true);
+    try {
+      const available = await checkBiometricAvailability();
+      if (!available) {
+        toast.error('Este dispositivo no tiene biometría configurada o disponible.');
+        setBioAvailable(false);
+        return;
+      }
+      const verified = await verifyBiometric('Confirma tu huella para activar el acceso rápido en NexDrive');
+      if (!verified) {
+        return;
+      }
+      const rawPlatform = getPlatform();
+      const platform: 'android' | 'ios' = rawPlatform === 'ios' ? 'ios' : 'android';
+      const deviceName = getDeviceDisplayName();
+      const enrolled = await api.postBiometricEnroll({
+        device_name: deviceName,
+        platform,
+      });
+      const stored: StoredBiometricCredential = {
+        id: enrolled.id,
+        biometric_token: enrolled.biometric_token,
+        email: user.email,
+        name: user.name,
+        device_name: enrolled.device_name || deviceName,
+        platform: enrolled.platform || platform,
+        created_at: enrolled.created_at,
+        expires_at: enrolled.expires_at,
+      };
+      await saveStoredBiometricCredential(stored);
+      setLocalBioCred(stored);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'biometric'] });
+      toast.success('Inicio de sesión con huella dactilar activado en este dispositivo.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo activar la huella dactilar.'
+      );
+    } finally {
+      setEnrollingBio(false);
+    }
+  };
+
+  const handleDisableLocalBiometric = async () => {
+    if (!localBioCred) return;
+    setRevokingBioId(localBioCred.id ?? '__local__');
+    try {
+      if (localBioCred.id) {
+        try {
+          await api.deleteBiometricCredential(localBioCred.id);
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 404)) {
+            throw err;
+          }
+        }
+      }
+      await clearStoredBiometricCredential();
+      setLocalBioCred(null);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'biometric'] });
+      toast.success('Huella dactilar desactivada en este dispositivo.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo desactivar la huella dactilar.'
+      );
+    } finally {
+      setRevokingBioId(null);
+    }
+  };
+
+  const handleRevokeBiometricCredential = async (cred: BiometricCredential) => {
+    setRevokingBioId(cred.id);
+    try {
+      await api.deleteBiometricCredential(cred.id);
+      if (localBioCred?.id && localBioCred.id === cred.id) {
+        await clearStoredBiometricCredential();
+        setLocalBioCred(null);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'biometric'] });
+      toast.success('Dispositivo biométrico revocado.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo revocar el dispositivo.');
+    } finally {
+      setRevokingBioId(null);
+    }
+  };
+
+  const handleRevokeAllBiometrics = async () => {
+    setRevokingAllBio(true);
+    try {
+      await api.deleteAllBiometricCredentials();
+      await clearStoredBiometricCredential();
+      setLocalBioCred(null);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'biometric'] });
+      toast.success('Todas las credenciales biométricas han sido revocadas.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudieron revocar las credenciales.'
+      );
+    } finally {
+      setRevokingAllBio(false);
+    }
+  };
+
+  const handleRevokeTrustedDevice = async (device: TrustedMFADevice) => {
+    setRevokingTrustedId(device.id);
+    try {
+      await api.deleteTrustedMFADevice(device.id);
+      if (device.is_current && nativeApp) {
+        await clearStoredMfaTrustToken(undefined, user?.email);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'mfa-trusted-devices'] });
+      toast.success(
+        device.is_current
+          ? 'Confianza revocada para este dispositivo. Se te volverá a pedir Google Authenticator en el próximo acceso.'
+          : 'Dispositivo de confianza revocado.'
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo revocar el dispositivo de confianza.'
+      );
+    } finally {
+      setRevokingTrustedId(null);
+    }
+  };
+
+  const handleRevokeAllTrustedDevices = async () => {
+    setRevokingAllTrusted(true);
+    try {
+      await api.deleteAllTrustedMFADevices();
+      if (nativeApp) {
+        await clearStoredMfaTrustToken(undefined, user?.email);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'mfa-trusted-devices'] });
+      toast.success('Todos los dispositivos de confianza han sido revocados.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudieron revocar los dispositivos de confianza.'
+      );
+    } finally {
+      setRevokingAllTrusted(false);
+    }
+  };
+
   const hasPassword = oauthAccountsQuery.data?.has_password ?? user?.has_password ?? true;
 
   const pwStrength = evaluatePasswordStrength(newPassword, {
@@ -496,6 +697,26 @@ export const SecuritySettingsPage: React.FC = () => {
 
   const pinStatus = pinStatusQuery.data;
   const isPinConfigured = Boolean(pinStatus?.configured ?? user?.has_security_pin);
+
+  const biometricCredentials = biometricCredentialsQuery.data?.items ?? [];
+  const hasLocalBioForUser = Boolean(
+    localBioCred && (!user?.email || localBioCred.email.toLowerCase() === user.email.toLowerCase())
+  );
+
+  const trustedDevices = trustedDevicesQuery.data?.items ?? [];
+
+  const formatRemainingDays = (expiresAt: string): string => {
+    const targetMs = Date.parse(expiresAt);
+    if (Number.isNaN(targetMs)) return 'Fecha desconocida';
+    const diffMs = targetMs - nowMs;
+    if (diffMs <= 0) return 'Expirado';
+    const totalHours = Math.ceil(diffMs / (60 * 60 * 1000));
+    if (totalHours < 24) {
+      return totalHours <= 1 ? 'Menos de 1 hora' : `${totalHours} h restantes`;
+    }
+    const days = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+    return days === 1 ? '1 día restante' : `${days} días restantes`;
+  };
 
   return (
     <AppShell>
@@ -873,6 +1094,282 @@ export const SecuritySettingsPage: React.FC = () => {
                 </div>
               )}
             </section>
+
+            {/* Biometric / Fingerprint Login Section */}
+            <section className="rounded-2xl border bg-card p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Fingerprint className="w-5 h-5 text-primary" />
+                    <h2 className="text-base font-semibold">
+                      Inicio de sesión con huella dactilar / biometría
+                    </h2>
+                    {nativeApp && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                          hasLocalBioForUser
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {hasLocalBioForUser ? 'Activada aquí' : 'No activada aquí'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Permite acceder desde la app móvil con tu huella o Face ID sin introducir tu
+                    contraseña. El token se guarda cifrado en el Keystore/Keychain del sistema.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {nativeApp && !hasLocalBioForUser && (
+                    <button
+                      type="button"
+                      onClick={() => void handleEnrollBiometric()}
+                      disabled={enrollingBio || !bioAvailable}
+                      title={
+                        bioAvailable
+                          ? 'Activar acceso con huella dactilar en este dispositivo'
+                          : 'Biometría no disponible en este dispositivo'
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                    >
+                      {enrollingBio ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Fingerprint className="w-3.5 h-3.5" />
+                      )}
+                      Activar huella dactilar
+                    </button>
+                  )}
+
+                  {nativeApp && hasLocalBioForUser && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDisableLocalBiometric()}
+                      disabled={revokingBioId !== null}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10 disabled:opacity-50"
+                    >
+                      {revokingBioId !== null ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      Desactivar en este dispositivo
+                    </button>
+                  )}
+
+                  {biometricCredentials.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeAllBiometrics()}
+                      disabled={revokingAllBio}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10 disabled:opacity-50"
+                    >
+                      {revokingAllBio ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      Revocar todos
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {nativeApp && !bioAvailable && !hasLocalBioForUser && (
+                <div className="p-3 rounded-xl border border-amber-500/25 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300">
+                  No se detectó biometría disponible o configurada en los ajustes de tu teléfono.
+                </div>
+              )}
+
+              <div className="divide-y rounded-xl border overflow-hidden">
+                {biometricCredentialsQuery.isLoading ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" /> Cargando dispositivos biométricos...
+                  </div>
+                ) : biometricCredentials.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No hay dispositivos móviles con huella dactilar vinculada a esta cuenta.
+                  </div>
+                ) : (
+                  biometricCredentials.map((cred) => {
+                    const isCurrentDevice = Boolean(localBioCred?.id && localBioCred.id === cred.id);
+                    const platformLabel =
+                      cred.platform === 'ios'
+                        ? 'iOS'
+                        : cred.platform === 'android'
+                          ? 'Android'
+                          : cred.platform;
+
+                    return (
+                      <div
+                        key={cred.id}
+                        className="p-4 flex flex-wrap items-center justify-between gap-4 bg-card hover:bg-accent/20"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold">
+                              {cred.device_name || `Dispositivo ${platformLabel}`}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-semibold">
+                              {platformLabel}
+                            </span>
+                            {isCurrentDevice && (
+                              <span className="px-2 py-0.5 rounded-full bg-primary/15 text-primary text-[11px] font-semibold">
+                                Este dispositivo
+                              </span>
+                            )}
+                            {cred.ip_address && (
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {cred.ip_address}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                            <span>Creado: {formatDateTime(cred.created_at)}</span>
+                            <span>
+                              Último uso:{' '}
+                              {cred.last_used_at
+                                ? formatRelativeDate(cred.last_used_at)
+                                : 'Nunca'}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                              <Clock className="w-3 h-3 text-primary" />
+                              Caduca: {formatDateTime(cred.expires_at)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeBiometricCredential(cred)}
+                          disabled={revokingBioId === cred.id}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 disabled:opacity-50"
+                        >
+                          {revokingBioId === cred.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                          Revocar
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+
+            {/* Trusted MFA Devices Section */}
+            {(mfaTrustDays > 0 || trustedDevices.length > 0) && (
+              <section className="rounded-2xl border bg-card p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold flex items-center gap-2">
+                      <ShieldCheck className="w-5 h-5 text-primary" />
+                      {mfaTrustDays > 0
+                        ? `Dispositivos de confianza (Google Authenticator — ${mfaTrustDays} ${mfaTrustDays === 1 ? 'día' : 'días'})`
+                        : 'Dispositivos de confianza (Google Authenticator)'}
+                    </h2>
+                    <p className="text-xs text-muted-foreground">
+                      Estos dispositivos no necesitarán introducir un código de Google Authenticator
+                      hasta que expire su confianza o los revoques.
+                    </p>
+                  </div>
+
+                  {trustedDevices.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeAllTrustedDevices()}
+                      disabled={revokingAllTrusted}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10 disabled:opacity-50"
+                    >
+                      {revokingAllTrusted ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      Revocar todos
+                    </button>
+                  )}
+                </div>
+
+                <div className="divide-y rounded-xl border overflow-hidden">
+                  {trustedDevicesQuery.isLoading ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" /> Cargando dispositivos de confianza...
+                    </div>
+                  ) : trustedDevices.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">
+                      No hay dispositivos de confianza activos en este momento.
+                    </div>
+                  ) : (
+                    trustedDevices.map((device) => {
+                      const { browser, os } = parseUserAgentSummary(device.user_agent);
+                      const label = device.device_name || `${browser} en ${os}`;
+                      const clientLabel = device.client_type === 'mobile' ? 'Móvil' : 'Web';
+
+                      return (
+                        <div
+                          key={device.id}
+                          className="p-4 flex flex-wrap items-center justify-between gap-4 bg-card hover:bg-accent/20"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold">{label}</span>
+                              <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-semibold">
+                                {clientLabel}
+                              </span>
+                              {device.is_current && (
+                                <span className="px-2 py-0.5 rounded-full bg-primary/15 text-primary text-[11px] font-semibold">
+                                  Este dispositivo
+                                </span>
+                              )}
+                              {device.ip_address && (
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {device.ip_address}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                              <span>
+                                {browser} · {os}
+                              </span>
+                              <span>
+                                Último uso:{' '}
+                                {device.last_used_at
+                                  ? formatRelativeDate(device.last_used_at)
+                                  : formatRelativeDate(device.created_at)}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                                <Clock className="w-3 h-3 text-primary" />
+                                {formatRemainingDays(device.expires_at)} ({formatDateTime(device.expires_at)})
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleRevokeTrustedDevice(device)}
+                            disabled={revokingTrustedId === device.id}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 disabled:opacity-50"
+                          >
+                            {revokingTrustedId === device.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            Revocar
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            )}
 
             {/* Active Sessions Section */}
             <section className="rounded-2xl border bg-card p-6 space-y-4">

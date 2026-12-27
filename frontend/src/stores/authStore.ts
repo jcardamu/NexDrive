@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import {
   clearTokens as clearPlatformTokens,
+  isNativeApp,
   setAccessToken as setPlatformAccessToken,
   setRefreshToken as setPlatformRefreshToken,
 } from '@/lib/platform';
+import { saveStoredMfaTrustToken } from '@/mobile/biometricLogin';
 import { clearStreamTicketCache } from '@/lib/authenticatedMedia';
 import type {
   AuthResponse,
@@ -59,6 +61,16 @@ export const useAuthStore = create<AuthState>((set) => ({
     void setPlatformAccessToken(auth.access_token);
     if (auth.refresh_token) {
       void setPlatformRefreshToken(auth.refresh_token);
+    }
+    if (isNativeApp() && auth.mfa_trust_token) {
+      const expiresAt =
+        auth.mfa_trust_expires_at ?? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      void saveStoredMfaTrustToken(
+        auth.mfa_trust_token,
+        expiresAt,
+        undefined,
+        auth.user?.email
+      );
     }
     set({
       user: auth.user,

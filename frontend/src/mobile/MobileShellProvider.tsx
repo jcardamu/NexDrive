@@ -1,11 +1,14 @@
-import React, { Suspense, useEffect, useState } from 'react';
-import { isNativeApp, registerDeepLinkHandler } from '@/lib/platform';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import { getApiBaseUrl, isNativeApp, registerDeepLinkHandler } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
+import { getStoredBiometricCredential } from './biometricLogin';
 import { MobileBottomNav } from './MobileBottomNav';
 import { mobileApi } from './mobileApi';
 import { useMobileStore } from './mobileStore';
 import {
+  checkBiometricAvailability,
   closeSystemBrowser,
   getNativeAppInfo,
   initNativePlatform,
@@ -89,6 +92,7 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
   const handleResumeCheckLock = useMobileStore((s) => s.handleResumeCheckLock);
 
   const [nativeActive, setNativeActive] = useState(() => isNativeApp() || forceMobileShell);
+  const biometricToastShownForRef = useRef<string | null>(null);
 
   // Initialize native adapter + hydrate server list / lock config
   useEffect(() => {
@@ -205,6 +209,70 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
         .catch(() => {});
     });
   }, [nativeActive, user]);
+
+  // Offer one-time discreet prompt to enroll fingerprint login after native login
+  useEffect(() => {
+    if (!nativeActive || !isNativeApp() || !user) {
+      biometricToastShownForRef.current = null;
+      return;
+    }
+    const serverOrigin = activeServer?.url || getApiBaseUrl().replace(/\/api\/v1$/i, '');
+    const promptKey = `nexdrive_bio_enroll_prompt_dismissed_v1:${serverOrigin.toLowerCase()}:${user.email.toLowerCase()}`;
+    if (biometricToastShownForRef.current === promptKey) return;
+
+    let cancelled = false;
+    const checkDismissed = () => {
+      try {
+        return typeof window !== 'undefined' && window.localStorage?.getItem(promptKey) === '1';
+      } catch {
+        return false;
+      }
+    };
+    const markDismissed = () => {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(promptKey, '1');
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    if (checkDismissed()) return;
+
+    void (async () => {
+      const [available, existing] = await Promise.all([
+        checkBiometricAvailability(),
+        getStoredBiometricCredential(serverOrigin || undefined),
+      ]);
+      if (cancelled || !available || existing || checkDismissed()) return;
+
+      biometricToastShownForRef.current = promptKey;
+      toast('Acceso rápido con huella disponible', {
+        description: 'Activa tu huella dactilar para iniciar sesión más rápido en este dispositivo.',
+        duration: 9000,
+        action: {
+          label: 'Activar huella',
+          onClick: () => {
+            markDismissed();
+            if (onNavigateTab) {
+              setActiveTab('account');
+              onNavigateTab('account');
+            } else if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/settings/security');
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }
+          },
+        },
+        onDismiss: markDismissed,
+        onAutoClose: markDismissed,
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeActive, user, activeServer?.url, onNavigateTab, setActiveTab]);
 
   // Desktop web pass-through (zero DOM overhead)
   if (!nativeActive) {

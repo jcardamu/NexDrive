@@ -10,6 +10,7 @@ import {
   Cloud,
   Eye,
   EyeOff,
+  Fingerprint,
   HelpCircle,
   KeyRound,
   Loader2,
@@ -31,7 +32,16 @@ import { TwoFactorChallenge } from '@/components/auth/TwoFactorChallenge';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 import { evaluatePasswordStrength, formatLockoutCountdown } from '@/lib/passwordPolicy';
 import { getApiBaseUrl, isNativeApp } from '@/lib/platform';
+import {
+  clearStoredBiometricCredential,
+  getDeviceDisplayName,
+  getStoredBiometricCredential,
+  getStoredMfaTrustToken,
+  type StoredBiometricCredential,
+} from '@/mobile/biometricLogin';
+import { checkBiometricAvailability, verifyBiometric } from '@/mobile/nativeAdapter';
 import { useAuthStore } from '@/stores/authStore';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import type { AuthResponse, BrowserSessionSlot, Mandatory2FASetupResponse } from '@/types/api';
 
 const OAUTH_ERROR_LABELS: Record<string, string> = {
@@ -58,6 +68,7 @@ export const LoginPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { setMfaSetup, systemStatus, sessionNotice, setSessionNotice } = useAuthStore();
+  const mfaTrustDays = useCapabilitiesStore((s) => s.mfaTrustDays);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -80,6 +91,12 @@ export const LoginPage: React.FC = () => {
 
   // 2FA challenge state
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [challengeAccountHint, setChallengeAccountHint] = useState<string | null>(null);
+
+  // Native biometric login state
+  const [bioAvailable, setBioAvailable] = useState(false);
+  const [storedBioCred, setStoredBioCred] = useState<StoredBiometricCredential | null>(null);
+  const [bioSubmitting, setBioSubmitting] = useState(false);
 
   // Mandatory 2FA setup inline state
   const [localMfaSetup, setLocalMfaSetup] = useState<Mandatory2FASetupResponse | null>(null);
@@ -106,6 +123,23 @@ export const LoginPage: React.FC = () => {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [lockoutRemaining]);
+
+  useEffect(() => {
+    if (!nativeApp) return;
+    let active = true;
+    void (async () => {
+      const [available, cred] = await Promise.all([
+        checkBiometricAvailability(),
+        getStoredBiometricCredential(currentServerUrl || undefined),
+      ]);
+      if (!active) return;
+      setBioAvailable(available);
+      setStoredBioCred(cred);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [nativeApp, currentServerUrl]);
 
   // Browser multi-account session slots (web only)
   const browserSessionsQuery = useQuery({
@@ -245,6 +279,44 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const handleBiometricLogin = async () => {
+    if (!storedBioCred || bioSubmitting || isLocked) return;
+    setError(null);
+    setSessionNotice(null);
+    setBioSubmitting(true);
+    try {
+      const verified = await verifyBiometric('Inicia sesión en NexDrive con tu huella');
+      if (!verified) {
+        return;
+      }
+      const trustToken = await getStoredMfaTrustToken(
+        currentServerUrl || undefined,
+        storedBioCred.email || undefined
+      );
+      const res = await api.postBiometricLogin({
+        biometric_token: storedBioCred.biometric_token,
+        client_type: 'mobile',
+        ...(trustToken ? { mfa_trust_token: trustToken } : {}),
+      });
+      if ('requires_2fa' in res && res.requires_2fa && res.challenge_token) {
+        setChallengeAccountHint(storedBioCred.email || null);
+      }
+      handleAuthFlowResult(res);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await clearStoredBiometricCredential(currentServerUrl || undefined);
+        setStoredBioCred(null);
+        setError(
+          'Tu huella dactilar guardada ha sido revocada o ha caducado. Inicia sesión con tu contraseña y vuelve a activarla en Seguridad.'
+        );
+        return;
+      }
+      handleLockoutOrError(err, 'No se pudo iniciar sesión con huella dactilar.');
+    } finally {
+      setBioSubmitting(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (lockoutRemaining > 0) return;
@@ -255,7 +327,11 @@ export const LoginPage: React.FC = () => {
       const res = await api.postLogin({
         email: email.trim(),
         password,
+        ...(nativeApp ? { device_name: getDeviceDisplayName() } : {}),
       });
+      if ('requires_2fa' in res && res.requires_2fa && res.challenge_token) {
+        setChallengeAccountHint(email.trim() || null);
+      }
       handleAuthFlowResult(res);
     } catch (err) {
       handleLockoutOrError(err, 'Credenciales inválidas');
@@ -484,13 +560,17 @@ export const LoginPage: React.FC = () => {
           <div className="px-6 sm:px-8 pb-8 pt-2 max-w-md mx-auto">
             <TwoFactorChallenge
               challengeToken={challengeToken}
-              accountHint={email.trim() || undefined}
+              accountHint={challengeAccountHint || email.trim() || undefined}
               onSuccess={finishAuthenticated}
               onBack={() => {
                 setChallengeToken(null);
+                setChallengeAccountHint(null);
                 setError(null);
               }}
-              onExpired={() => setChallengeToken(null)}
+              onExpired={() => {
+                setChallengeToken(null);
+                setChallengeAccountHint(null);
+              }}
             />
           </div>
         ) : (
@@ -598,6 +678,49 @@ export const LoginPage: React.FC = () => {
                     className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium"
                   >
                     {error}
+                  </div>
+                )}
+
+                {/* Native mobile biometric quick login card */}
+                {nativeApp && bioAvailable && storedBioCred && (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      disabled={bioSubmitting || submitting || isLocked}
+                      onClick={() => void handleBiometricLogin()}
+                      className="w-full p-4 rounded-2xl border-2 border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-colors text-left flex items-center gap-3.5 disabled:opacity-50"
+                    >
+                      <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shadow-md shrink-0">
+                        {bioSubmitting ? (
+                          <Loader2 className="w-6 h-6 animate-spin" />
+                        ) : (
+                          <Fingerprint className="w-6 h-6" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-sm font-bold text-foreground">
+                          Iniciar sesión con huella dactilar
+                        </p>
+                        <p className="text-xs font-medium text-foreground/85 truncate">
+                          {storedBioCred.name
+                            ? `${storedBioCred.name} · ${storedBioCred.email}`
+                            : storedBioCred.email}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {mfaTrustDays > 0
+                            ? `Google Authenticator solo se pedirá cada ${mfaTrustDays} días`
+                            : 'Acceso rápido verificado con biometría'}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-border" />
+                      <span className="shrink mx-3 text-[11px] font-medium text-muted-foreground">
+                        o con contraseña
+                      </span>
+                      <div className="flex-grow border-t border-border" />
+                    </div>
                   </div>
                 )}
 

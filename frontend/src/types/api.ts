@@ -7,11 +7,21 @@ export type SystemStatus = components['schemas']['SystemStatus'];
 export type SetupRequest = components['schemas']['SetupRequest'];
 export type User = components['schemas']['User'];
 export type UserSummary = components['schemas']['UserSummary'];
-export type AuthResponse = components['schemas']['AuthResponse'];
+export type AuthResponse = components['schemas']['AuthResponse'] & {
+  mfa_trust_token?: string;
+  mfa_trust_expires_at?: string;
+  auth_method?: string;
+};
 export type TwoFactorChallengeResponse = components['schemas']['TwoFactorChallengeResponse'];
-export type TwoFactorVerifyRequest = components['schemas']['TwoFactorVerifyRequest'];
+export type TwoFactorVerifyRequest = components['schemas']['TwoFactorVerifyRequest'] & {
+  trust_device?: boolean;
+  device_name?: string;
+};
 export type TwoFactorSetupResponse = components['schemas']['TwoFactorSetupResponse'];
-export type TwoFactorConfirmRequest = components['schemas']['TwoFactorConfirmRequest'];
+export type TwoFactorConfirmRequest = components['schemas']['TwoFactorConfirmRequest'] & {
+  trust_device?: boolean;
+  device_name?: string;
+};
 export type TwoFactorConfirmResponse = components['schemas']['TwoFactorConfirmResponse'];
 export type TwoFactorDisableRequest = components['schemas']['TwoFactorDisableRequest'];
 export type RecoveryCodesRegenerateResponse = components['schemas']['RecoveryCodesRegenerateResponse'];
@@ -28,7 +38,10 @@ export type BrowserSessionSlot = components['schemas']['BrowserSessionSlot'];
 export type BrowserSessionsResponse = components['schemas']['BrowserSessionsResponse'];
 export type SwitchBrowserSessionRequest = components['schemas']['SwitchBrowserSessionRequest'];
 export type OAuthProvider = components['schemas']['OAuthProvider'];
-export type OAuthExchangeRequest = components['schemas']['OAuthExchangeRequest'];
+export type OAuthExchangeRequest = components['schemas']['OAuthExchangeRequest'] & {
+  mfa_trust_token?: string;
+  device_name?: string;
+};
 export type OAuthAccount = components['schemas']['OAuthAccount'];
 export type OAuthAccountsResponse = components['schemas']['OAuthAccountsResponse'];
 export type QRInitResponse = components['schemas']['QRInitResponse'];
@@ -52,7 +65,10 @@ export type SetupResult = AuthResponse | Mandatory2FASetupResponse;
 export type LoginResult = AuthResponse | TwoFactorChallengeResponse | Mandatory2FASetupResponse;
 export type OAuthExchangeResult = AuthResponse | TwoFactorChallengeResponse | Mandatory2FASetupResponse;
 export type RegisterRequest = components['schemas']['RegisterRequest'];
-export type LoginRequest = components['schemas']['LoginRequest'];
+export type LoginRequest = components['schemas']['LoginRequest'] & {
+  mfa_trust_token?: string;
+  device_name?: string;
+};
 export type UpdateMeRequest = components['schemas']['UpdateMeRequest'];
 export type AdminCreateUserRequest = components['schemas']['AdminCreateUserRequest'];
 export type AdminUpdateUserRequest = components['schemas']['AdminUpdateUserRequest'];
@@ -114,7 +130,66 @@ export type ArchiveCompressRequest = components['schemas']['ArchiveCompressReque
 export type ArchiveExtractRequest = components['schemas']['ArchiveExtractRequest'];
 
 // Phase 4: Capabilities, Office Suite & Fast Content Save
-export type CapabilitiesResponse = components['schemas']['CapabilitiesResponse'];
+export type CapabilitiesResponse = components['schemas']['CapabilitiesResponse'] & {
+  mfa_trust_days?: number;
+};
+
+// Phase 7: 7-day MFA Device Trust & Native Biometric Login
+export interface TrustedMFADevice {
+  id: string;
+  device_name: string;
+  client_type: 'web' | 'mobile' | string;
+  ip_address: string;
+  user_agent: string;
+  created_at: string;
+  last_used_at?: string | null;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface TrustedMFADevicesResponse {
+  items: TrustedMFADevice[];
+}
+
+export interface BiometricCredential {
+  id: string;
+  device_name: string;
+  platform: 'android' | 'ios' | string;
+  ip_address?: string;
+  user_agent?: string;
+  created_at: string;
+  last_used_at?: string | null;
+  expires_at: string;
+}
+
+export interface BiometricCredentialsResponse {
+  items: BiometricCredential[];
+}
+
+export interface BiometricEnrollRequest {
+  device_name?: string;
+  platform?: 'android' | 'ios';
+}
+
+export interface BiometricEnrollResponse {
+  id: string;
+  biometric_token: string;
+  device_name: string;
+  platform: 'android' | 'ios' | string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface BiometricLoginRequest {
+  biometric_token: string;
+  client_type?: 'mobile';
+  mfa_trust_token?: string;
+}
+
+export type BiometricLoginResult =
+  | AuthResponse
+  | TwoFactorChallengeResponse
+  | Mandatory2FASetupResponse;
 export type OfficeStatusResponse = components['schemas']['OfficeStatusResponse'];
 export type OfficeTemplate = components['schemas']['OfficeTemplate'];
 export type OfficeTemplatesResponse = components['schemas']['OfficeTemplatesResponse'];

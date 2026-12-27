@@ -15,7 +15,9 @@ import { api, ApiError } from '@/api/client';
 import { saveBlobToNativeDownloads } from '@/lib/authenticatedMedia';
 import { formatLockoutCountdown } from '@/lib/passwordPolicy';
 import { isNativeApp } from '@/lib/platform';
+import { getDeviceDisplayName } from '@/mobile/biometricLogin';
 import { useAuthStore } from '@/stores/authStore';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { LocalQrCode } from './LocalQrCode';
 import type { AuthResponse, UserSummary } from '@/types/api';
 
@@ -45,6 +47,7 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
   const storeUser = useAuthStore((s) => s.mfaSetupUser);
   const storeExpiresAt = useAuthStore((s) => s.mfaSetupExpiresAt);
   const clearMfaSetup = useAuthStore((s) => s.clearMfaSetup);
+  const mfaTrustDays = useCapabilitiesStore((s) => s.mfaTrustDays);
 
   const setupToken = propToken ?? storeToken ?? '';
   const user = propUser ?? storeUser;
@@ -126,7 +129,14 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await api.post2FAConfirm({ code: code.trim() }, setupToken);
+      const res = await api.post2FAConfirm(
+        {
+          code: code.trim(),
+          trust_device: mfaTrustDays > 0,
+          device_name: getDeviceDisplayName(),
+        },
+        setupToken
+      );
       setRecoveryCodes(res.recovery_codes ?? []);
       setPendingAuth(res.auth ?? null);
       setSavedAck(false);
@@ -352,6 +362,20 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
                   className="w-full rounded-xl border bg-background px-3.5 py-3 text-center text-xl font-mono tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
+
+              {mfaTrustDays > 0 && (
+                <div className="flex items-start gap-2 p-2.5 rounded-xl bg-primary/10 border border-primary/20 text-[11px] text-foreground">
+                  <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
+                  <span>
+                    Este dispositivo quedará de confianza y no volveremos a pedirte Google
+                    Authenticator durante{' '}
+                    <strong>
+                      {mfaTrustDays} {mfaTrustDays === 1 ? 'día' : 'días'}
+                    </strong>
+                    .
+                  </span>
+                </div>
+              )}
 
               <button
                 type="submit"
