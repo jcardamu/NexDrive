@@ -39,7 +39,7 @@ func CORSMiddleware(cfg CORSConfig) func(http.Handler) http.Handler {
 						w.Header().Add("Vary", "Origin")
 						w.Header().Set("Access-Control-Allow-Credentials", "true")
 						w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-						w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Public-Token, If-None-Match, Range")
+						w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-MFA-Trust-Token, X-Public-Token, If-None-Match, Range")
 						w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After, Content-Disposition, Accept-Ranges, Content-Range, Content-Length")
 						w.Header().Set("Access-Control-Max-Age", "600")
 

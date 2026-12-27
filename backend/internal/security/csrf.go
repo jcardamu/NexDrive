@@ -207,6 +207,7 @@ func isCSRFBootstrapPath(reqPath string) bool {
 		"/api/v1/auth/login",
 		"/api/v1/auth/register",
 		"/api/v1/auth/2fa/verify",
+		"/api/v1/auth/biometric/login",
 		"/api/v1/auth/oauth/exchange",
 		"/api/v1/auth/qr/init",
 		"/api/v1/auth/qr/exchange",

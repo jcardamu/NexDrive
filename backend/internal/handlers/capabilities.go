@@ -23,6 +23,7 @@ type CapabilitiesResponse struct {
 	OfficeExtensions      []string `json:"office_extensions"`
 	OAuthProviders        []string `json:"oauth_providers"`
 	Require2FAAllUsers    bool     `json:"require_2fa_all_users"`
+	MFATrustDays          int      `json:"mfa_trust_days"`
 	QRLoginEnabled        bool     `json:"qr_login_enabled"`
 	SMTPConfigured        bool     `json:"smtp_configured"`
 	MobileAPIEnabled      bool     `json:"mobile_api_enabled"`
@@ -53,12 +54,14 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 	antivirusEnabled := h.Cfg != nil && h.Cfg.EnableAntivirus
 	oauthProviders := []string{}
 	require2FAAll := false
+	mfaTrustDays := 7
 	qrLoginEnabled := true
 	smtpConfigured := false
 	mobileAPIEnabled := true
 	if h.Cfg != nil {
 		oauthProviders = h.Cfg.EnabledOAuthProviders()
 		require2FAAll = h.Cfg.Require2FAAllUsers
+		mfaTrustDays = h.Cfg.MFATrustDays
 		qrLoginEnabled = h.Cfg.QRLoginEnabled
 		smtpConfigured = h.Cfg.SMTPConfigured()
 		mobileAPIEnabled = h.Cfg.EnableMobileAPI
@@ -85,6 +88,7 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 		OfficeExtensions:      exts,
 		OAuthProviders:        oauthProviders,
 		Require2FAAllUsers:    require2FAAll,
+		MFATrustDays:          mfaTrustDays,
 		QRLoginEnabled:        qrLoginEnabled,
 		SMTPConfigured:        smtpConfigured,
 		MobileAPIEnabled:      mobileAPIEnabled,

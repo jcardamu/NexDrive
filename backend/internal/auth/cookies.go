@@ -13,6 +13,7 @@ const (
 	CSRFCookieName      = "nexdrive_csrf"
 	BrowserIDCookieName = "nexdrive_browser_id"
 	QRInitCookieName    = "nexdrive_qr_init"
+	MFATrustCookieName  = "nexdrive_mfa_trust"
 
 	HostAccessCookieName    = "__Host-nexdrive_access"
 	HostRefreshCookieName   = "__Host-nexdrive_refresh"
@@ -20,6 +21,9 @@ const (
 	HostCSRFCookieName      = "__Host-nexdrive_csrf"
 	HostBrowserIDCookieName = "__Host-nexdrive_browser_id"
 	HostQRInitCookieName    = "__Host-nexdrive_qr_init"
+	HostMFATrustCookieName  = "__Host-nexdrive_mfa_trust"
+
+	MFATrustHeaderName = "X-MFA-Trust-Token"
 )
 
 func AccessCookieNameFor(secure bool) string {
@@ -62,6 +66,82 @@ func QRInitCookieNameFor(secure bool) string {
 		return HostQRInitCookieName
 	}
 	return QRInitCookieName
+}
+
+func MFATrustCookieNameFor(secure bool) string {
+	if secure {
+		return HostMFATrustCookieName
+	}
+	return MFATrustCookieName
+}
+
+// ExtractMFATrustToken extracts the trusted MFA device token from the X-MFA-Trust-Token header,
+// optional JSON body token, or the HttpOnly nexdrive_mfa_trust / __Host-nexdrive_mfa_trust cookie.
+func ExtractMFATrustToken(r *http.Request, bodyToken ...string) string {
+	if r != nil {
+		if hdr := strings.TrimSpace(r.Header.Get(MFATrustHeaderName)); hdr != "" {
+			return hdr
+		}
+	}
+	for _, bt := range bodyToken {
+		if trimmed := strings.TrimSpace(bt); trimmed != "" {
+			return trimmed
+		}
+	}
+	if r != nil {
+		for _, name := range []string{HostMFATrustCookieName, MFATrustCookieName} {
+			if c, err := r.Cookie(name); err == nil && strings.TrimSpace(c.Value) != "" {
+				return strings.TrimSpace(c.Value)
+			}
+		}
+	}
+	return ""
+}
+
+// SetMFATrustCookie writes the HttpOnly SameSite=Lax trusted MFA device cookie.
+// It is intentionally NOT cleared by ClearAuthCookies on normal logout.
+func SetMFATrustCookie(w http.ResponseWriter, token string, secure bool, maxAgeSeconds int) {
+	if maxAgeSeconds <= 0 {
+		return
+	}
+	path := "/api/v1/auth"
+	if secure {
+		path = "/"
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     MFATrustCookieNameFor(secure),
+		Value:    token,
+		Path:     path,
+		MaxAge:   maxAgeSeconds,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// ClearMFATrustCookie expires both standard and __Host- trusted MFA device cookies.
+// Only call this when revoking/rotating/disabling 2FA, resetting password, or revoking the trusted device.
+func ClearMFATrustCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     MFATrustCookieName,
+		Value:    "",
+		Path:     "/api/v1/auth",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	if secure {
+		http.SetCookie(w, &http.Cookie{
+			Name:     HostMFATrustCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 // ExtractBrowserID reads the opaque browser slot identity cookie from either variant.

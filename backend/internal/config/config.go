@@ -39,6 +39,7 @@ type Config struct {
 	PasswordMinLength       int
 	Require2FAForAdmins     bool
 	Require2FAAllUsers      bool
+	MFATrustDays            int
 	QRLoginEnabled          bool
 	EnableMobileAPI         bool
 	MobileAllowedOrigins    []string
@@ -208,6 +209,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	require2FAAllUsers, err := parseBoolEnv("REQUIRE_2FA_ALL_USERS", true)
+	if err != nil {
+		return nil, err
+	}
+	mfaTrustDays, err := parseIntEnv("MFA_TRUST_DAYS", 7, 0, 30)
 	if err != nil {
 		return nil, err
 	}
@@ -406,6 +411,7 @@ func Load() (*Config, error) {
 		PasswordMinLength:       passwordMinLength,
 		Require2FAForAdmins:     require2FAForAdmins,
 		Require2FAAllUsers:      require2FAAllUsers,
+		MFATrustDays:            mfaTrustDays,
 		QRLoginEnabled:          qrLoginEnabled,
 		EnableMobileAPI:         enableMobileAPI,
 		MobileAllowedOrigins:    mobileAllowedOrigins,
