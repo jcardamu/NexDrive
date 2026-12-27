@@ -13,12 +13,18 @@ export type AuthResponse = components['schemas']['AuthResponse'] & {
   auth_method?: string;
 };
 export type TwoFactorChallengeResponse = components['schemas']['TwoFactorChallengeResponse'];
-export type TwoFactorVerifyRequest = components['schemas']['TwoFactorVerifyRequest'] & {
+export type TwoFactorVerifyRequest = Omit<
+  components['schemas']['TwoFactorVerifyRequest'],
+  'trust_device' | 'device_name'
+> & {
   trust_device?: boolean;
   device_name?: string;
 };
 export type TwoFactorSetupResponse = components['schemas']['TwoFactorSetupResponse'];
-export type TwoFactorConfirmRequest = components['schemas']['TwoFactorConfirmRequest'] & {
+export type TwoFactorConfirmRequest = Omit<
+  components['schemas']['TwoFactorConfirmRequest'],
+  'trust_device' | 'device_name'
+> & {
   trust_device?: boolean;
   device_name?: string;
 };

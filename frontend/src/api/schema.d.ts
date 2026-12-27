@@ -656,6 +656,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/biometric/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign in from native mobile app using an enrolled biometric credential token */
+        post: operations["postAuthBiometricLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/mfa-trusted-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active trusted MFA devices for the current user */
+        get: operations["listMFATrustedDevices"];
+        put?: never;
+        post?: never;
+        /** Revoke all trusted MFA devices for the current user and clear trust cookie */
+        delete: operations["revokeAllMFATrustedDevices"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/mfa-trusted-devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a single trusted MFA device owned by the current user */
+        delete: operations["revokeMFATrustedDevice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/biometric": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active mobile biometric login credentials for the current user */
+        get: operations["listBiometricCredentials"];
+        put?: never;
+        post?: never;
+        /** Revoke all mobile biometric login credentials for the current user */
+        delete: operations["revokeAllBiometricCredentials"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/biometric/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enroll a new mobile biometric login credential (returns opaque token once; stores SHA-256 hash) */
+        post: operations["enrollBiometricCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/biometric/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a single mobile biometric login credential owned by the current user */
+        delete: operations["revokeBiometricCredential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mobile/devices": {
         parameters: {
             query?: never;
@@ -2148,6 +2252,13 @@ export interface components {
             client_type?: "web" | "mobile";
             /** @example password */
             auth_method?: string;
+            /** @description Opaque trusted MFA device token returned in JSON body ONLY for mobile clients (client_type=mobile) when a device is trusted. Web clients receive an HttpOnly cookie instead. */
+            mfa_trust_token?: string;
+            /**
+             * Format: date-time
+             * @description Absolute expiration timestamp of the trusted MFA device token (not extended on login).
+             */
+            mfa_trust_expires_at?: string;
         };
         StreamTicketResponse: {
             /** @description Short-lived opaque base64url ticket accepted only via ?ticket= on read-only download, thumbnail, version download, and SSE GET endpoints. */
@@ -2214,6 +2325,8 @@ export interface components {
              * @enum {string}
              */
             client_type: "web" | "mobile";
+            /** @description Optional trusted MFA device token for mobile clients (may also be sent via X-MFA-Trust-Token header). */
+            mfa_trust_token?: string;
         };
         OAuthAccount: {
             /** Format: uuid */
@@ -2356,6 +2469,12 @@ export interface components {
              * @enum {string}
              */
             client_type: "web" | "mobile";
+            /**
+             * @description Remember this device for MFA_TRUST_DAYS days so subsequent daily logins skip TOTP.
+             * @default true
+             */
+            trust_device: boolean;
+            device_name?: string;
         };
         TwoFactorSetupResponse: {
             secret: string;
@@ -2368,6 +2487,12 @@ export interface components {
              * @enum {string}
              */
             client_type: "web" | "mobile";
+            /**
+             * @description Remember this device for MFA_TRUST_DAYS days so subsequent daily logins skip TOTP.
+             * @default true
+             */
+            trust_device: boolean;
+            device_name?: string;
         };
         TwoFactorConfirmResponse: {
             enabled: boolean;
@@ -2429,6 +2554,75 @@ export interface components {
              * @enum {string}
              */
             client_type: "web" | "mobile";
+            /** @description Optional trusted MFA device token for mobile clients (may also be sent via X-MFA-Trust-Token header). */
+            mfa_trust_token?: string;
+        };
+        TrustedMFADevice: {
+            /** Format: uuid */
+            id: string;
+            device_name: string;
+            /** @enum {string} */
+            client_type: "web" | "mobile";
+            ip_address: string;
+            user_agent: string;
+            is_current: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_used_at: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        TrustedMFADevicesResponse: {
+            items: components["schemas"]["TrustedMFADevice"][];
+        };
+        BiometricLoginRequest: {
+            biometric_token: string;
+            /**
+             * @default mobile
+             * @enum {string}
+             */
+            client_type: "mobile";
+            /** @description Optional trusted MFA device token (may also be sent via X-MFA-Trust-Token header). */
+            mfa_trust_token?: string;
+        };
+        BiometricCredential: {
+            /** Format: uuid */
+            id: string;
+            device_name: string;
+            /** @enum {string} */
+            platform: "android" | "ios";
+            ip_address: string;
+            user_agent: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_used_at: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        BiometricCredentialsResponse: {
+            items: components["schemas"]["BiometricCredential"][];
+        };
+        BiometricEnrollRequest: {
+            device_name?: string;
+            /**
+             * @default android
+             * @enum {string}
+             */
+            platform: "android" | "ios";
+        };
+        BiometricEnrollResponse: {
+            /** Format: uuid */
+            id: string;
+            biometric_token: string;
+            device_name: string;
+            /** @enum {string} */
+            platform: "android" | "ios";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
         };
         UpdateMeRequest: {
             name?: string;
@@ -3126,6 +3320,11 @@ export interface components {
             oauth_providers?: components["schemas"]["OAuthProvider"][];
             /** @description True when mandatory 2FA (TOTP) is enforced for all users (REQUIRE_2FA_ALL_USERS or DB setting) */
             require_2fa_all_users?: boolean;
+            /**
+             * @description Number of days a verified TOTP device is remembered (0 disables device trust, max 30).
+             * @example 7
+             */
+            mfa_trust_days?: number;
             /** @description True when mobile QR login with 6-digit Security PIN is enabled */
             qr_login_enabled?: boolean;
             /** @description True when SMTP is configured for password reset emails */
@@ -4316,6 +4515,185 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postAuthBiometricLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BiometricLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Authenticated, 2FA challenge required, or mandatory 2FA setup required */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"] | components["schemas"]["TwoFactorChallengeResponse"] | components["schemas"]["Mandatory2FASetupResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listMFATrustedDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active trusted MFA devices */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustedMFADevicesResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeAllMFATrustedDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All trusted MFA devices revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeMFATrustedDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Trusted MFA device revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listBiometricCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active biometric credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiometricCredentialsResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeAllBiometricCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All biometric credentials revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    enrollBiometricCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BiometricEnrollRequest"];
+            };
+        };
+        responses: {
+            /** @description Biometric credential enrolled */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiometricEnrollResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    revokeBiometricCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Biometric credential revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
         };
     };
     registerMobileDevice: {
