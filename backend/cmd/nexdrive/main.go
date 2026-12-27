@@ -519,6 +519,7 @@ func runReset2FACLI(args []string) int {
 		return 1
 	}
 	_, _ = tx.Exec(ctx, `DELETE FROM user_recovery_codes WHERE user_id = $1`, userID)
+	_, _ = tx.Exec(ctx, `UPDATE trusted_mfa_devices SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
 	_, _ = tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
 	_, _ = tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
 

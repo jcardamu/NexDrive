@@ -187,10 +187,20 @@ func (h *Handler) PostResetPassword(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to revoke refresh tokens")
 		return
 	}
+	if err := h.revokeAllMFATrustedDevicesTx(r.Context(), tx, userID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to revoke trusted MFA devices")
+		return
+	}
+	if err := h.revokeAllBiometricCredentialsTx(r.Context(), tx, userID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to revoke biometric credentials")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit password reset")
 		return
 	}
+
+	auth.ClearMFATrustCookie(w, h.cookieSecure())
 
 	if h.Lockout != nil {
 		_, _ = h.Lockout.UnlockUser(r.Context(), email)

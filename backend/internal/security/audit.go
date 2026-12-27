@@ -54,6 +54,15 @@ const (
 	EventSessionSlotSwitched    = "SESSION_SLOT_SWITCHED"
 	EventMFAResetCLI            = "MFA_RESET_CLI"
 	EventPasswordResetCLI       = "PASSWORD_RESET_CLI"
+
+	// Phase 7 MFA Device Trust & Mobile Biometric Login events
+	EventMFATrustedDeviceCreated = "MFA_TRUSTED_DEVICE_CREATED"
+	EventMFATrustedDeviceRevoked = "MFA_TRUSTED_DEVICE_REVOKED"
+	EventMFATrustedDeviceUsed    = "MFA_TRUSTED_DEVICE_USED"
+	EventBiometricEnrolled       = "BIOMETRIC_ENROLLED"
+	EventBiometricRevoked        = "BIOMETRIC_REVOKED"
+	EventBiometricLoginSuccess   = "BIOMETRIC_LOGIN_SUCCESS"
+	EventBiometricLoginFailed    = "BIOMETRIC_LOGIN_FAILED"
 )
 
 // AuditEvent represents a single immutable security audit log entry.
@@ -135,9 +144,9 @@ func defaultSeverityForEvent(eventType string) Severity {
 		return SeverityCritical
 	case EventAccountLocked, EventPublicShareLocked, Event2FADisabled, EventMassDelete, EventOfficeCallbackRejected, EventQRPINLocked, EventOAuthLoginDenied, EventPasswordResetCompleted:
 		return SeverityHigh
-	case EventLoginFailed, Event2FAEnabled, Event2FARotated, EventPasswordChanged, EventPermissionChanged, EventAdminAction, EventOAuthUnlinked, EventQRRejected:
+	case EventLoginFailed, Event2FAEnabled, Event2FARotated, EventPasswordChanged, EventPermissionChanged, EventAdminAction, EventOAuthUnlinked, EventQRRejected, EventBiometricLoginFailed:
 		return SeverityMedium
-	case EventSessionRevoked, EventAccountUnlocked, EventOAuthLinked, EventPasswordResetRequested, EventSessionSlotSwitched:
+	case EventSessionRevoked, EventAccountUnlocked, EventOAuthLinked, EventPasswordResetRequested, EventSessionSlotSwitched, EventMFATrustedDeviceCreated, EventMFATrustedDeviceRevoked, EventBiometricEnrolled, EventBiometricRevoked:
 		return SeverityLow
 	default:
 		return SeverityInfo

@@ -310,6 +310,13 @@ components:
         auth_method:
           type: string
           example: password
+        mfa_trust_token:
+          type: string
+          description: Opaque trusted MFA device token returned in JSON body ONLY for mobile clients (client_type=mobile) when a device is trusted. Web clients receive an HttpOnly cookie instead.
+        mfa_trust_expires_at:
+          type: string
+          format: date-time
+          description: Absolute expiration timestamp of the trusted MFA device token (not extended on login).
 
     StreamTicketResponse:
       type: object
@@ -441,6 +448,9 @@ components:
           type: string
           enum: [web, mobile]
           default: web
+        mfa_trust_token:
+          type: string
+          description: Optional trusted MFA device token for mobile clients (may also be sent via X-MFA-Trust-Token header).
 
     OAuthAccount:
       type: object
@@ -720,6 +730,13 @@ components:
           type: string
           enum: [web, mobile]
           default: web
+        trust_device:
+          type: boolean
+          default: true
+          description: Remember this device for MFA_TRUST_DAYS days so subsequent daily logins skip TOTP.
+        device_name:
+          type: string
+          maxLength: 120
 
     TwoFactorSetupResponse:
       type: object
@@ -742,6 +759,13 @@ components:
           type: string
           enum: [web, mobile]
           default: web
+        trust_device:
+          type: boolean
+          default: true
+          description: Remember this device for MFA_TRUST_DAYS days so subsequent daily logins skip TOTP.
+        device_name:
+          type: string
+          maxLength: 120
 
     TwoFactorConfirmResponse:
       type: object
@@ -875,6 +899,127 @@ components:
           type: string
           enum: [web, mobile]
           default: web
+        mfa_trust_token:
+          type: string
+          description: Optional trusted MFA device token for mobile clients (may also be sent via X-MFA-Trust-Token header).
+
+    TrustedMFADevice:
+      type: object
+      required: [id, device_name, client_type, ip_address, user_agent, is_current, created_at, last_used_at, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        device_name:
+          type: string
+        client_type:
+          type: string
+          enum: [web, mobile]
+        ip_address:
+          type: string
+        user_agent:
+          type: string
+        is_current:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    TrustedMFADevicesResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TrustedMFADevice"
+
+    BiometricLoginRequest:
+      type: object
+      required: [biometric_token]
+      properties:
+        biometric_token:
+          type: string
+        client_type:
+          type: string
+          enum: [mobile]
+          default: mobile
+        mfa_trust_token:
+          type: string
+          description: Optional trusted MFA device token (may also be sent via X-MFA-Trust-Token header).
+
+    BiometricCredential:
+      type: object
+      required: [id, device_name, platform, ip_address, user_agent, created_at, last_used_at, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        device_name:
+          type: string
+        platform:
+          type: string
+          enum: [android, ios]
+        ip_address:
+          type: string
+        user_agent:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    BiometricCredentialsResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BiometricCredential"
+
+    BiometricEnrollRequest:
+      type: object
+      properties:
+        device_name:
+          type: string
+          maxLength: 120
+        platform:
+          type: string
+          enum: [android, ios]
+          default: android
+
+    BiometricEnrollResponse:
+      type: object
+      required: [id, biometric_token, device_name, platform, created_at, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        biometric_token:
+          type: string
+        device_name:
+          type: string
+        platform:
+          type: string
+          enum: [android, ios]
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
 
     UpdateMeRequest:
       type: object
@@ -2301,6 +2446,10 @@ components:
         require_2fa_all_users:
           type: boolean
           description: True when mandatory 2FA (TOTP) is enforced for all users (REQUIRE_2FA_ALL_USERS or DB setting)
+        mfa_trust_days:
+          type: integer
+          description: Number of days a verified TOTP device is remembered (0 disables device trust, max 30).
+          example: 7
         qr_login_enabled:
           type: boolean
           description: True when mobile QR login with 6-digit Security PIN is enabled
@@ -3488,6 +3637,160 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+
+  /auth/biometric/login:
+    post:
+      tags: [Auth]
+      summary: Sign in from native mobile app using an enrolled biometric credential token
+      operationId: postAuthBiometricLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BiometricLoginRequest"
+      responses:
+        "200":
+          description: Authenticated, 2FA challenge required, or mandatory 2FA setup required
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/TwoFactorChallengeResponse"
+                  - $ref: "#/components/schemas/Mandatory2FASetupResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /auth/mfa-trusted-devices:
+    get:
+      tags: [Auth]
+      summary: List active trusted MFA devices for the current user
+      operationId: listMFATrustedDevices
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Active trusted MFA devices
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrustedMFADevicesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      tags: [Auth]
+      summary: Revoke all trusted MFA devices for the current user and clear trust cookie
+      operationId: revokeAllMFATrustedDevices
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "204":
+          description: All trusted MFA devices revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/mfa-trusted-devices/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke a single trusted MFA device owned by the current user
+      operationId: revokeMFATrustedDevice
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Trusted MFA device revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/biometric:
+    get:
+      tags: [Auth]
+      summary: List active mobile biometric login credentials for the current user
+      operationId: listBiometricCredentials
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Active biometric credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BiometricCredentialsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      tags: [Auth]
+      summary: Revoke all mobile biometric login credentials for the current user
+      operationId: revokeAllBiometricCredentials
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "204":
+          description: All biometric credentials revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/biometric/enroll:
+    post:
+      tags: [Auth]
+      summary: Enroll a new mobile biometric login credential (returns opaque token once; stores SHA-256 hash)
+      operationId: enrollBiometricCredential
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BiometricEnrollRequest"
+      responses:
+        "201":
+          description: Biometric credential enrolled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BiometricEnrollResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /auth/biometric/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke a single mobile biometric login credential owned by the current user
+      operationId: revokeBiometricCredential
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Biometric credential revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /mobile/devices:
     post:

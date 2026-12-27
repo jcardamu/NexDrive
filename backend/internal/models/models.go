@@ -94,10 +94,12 @@ type AuthResponse struct {
 	Requires2FASetup bool       `json:"requires_2fa_setup,omitempty"`
 	SessionExpiresAt *time.Time `json:"session_expires_at,omitempty"`
 	IdleTimeoutAt    *time.Time `json:"idle_timeout_at,omitempty"`
-	RefreshToken     string     `json:"refresh_token,omitempty"`
-	MFAVerified      bool       `json:"mfa_verified"`
-	ClientType       string     `json:"client_type,omitempty"`
-	AuthMethod       string     `json:"auth_method,omitempty"`
+	RefreshToken      string     `json:"refresh_token,omitempty"`
+	MFAVerified       bool       `json:"mfa_verified"`
+	ClientType        string     `json:"client_type,omitempty"`
+	AuthMethod        string     `json:"auth_method,omitempty"`
+	MFATrustToken     string     `json:"mfa_trust_token,omitempty"`
+	MFATrustExpiresAt *time.Time `json:"mfa_trust_expires_at,omitempty"`
 }
 
 type StreamTicketResponse struct {
@@ -148,8 +150,9 @@ type SwitchBrowserSessionRequest struct {
 }
 
 type OAuthExchangeRequest struct {
-	ExchangeCode string `json:"exchange_code"`
-	ClientType   string `json:"client_type"`
+	ExchangeCode  string `json:"exchange_code"`
+	ClientType    string `json:"client_type"`
+	MFATrustToken string `json:"mfa_trust_token"`
 }
 
 type OAuthAccount struct {
@@ -277,6 +280,8 @@ type TwoFactorVerifyRequest struct {
 	Code           string `json:"code"`
 	RecoveryCode   string `json:"recovery_code"`
 	ClientType     string `json:"client_type"`
+	TrustDevice    *bool  `json:"trust_device"`
+	DeviceName     string `json:"device_name"`
 }
 
 type TwoFactorSetupResponse struct {
@@ -285,8 +290,10 @@ type TwoFactorSetupResponse struct {
 }
 
 type TwoFactorConfirmRequest struct {
-	Code       string `json:"code"`
-	ClientType string `json:"client_type"`
+	Code        string `json:"code"`
+	ClientType  string `json:"client_type"`
+	TrustDevice *bool  `json:"trust_device"`
+	DeviceName  string `json:"device_name"`
 }
 
 type TwoFactorConfirmResponse struct {
@@ -342,9 +349,63 @@ type RegisterRequest struct {
 }
 
 type LoginRequest struct {
-	Email      string `json:"email"`
-	Password   string `json:"password"`
-	ClientType string `json:"client_type"`
+	Email         string `json:"email"`
+	Password      string `json:"password"`
+	ClientType    string `json:"client_type"`
+	MFATrustToken string `json:"mfa_trust_token"`
+}
+
+// Phase 7: Trusted MFA devices & mobile biometric login credentials
+
+type TrustedMFADevice struct {
+	ID         uuid.UUID `json:"id"`
+	DeviceName string    `json:"device_name"`
+	ClientType string    `json:"client_type"`
+	IPAddress  string    `json:"ip_address"`
+	UserAgent  string    `json:"user_agent"`
+	IsCurrent  bool      `json:"is_current"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+type TrustedMFADevicesResponse struct {
+	Items []TrustedMFADevice `json:"items"`
+}
+
+type BiometricLoginRequest struct {
+	BiometricToken string `json:"biometric_token"`
+	ClientType     string `json:"client_type"`
+	MFATrustToken  string `json:"mfa_trust_token"`
+}
+
+type BiometricCredential struct {
+	ID         uuid.UUID `json:"id"`
+	DeviceName string    `json:"device_name"`
+	Platform   string    `json:"platform"`
+	IPAddress  string    `json:"ip_address"`
+	UserAgent  string    `json:"user_agent"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+type BiometricCredentialsResponse struct {
+	Items []BiometricCredential `json:"items"`
+}
+
+type BiometricEnrollRequest struct {
+	DeviceName string `json:"device_name"`
+	Platform   string `json:"platform"`
+}
+
+type BiometricEnrollResponse struct {
+	ID             uuid.UUID `json:"id"`
+	BiometricToken string    `json:"biometric_token"`
+	DeviceName     string    `json:"device_name"`
+	Platform       string    `json:"platform"`
+	CreatedAt      time.Time `json:"created_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 type UpdateMeRequest struct {

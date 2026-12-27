@@ -360,8 +360,48 @@ func (h *Handler) PostAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If user has 2FA enabled, issue short-lived challenge token without creating a session yet.
+	// If user has 2FA enabled, honor a valid trusted device token for MFA_TRUST_DAYS before challenging.
 	if user.TOTPEnabled {
+		trustTok := auth.ExtractMFATrustToken(r, req.MFATrustToken)
+		if trustExp, trustID, ok := h.validateMFATrustDevice(r.Context(), user.ID, trustTok); ok {
+			if h.Lockout != nil {
+				_ = h.Lockout.ResetLogin(r.Context(), email, clientIP)
+			}
+			tx, txErr := h.Pool.Begin(r.Context())
+			if txErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start session")
+				return
+			}
+			defer tx.Rollback(r.Context())
+
+			authResp, tokErr := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+				ClientType:        clientType,
+				AuthMethod:        "password",
+				MFAVerified:       true,
+				MFATrustExpiresAt: trustExp,
+			})
+			if tokErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue tokens")
+				return
+			}
+			if cErr := tx.Commit(r.Context()); cErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to persist session")
+				return
+			}
+
+			h.auditLog(r.Context(), r, security.SeverityInfo, security.EventMFATrustedDeviceUsed, &user.ID, "mfa_trusted_device:"+trustID.String(), map[string]any{
+				"auth_method": "password",
+				"client_type": clientType,
+			})
+			h.auditLog(r.Context(), r, security.SeverityInfo, security.EventLoginSuccess, &user.ID, "user:"+user.ID.String(), map[string]any{
+				"2fa":            true,
+				"2fa_remembered": true,
+				"client_type":    clientType,
+			})
+			models.WriteJSON(w, http.StatusOK, authResp)
+			return
+		}
+
 		challengeTok, err := h.JWT.GenerateChallengeToken(user.ID, "password", clientType)
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to create 2FA challenge")
@@ -771,10 +811,12 @@ func (h *Handler) PatchAuthMe(w http.ResponseWriter, r *http.Request) {
 }
 
 type issueTokenOptions struct {
-	ClientType   string
-	AuthMethod   string
-	MFAVerified  bool
-	SkipSlotLink bool
+	ClientType        string
+	AuthMethod        string
+	MFAVerified       bool
+	SkipSlotLink      bool
+	MFATrustToken     string
+	MFATrustExpiresAt *time.Time
 }
 
 func (h *Handler) normalizeClientType(raw string) string {
@@ -903,18 +945,25 @@ func (h *Handler) issueTokensTxWithOpts(
 	absExpCopy := absExp
 	requires2FASetup := h.requires2FASetup(ctx, tx, user)
 
+	var returnedMFATrustToken string
+	if clientType == "mobile" && opts.MFATrustToken != "" {
+		returnedMFATrustToken = opts.MFATrustToken
+	}
+
 	return models.AuthResponse{
-		AccessToken:      accessTok,
-		TokenType:        "Bearer",
-		ExpiresIn:        int(accessTTL.Seconds()),
-		User:             user,
-		Requires2FASetup: requires2FASetup,
-		SessionExpiresAt: &absExpCopy,
-		IdleTimeoutAt:    &idleTimeoutAt,
-		RefreshToken:     returnedRefresh,
-		MFAVerified:      opts.MFAVerified,
-		ClientType:       clientType,
-		AuthMethod:       authMethod,
+		AccessToken:       accessTok,
+		TokenType:         "Bearer",
+		ExpiresIn:         int(accessTTL.Seconds()),
+		User:              user,
+		Requires2FASetup:  requires2FASetup,
+		SessionExpiresAt:  &absExpCopy,
+		IdleTimeoutAt:     &idleTimeoutAt,
+		RefreshToken:      returnedRefresh,
+		MFAVerified:       opts.MFAVerified,
+		ClientType:        clientType,
+		AuthMethod:        authMethod,
+		MFATrustToken:     returnedMFATrustToken,
+		MFATrustExpiresAt: opts.MFATrustExpiresAt,
 	}, nil
 }
 

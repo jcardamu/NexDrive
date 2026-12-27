@@ -506,8 +506,45 @@ func (h *Handler) PostOAuthExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	authMethod := "oauth:" + payload.Provider
 
-	// Mandatory 2FA is ALWAYS enforced after OAuth login!
+	// Mandatory 2FA is ALWAYS enforced after OAuth login (honoring valid trusted device tokens).
 	if user.TOTPEnabled {
+		trustTok := auth.ExtractMFATrustToken(r, req.MFATrustToken)
+		if trustExp, trustID, ok := h.validateMFATrustDevice(r.Context(), user.ID, trustTok); ok {
+			tx, txErr := h.Pool.Begin(r.Context())
+			if txErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to start session")
+				return
+			}
+			defer tx.Rollback(r.Context())
+
+			authResp, tokErr := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
+				ClientType:        clientType,
+				AuthMethod:        authMethod,
+				MFAVerified:       true,
+				MFATrustExpiresAt: trustExp,
+			})
+			if tokErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue session tokens")
+				return
+			}
+			if cErr := tx.Commit(r.Context()); cErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit session")
+				return
+			}
+			h.auditLog(r.Context(), r, security.SeverityInfo, security.EventMFATrustedDeviceUsed, &user.ID, "mfa_trusted_device:"+trustID.String(), map[string]any{
+				"auth_method": authMethod,
+				"client_type": clientType,
+			})
+			h.auditLog(r.Context(), r, security.SeverityInfo, security.EventOAuthLoginSuccess, &user.ID, "oauth:"+payload.Provider, map[string]any{
+				"provider":       payload.Provider,
+				"2fa":            true,
+				"2fa_remembered": true,
+				"client_type":    clientType,
+			})
+			models.WriteJSON(w, http.StatusOK, authResp)
+			return
+		}
+
 		challengeTok, err := h.JWT.GenerateChallengeToken(user.ID, authMethod, clientType)
 		if err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to create 2FA challenge")

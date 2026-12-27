@@ -255,10 +255,23 @@ func (h *Handler) PostAuth2FAVerify(w http.ResponseWriter, r *http.Request) {
 		_ = h.Lockout.ResetLogin(r.Context(), user.Email, clientIP)
 	}
 
+	var trustRaw string
+	var trustExp *time.Time
+	if shouldTrustDevice(req.TrustDevice, h.mfaTrustDays()) {
+		var tErr error
+		trustRaw, trustExp, tErr = h.issueMFATrustDeviceTx(r.Context(), tx, w, r, user.ID, clientType, req.DeviceName)
+		if tErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save trusted device")
+			return
+		}
+	}
+
 	authResp, err := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
-		ClientType:  clientType,
-		AuthMethod:  authMethod,
-		MFAVerified: true,
+		ClientType:        clientType,
+		AuthMethod:        authMethod,
+		MFAVerified:       true,
+		MFATrustToken:     trustRaw,
+		MFATrustExpiresAt: trustExp,
 	})
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue session tokens")
@@ -269,11 +282,19 @@ func (h *Handler) PostAuth2FAVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if trustExp != nil {
+		h.auditLog(r.Context(), r, security.SeverityLow, security.EventMFATrustedDeviceCreated, &user.ID, "user:"+user.ID.String(), map[string]any{
+			"client_type": clientType,
+			"device_name": truncateString(strings.TrimSpace(req.DeviceName), maxDeviceNameLen),
+			"expires_at":  trustExp.UTC().Format(time.RFC3339),
+		})
+	}
 	h.auditLog(r.Context(), r, security.SeverityInfo, security.EventLoginSuccess, &user.ID, "user:"+user.ID.String(), map[string]any{
 		"2fa":         true,
 		"method":      methodUsed,
 		"auth_method": authMethod,
 		"client_type": clientType,
+		"trusted":     trustExp != nil,
 	})
 	models.WriteJSON(w, http.StatusOK, authResp)
 }
@@ -407,6 +428,21 @@ func (h *Handler) PostAuth2FAConfirm(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	trustClientType := h.normalizeClientType(req.ClientType)
+	if req.ClientType == "" && u.ClientType != "" {
+		trustClientType = h.normalizeClientType(u.ClientType)
+	}
+	var trustRaw string
+	var trustExp *time.Time
+	if shouldTrustDevice(req.TrustDevice, h.mfaTrustDays()) {
+		var tErr error
+		trustRaw, trustExp, tErr = h.issueMFATrustDeviceTx(r.Context(), tx, w, r, u.ID, trustClientType, req.DeviceName)
+		if tErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save trusted device")
+			return
+		}
+	}
+
 	var promotedAuth *models.AuthResponse
 	if u.Scope == auth.TokenTypSetupOnly {
 		var user models.User
@@ -424,18 +460,16 @@ func (h *Handler) PostAuth2FAConfirm(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load user for session promotion")
 			return
 		}
-		clientType := h.normalizeClientType(req.ClientType)
-		if req.ClientType == "" && u.ClientType != "" {
-			clientType = h.normalizeClientType(u.ClientType)
-		}
 		authMethod := u.AuthMethod
 		if authMethod == "" {
 			authMethod = "password"
 		}
 		issued, iErr := h.issueTokensTxWithOpts(r.Context(), tx, w, r, user, uuid.Nil, uuid.Nil, time.Time{}, issueTokenOptions{
-			ClientType:  clientType,
-			AuthMethod:  authMethod,
-			MFAVerified: true,
+			ClientType:        trustClientType,
+			AuthMethod:        authMethod,
+			MFAVerified:       true,
+			MFATrustToken:     trustRaw,
+			MFATrustExpiresAt: trustExp,
 		})
 		if iErr != nil {
 			models.WriteError(w, http.StatusInternalServerError, "AUTH_ERROR", "Failed to issue MFA-verified session")
@@ -453,8 +487,16 @@ func (h *Handler) PostAuth2FAConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if trustExp != nil {
+		h.auditLog(r.Context(), r, security.SeverityLow, security.EventMFATrustedDeviceCreated, &u.ID, "user:"+u.ID.String(), map[string]any{
+			"client_type": trustClientType,
+			"device_name": truncateString(strings.TrimSpace(req.DeviceName), maxDeviceNameLen),
+			"expires_at":  trustExp.UTC().Format(time.RFC3339),
+		})
+	}
 	h.auditLog(r.Context(), r, security.SeverityMedium, security.Event2FAEnabled, &u.ID, "user:"+u.ID.String(), map[string]any{
 		"promoted_from_setup": promotedAuth != nil,
+		"trusted":             trustExp != nil,
 	})
 	models.WriteJSON(w, http.StatusOK, models.TwoFactorConfirmResponse{
 		Enabled:       true,
@@ -637,12 +679,17 @@ func (h *Handler) PostAuth2FARotateConfirm(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	if err := h.revokeAllMFATrustedDevicesTx(r.Context(), tx, u.ID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to revoke trusted MFA devices")
+		return
+	}
 
 	if err := tx.Commit(r.Context()); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit 2FA rotation")
 		return
 	}
 
+	auth.ClearMFATrustCookie(w, h.cookieSecure())
 	h.auditLog(r.Context(), r, security.SeverityMedium, security.Event2FARotated, &u.ID, "user:"+u.ID.String(), nil)
 	models.WriteJSON(w, http.StatusOK, models.TwoFactorRotateConfirmResponse{
 		Rotated:       true,
@@ -737,11 +784,16 @@ func (h *Handler) PostAuth2FADisable(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to delete recovery codes")
 		return
 	}
+	if err := h.revokeAllMFATrustedDevicesTx(r.Context(), tx, u.ID); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to revoke trusted MFA devices")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to commit 2FA disable")
 		return
 	}
 
+	auth.ClearMFATrustCookie(w, h.cookieSecure())
 	h.auditLog(r.Context(), r, security.SeverityHigh, security.Event2FADisabled, &u.ID, "user:"+u.ID.String(), nil)
 	w.WriteHeader(http.StatusNoContent)
 }

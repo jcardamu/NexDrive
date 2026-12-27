@@ -104,6 +104,7 @@ func (h *Handler) Router() http.Handler {
 		// Auth endpoints
 		r.With(h.rateLimit("auth_register", 10, 15*time.Minute, ipRateLimitKey)).Post("/auth/register", h.PostAuthRegister)
 		r.With(h.rateLimit("auth_login", 15, 1*time.Minute, ipRateLimitKey)).Post("/auth/login", h.PostAuthLogin)
+		r.With(h.rateLimit("auth_biometric_login", 15, 1*time.Minute, ipRateLimitKey)).Post("/auth/biometric/login", h.PostBiometricLogin)
 		r.With(h.rateLimit("auth_2fa", 10, 1*time.Minute, ipRateLimitKey)).Post("/auth/2fa/verify", h.PostAuth2FAVerify)
 		r.With(h.rateLimit("auth_refresh", 30, 1*time.Minute, ipRateLimitKey)).Post("/auth/refresh", h.PostAuthRefresh)
 		r.Get("/auth/csrf", h.GetAuthCSRF)
@@ -193,6 +194,15 @@ func (h *Handler) Router() http.Handler {
 			// Phase 6: Mobile device registration
 			r.Post("/mobile/devices", h.RegisterMobileDevice)
 			r.Delete("/mobile/devices/{id}", h.DeleteMobileDevice)
+
+			// Phase 7: Trusted MFA devices & mobile biometric login credentials
+			r.Get("/auth/mfa-trusted-devices", h.ListMFATrustedDevices)
+			r.Delete("/auth/mfa-trusted-devices/{id}", h.RevokeMFATrustedDevice)
+			r.Delete("/auth/mfa-trusted-devices", h.RevokeAllMFATrustedDevices)
+			r.Get("/auth/biometric", h.ListBiometricCredentials)
+			r.Post("/auth/biometric/enroll", h.EnrollBiometricCredential)
+			r.Delete("/auth/biometric/{id}", h.RevokeBiometricCredential)
+			r.Delete("/auth/biometric", h.RevokeAllBiometricCredentials)
 
 			// Admin
 			r.Route("/admin", func(r chi.Router) {
