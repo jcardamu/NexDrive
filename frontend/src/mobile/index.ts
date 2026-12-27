@@ -22,4 +22,17 @@ export {
   subscribeAppStateChange,
   showLocalNotification,
 } from './nativeAdapter';
+export {
+  getDeviceDisplayName,
+  normalizeServerOrigin,
+  getStoredBiometricCredential,
+  saveStoredBiometricCredential,
+  clearStoredBiometricCredential,
+  getStoredMfaTrustRecord,
+  getStoredMfaTrustToken,
+  saveStoredMfaTrustToken,
+  clearStoredMfaTrustToken,
+  type StoredBiometricCredential,
+  type StoredMfaTrustToken,
+} from './biometricLogin';
 export type * from './types';

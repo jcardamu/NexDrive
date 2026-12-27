@@ -65,6 +65,7 @@ export interface CapabilitiesState {
   qrLoginEnabled: boolean;
   smtpConfigured: boolean;
   mobileApiEnabled: boolean;
+  mfaTrustDays: number;
   lastFetchedAt: number | null;
   error: string | null;
   setCapabilities: (caps: CapabilitiesResponse) => void;
@@ -92,6 +93,7 @@ const DEFAULT_FLAGS = {
   qrLoginEnabled: false,
   smtpConfigured: false,
   mobileApiEnabled: false,
+  mfaTrustDays: 7,
   lastFetchedAt: null as number | null,
   error: null as string | null,
 };
@@ -161,6 +163,10 @@ export const useCapabilitiesStore = create<CapabilitiesState>((set, get) => ({
       qrLoginEnabled: Boolean(caps.qr_login_enabled),
       smtpConfigured: Boolean(caps.smtp_configured),
       mobileApiEnabled: Boolean(caps.mobile_api_enabled),
+      mfaTrustDays:
+        typeof caps.mfa_trust_days === 'number' && Number.isFinite(caps.mfa_trust_days)
+          ? Math.max(0, Math.floor(caps.mfa_trust_days))
+          : 7,
       lastFetchedAt: Date.now(),
       error: null,
     });

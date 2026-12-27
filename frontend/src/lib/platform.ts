@@ -25,6 +25,7 @@ export interface ServerCapabilitiesSummary {
   qr_login_enabled?: boolean;
   smtp_configured?: boolean;
   mobile_api_enabled?: boolean;
+  mfa_trust_days?: number;
 }
 
 export interface CapabilitiesProbeResult {

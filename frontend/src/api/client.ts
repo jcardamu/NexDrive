@@ -8,6 +8,7 @@ import {
   setAccessToken as setPlatformAccessToken,
   setRefreshToken as setPlatformRefreshToken,
 } from '@/lib/platform';
+import { getStoredMfaTrustToken } from '@/mobile/biometricLogin';
 import { SESSION_EXPIRED_MESSAGE, useAuthStore } from '@/stores/authStore';
 import type {
   AddSpaceMemberRequest,
@@ -21,6 +22,11 @@ import type {
   BackgroundJob,
   BatchNodesRequest,
   BatchNodesResponse,
+  BiometricCredentialsResponse,
+  BiometricEnrollRequest,
+  BiometricEnrollResponse,
+  BiometricLoginRequest,
+  BiometricLoginResult,
   BrowserSessionsResponse,
   CapabilitiesResponse,
   ChangePasswordRequest,
@@ -99,6 +105,7 @@ import type {
   SudoResponse,
   SystemSettings,
   SystemStatus,
+  TrustedMFADevicesResponse,
   TwoFactorConfirmRequest,
   TwoFactorConfirmResponse,
   TwoFactorDisableRequest,
@@ -328,6 +335,7 @@ const SKIP_REFRESH_PATHS = [
   '/auth/2fa/verify',
   '/auth/2fa/setup',
   '/auth/2fa/confirm',
+  '/auth/biometric/login',
   '/auth/oauth/',
   '/auth/qr/',
   '/auth/password/forgot',
@@ -570,14 +578,71 @@ export const api = {
       body: JSON.stringify(body),
       skipAuthRefresh: true,
     }),
-  postLogin: (body: Omit<LoginRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }) =>
-    apiRequest<LoginResult>('/auth/login', {
+  postLogin: async (
+    body: Omit<LoginRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }
+  ) => {
+    const native = isNativeApp();
+    const trustToken =
+      body.mfa_trust_token ?? (native ? await getStoredMfaTrustToken(undefined, body.email) : null);
+    const headers: Record<string, string> = {};
+    if (trustToken) {
+      headers['X-MFA-Trust-Token'] = trustToken;
+    }
+    return apiRequest<LoginResult>('/auth/login', {
       method: 'POST',
+      headers,
       body: JSON.stringify({
         ...body,
-        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+        ...(trustToken ? { mfa_trust_token: trustToken } : {}),
+        client_type: body.client_type ?? (native ? 'mobile' : 'web'),
       }),
       skipAuthRefresh: true,
+    });
+  },
+  // Phase 7: Native Biometric Login & 7-day Trusted MFA Devices
+  postBiometricLogin: async (body: BiometricLoginRequest) => {
+    const native = isNativeApp();
+    const trustToken =
+      body.mfa_trust_token ?? (native ? await getStoredMfaTrustToken() : null);
+    const headers: Record<string, string> = {};
+    if (trustToken) {
+      headers['X-MFA-Trust-Token'] = trustToken;
+    }
+    return apiRequest<BiometricLoginResult>('/auth/biometric/login', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        ...body,
+        ...(trustToken ? { mfa_trust_token: trustToken } : {}),
+        client_type: body.client_type ?? 'mobile',
+      }),
+      skipAuthRefresh: true,
+    });
+  },
+  postBiometricEnroll: (body?: BiometricEnrollRequest) =>
+    apiRequest<BiometricEnrollResponse>('/auth/biometric/enroll', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  listBiometricCredentials: () =>
+    apiRequest<BiometricCredentialsResponse>('/auth/biometric'),
+  deleteBiometricCredential: (id: string) =>
+    apiRequest<void>(`/auth/biometric/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  deleteAllBiometricCredentials: () =>
+    apiRequest<void>('/auth/biometric', {
+      method: 'DELETE',
+    }),
+  listTrustedMFADevices: () =>
+    apiRequest<TrustedMFADevicesResponse>('/auth/mfa-trusted-devices'),
+  deleteTrustedMFADevice: (id: string) =>
+    apiRequest<void>(`/auth/mfa-trusted-devices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  deleteAllTrustedMFADevices: () =>
+    apiRequest<void>('/auth/mfa-trusted-devices', {
+      method: 'DELETE',
     }),
   post2FAVerify: (
     body: Omit<TwoFactorVerifyRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }
@@ -653,17 +718,27 @@ export const api = {
       mode: opts?.mode ?? 'login',
       redirect_uri: opts?.redirectUri,
     })}`,
-  postOAuthExchange: (
+  postOAuthExchange: async (
     body: Omit<OAuthExchangeRequest, 'client_type'> & { client_type?: 'web' | 'mobile' }
-  ) =>
-    apiRequest<OAuthExchangeResult>('/auth/oauth/exchange', {
+  ) => {
+    const native = isNativeApp();
+    const trustToken =
+      body.mfa_trust_token ?? (native ? await getStoredMfaTrustToken() : null);
+    const headers: Record<string, string> = {};
+    if (trustToken) {
+      headers['X-MFA-Trust-Token'] = trustToken;
+    }
+    return apiRequest<OAuthExchangeResult>('/auth/oauth/exchange', {
       method: 'POST',
+      headers,
       body: JSON.stringify({
         ...body,
-        client_type: body.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+        ...(trustToken ? { mfa_trust_token: trustToken } : {}),
+        client_type: body.client_type ?? (native ? 'mobile' : 'web'),
       }),
       skipAuthRefresh: true,
-    }),
+    });
+  },
   listOAuthAccounts: () => apiRequest<OAuthAccountsResponse>('/auth/oauth/accounts'),
   unlinkOAuthAccount: (provider: OAuthProvider) =>
     apiRequest<void>(`/auth/oauth/accounts/${encodeURIComponent(provider)}`, {

@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
 import { formatLockoutCountdown } from '@/lib/passwordPolicy';
+import { getDeviceDisplayName } from '@/mobile/biometricLogin';
+import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import type { AuthResponse } from '@/types/api';
 
 interface TwoFactorChallengeProps {
@@ -30,9 +32,11 @@ export const TwoFactorChallenge: React.FC<TwoFactorChallengeProps> = ({
   onBack,
   onExpired,
 }) => {
+  const mfaTrustDays = useCapabilitiesStore((s) => s.mfaTrustDays);
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
+  const [trustDevice, setTrustDevice] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
@@ -51,10 +55,14 @@ export const TwoFactorChallenge: React.FC<TwoFactorChallengeProps> = ({
     setError(null);
     setSubmitting(true);
     try {
+      const trustPayload = {
+        trust_device: mfaTrustDays > 0 ? trustDevice : false,
+        device_name: getDeviceDisplayName(),
+      };
       const auth = await api.post2FAVerify(
         useRecoveryCode
-          ? { challenge_token: challengeToken, recovery_code: recoveryCode.trim() }
-          : { challenge_token: challengeToken, code: totpCode.trim() }
+          ? { challenge_token: challengeToken, recovery_code: recoveryCode.trim(), ...trustPayload }
+          : { challenge_token: challengeToken, code: totpCode.trim(), ...trustPayload }
       );
       onSuccess(auth);
     } catch (err) {
@@ -172,6 +180,26 @@ export const TwoFactorChallenge: React.FC<TwoFactorChallengeProps> = ({
               />
             </div>
           </div>
+        )}
+
+        {mfaTrustDays > 0 && (
+          <label className="flex items-start gap-2.5 p-3 rounded-xl border bg-muted/30 text-xs cursor-pointer select-none">
+            <input
+              id="trust-device-checkbox"
+              type="checkbox"
+              checked={trustDevice}
+              onChange={(e) => setTrustDevice(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-primary rounded shrink-0"
+            />
+            <span className="space-y-0.5">
+              <span className="font-medium text-foreground block">
+                Confiar en este dispositivo durante {mfaTrustDays} {mfaTrustDays === 1 ? 'día' : 'días'}
+              </span>
+              <span className="text-[11px] text-muted-foreground block">
+                No te volveremos a pedir Google Authenticator en este dispositivo durante este periodo.
+              </span>
+            </span>
+          </label>
         )}
 
         <button
