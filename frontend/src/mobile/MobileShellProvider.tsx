@@ -92,7 +92,9 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
   const handleResumeCheckLock = useMobileStore((s) => s.handleResumeCheckLock);
 
   const [nativeActive, setNativeActive] = useState(() => isNativeApp() || forceMobileShell);
+  const [adapterReady, setAdapterReady] = useState(false);
   const biometricToastShownForRef = useRef<string | null>(null);
+  const lastHandledOAuthKeyRef = useRef<string | null>(null);
 
   // Initialize native adapter + hydrate server list / lock config
   useEffect(() => {
@@ -103,12 +105,14 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
         if (!mounted) return;
         const shouldActivate = initialized || isNativeApp() || forceMobileShell;
         setNativeActive(shouldActivate);
+        setAdapterReady(true);
         if (shouldActivate) {
           await hydrate();
         }
       } catch (err) {
         console.error('[NexDrive Mobile] Startup error:', err);
         if (mounted) {
+          setAdapterReady(true);
           useMobileStore.setState({ ready: true });
         }
       }
@@ -136,7 +140,21 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
       if (event.path.includes('oauth-callback')) {
         void closeSystemBrowser();
         const linked = event.params.linked;
+        const code = event.params.exchange_code || event.params.oauth_code;
         const err = event.params.error;
+        const dedupeKey = linked
+          ? `linked:${linked}`
+          : code
+            ? `code:${code}`
+            : err
+              ? `err:${err}:${event.url}`
+              : null;
+        if (dedupeKey && lastHandledOAuthKeyRef.current === dedupeKey) {
+          return;
+        }
+        if (dedupeKey) {
+          lastHandledOAuthKeyRef.current = dedupeKey;
+        }
         if (linked) {
           toast.success(`Cuenta de ${linked} vinculada correctamente`);
           if (typeof window !== 'undefined') {
@@ -146,7 +164,6 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
           }
           return;
         }
-        const code = event.params.exchange_code || event.params.oauth_code;
         if (code && typeof window !== 'undefined') {
           const detail = { exchange_code: code, error: err };
           (
@@ -182,7 +199,7 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
         }
       }
     });
-  }, [nativeActive, setPendingQRChallengeId]);
+  }, [nativeActive, adapterReady, setPendingQRChallengeId]);
 
   // Subscribe to app foreground/background for configurable PIN/biometric lock
   useEffect(() => {

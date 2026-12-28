@@ -426,20 +426,49 @@ const webAdapter: PlatformAdapter = {
 };
 
 let activeAdapter: PlatformAdapter = webAdapter;
+const registeredDeepLinkHandlers = new Set<DeepLinkHandler>();
+const activeDeepLinkUnsubs = new Map<DeepLinkHandler, () => void>();
+
+function bindDeepLinkHandlerToActiveAdapter(handler: DeepLinkHandler): void {
+  const prevUnsub = activeDeepLinkUnsubs.get(handler);
+  if (prevUnsub) {
+    try {
+      prevUnsub();
+    } catch {
+      // ignore cleanup errors on adapter swap
+    }
+    activeDeepLinkUnsubs.delete(handler);
+  }
+  const nextUnsub = activeAdapter.registerDeepLinkHandler(handler);
+  activeDeepLinkUnsubs.set(handler, nextUnsub);
+}
 
 /**
  * Registers a native platform implementation (e.g. Capacitor adapter on Android/iOS).
  * Called once at mobile app startup before rendering React routes.
+ * Automatically re-binds any deep-link handlers registered before adapter initialization completed.
  */
 export function registerPlatformAdapter(adapter: Partial<PlatformAdapter>): void {
   activeAdapter = {
     ...webAdapter,
     ...adapter,
   };
+  for (const handler of registeredDeepLinkHandlers) {
+    bindDeepLinkHandlerToActiveAdapter(handler);
+  }
 }
 
 /** Resets the platform adapter back to the default web implementation (useful for tests). */
 export function resetPlatformAdapter(): void {
+  for (const unsub of activeDeepLinkUnsubs.values()) {
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  }
+  activeDeepLinkUnsubs.clear();
+  registeredDeepLinkHandlers.clear();
   activeAdapter = webAdapter;
   webMemoryAccessToken = null;
   webMemoryRefreshToken = null;
@@ -562,7 +591,20 @@ export function openSystemBrowser(url: string): Promise<void> {
  * Returns an unsubscribe function.
  */
 export function registerDeepLinkHandler(handler: DeepLinkHandler): () => void {
-  return activeAdapter.registerDeepLinkHandler(handler);
+  registeredDeepLinkHandlers.add(handler);
+  bindDeepLinkHandlerToActiveAdapter(handler);
+  return () => {
+    registeredDeepLinkHandlers.delete(handler);
+    const unsub = activeDeepLinkUnsubs.get(handler);
+    activeDeepLinkUnsubs.delete(handler);
+    if (unsub) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
+    }
+  };
 }
 
 export { parseDeepLink };

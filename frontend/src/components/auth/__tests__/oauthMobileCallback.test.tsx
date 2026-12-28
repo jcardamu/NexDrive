@@ -6,7 +6,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { api } from '@/api/client';
 import { LoginPage } from '@/pages/LoginPage';
-import { registerPlatformAdapter, resetPlatformAdapter } from '@/lib/platform';
+import {
+  registerDeepLinkHandler,
+  registerPlatformAdapter,
+  resetPlatformAdapter,
+  type DeepLinkEvent,
+} from '@/lib/platform';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -134,5 +139,41 @@ describe('LoginPage mobile OAuth callback handling', () => {
     await flushAsync();
 
     expect(container.textContent).toMatch(/no está autorizada para acceder a este servidor privado/i);
+  });
+
+  it('re-binds deep-link handler registered before native adapter finishes initializing', () => {
+    resetPlatformAdapter();
+    const received: DeepLinkEvent[] = [];
+
+    // 1. Component registers handler while webAdapter (no-op) is still active
+    const unsub = registerDeepLinkHandler((evt) => {
+      received.push(evt);
+    });
+    expect(received).toHaveLength(0);
+
+    // 2. Async initNativePlatform() finishes and swaps in native adapter with buffered deep link
+    const buffered: DeepLinkEvent = {
+      url: 'nexdrive://auth/oauth-callback?exchange_code=race-code-789',
+      path: '/auth/oauth-callback',
+      params: { exchange_code: 'race-code-789' },
+    };
+    const nativeListeners = new Set<(e: DeepLinkEvent) => void>();
+    registerPlatformAdapter({
+      isNativeApp: () => true,
+      getPlatform: () => 'android',
+      registerDeepLinkHandler: (handler) => {
+        nativeListeners.add(handler);
+        handler(buffered);
+        return () => {
+          nativeListeners.delete(handler);
+        };
+      },
+    });
+
+    expect(received).toHaveLength(1);
+    expect(received[0].params.exchange_code).toBe('race-code-789');
+
+    unsub();
+    expect(nativeListeners.size).toBe(0);
   });
 });
