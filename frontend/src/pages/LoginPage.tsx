@@ -186,21 +186,21 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  // Handle OAuth callback params (`?oauth_code=...`, `?exchange_code=...`, `?error=...`)
-  useEffect(() => {
-    const oauthErr = searchParams.get('error');
+  const processOAuthCallback = (
+    params: { code?: string | null; error?: string | null },
+    onAfterExchange?: () => void
+  ) => {
+    const oauthErr = params.error;
     if (oauthErr) {
       setError(
         OAUTH_ERROR_LABELS[oauthErr] ??
           `No se pudo completar el inicio de sesión externo (${oauthErr}).`
       );
-      const next = new URLSearchParams(searchParams);
-      next.delete('error');
-      setSearchParams(next, { replace: true });
+      onAfterExchange?.();
       return;
     }
 
-    const oauthCode = searchParams.get('oauth_code') ?? searchParams.get('exchange_code');
+    const oauthCode = params.code;
     if (!oauthCode || oauthExchangedRef.current === oauthCode) return;
 
     oauthExchangedRef.current = oauthCode;
@@ -208,12 +208,12 @@ export const LoginPage: React.FC = () => {
     setError(null);
 
     void api
-      .postOAuthExchange({ exchange_code: oauthCode })
+      .postOAuthExchange({
+        exchange_code: oauthCode,
+        ...(nativeApp ? { client_type: 'mobile' } : {}),
+      })
       .then((res) => {
-        const next = new URLSearchParams(searchParams);
-        next.delete('oauth_code');
-        next.delete('exchange_code');
-        setSearchParams(next, { replace: true });
+        onAfterExchange?.();
         handleAuthFlowResult(res);
       })
       .catch((err) => {
@@ -232,8 +232,67 @@ export const LoginPage: React.FC = () => {
       .finally(() => {
         setExchangingOAuth(false);
       });
+  };
+
+  // Handle OAuth callback params from web redirect (`?oauth_code=...`, `?exchange_code=...`, `?error=...`)
+  useEffect(() => {
+    const oauthErr = searchParams.get('error');
+    const oauthCode = searchParams.get('oauth_code') ?? searchParams.get('exchange_code');
+    if (!oauthErr && !oauthCode) return;
+    processOAuthCallback({ code: oauthCode, error: oauthErr }, () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('error');
+      next.delete('oauth_code');
+      next.delete('exchange_code');
+      setSearchParams(next, { replace: true });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  // Handle OAuth callback dispatched by native mobile deep link (`nexdrive://auth/oauth-callback`)
+  useEffect(() => {
+    type PendingOAuthWindow = {
+      __nexdrivePendingOAuthCallback?: {
+        exchange_code?: string;
+        oauth_code?: string;
+        error?: string;
+      };
+    };
+    const win = window as unknown as PendingOAuthWindow;
+
+    const consumePending = (detail?: {
+      exchange_code?: string;
+      oauth_code?: string;
+      error?: string;
+    }) => {
+      const payload = detail ?? win.__nexdrivePendingOAuthCallback;
+      delete win.__nexdrivePendingOAuthCallback;
+      if (!payload) return;
+      processOAuthCallback({
+        code: payload.exchange_code ?? payload.oauth_code ?? null,
+        error: payload.error ?? null,
+      });
+    };
+
+    if (win.__nexdrivePendingOAuthCallback) {
+      consumePending();
+    }
+
+    const onNativeOAuthCallback = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        exchange_code?: string;
+        oauth_code?: string;
+        error?: string;
+      }>).detail;
+      consumePending(detail);
+    };
+
+    window.addEventListener('nexdrive:oauth-callback', onNativeOAuthCallback);
+    return () => {
+      window.removeEventListener('nexdrive:oauth-callback', onNativeOAuthCallback);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleLockoutOrError = (err: unknown, fallbackMessage: string) => {
     if (err instanceof ApiError && err.status === 429) {

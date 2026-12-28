@@ -148,11 +148,13 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
         }
         const code = event.params.exchange_code || event.params.oauth_code;
         if (code && typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('nexdrive:oauth-callback', {
-              detail: { exchange_code: code, error: err },
-            })
-          );
+          const detail = { exchange_code: code, error: err };
+          (
+            window as unknown as {
+              __nexdrivePendingOAuthCallback?: { exchange_code?: string; error?: string };
+            }
+          ).__nexdrivePendingOAuthCallback = detail;
+          window.dispatchEvent(new CustomEvent('nexdrive:oauth-callback', { detail }));
           return;
         }
         if (err) {
@@ -164,11 +166,13 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
               );
             }
           } else if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('nexdrive:oauth-callback', {
-                detail: { error: err },
-              })
-            );
+            const detail = { error: err };
+            (
+              window as unknown as {
+                __nexdrivePendingOAuthCallback?: { exchange_code?: string; error?: string };
+              }
+            ).__nexdrivePendingOAuthCallback = detail;
+            window.dispatchEvent(new CustomEvent('nexdrive:oauth-callback', { detail }));
           }
         }
       } else if (event.url.startsWith('nexdrive-qr://')) {

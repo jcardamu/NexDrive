@@ -200,6 +200,7 @@ let initialized = false;
 let warnedMissingSecureStorage = false;
 
 const deepLinkListeners = new Set<DeepLinkHandler>();
+const pendingDeepLinks: DeepLinkEvent[] = [];
 let nativeUrlListenerBound = false;
 
 function getSecurePlugin() {
@@ -312,11 +313,18 @@ function dispatchDeepLink(rawUrl: string): void {
     event.params.exchange_code = event.params.oauth_code;
   }
 
-  for (const listener of deepLinkListeners) {
-    try {
-      listener(event);
-    } catch (err) {
-      console.error('[NexDrive Mobile] Deep link listener error:', err);
+  if (deepLinkListeners.size === 0) {
+    pendingDeepLinks.push(event);
+    if (pendingDeepLinks.length > 5) {
+      pendingDeepLinks.shift();
+    }
+  } else {
+    for (const listener of deepLinkListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error('[NexDrive Mobile] Deep link listener error:', err);
+      }
     }
   }
 
@@ -481,6 +489,16 @@ export async function initNativePlatform(): Promise<boolean> {
     registerDeepLinkHandler: (handler) => {
       deepLinkListeners.add(handler);
       bindNativeDeepLinksOnce();
+      if (pendingDeepLinks.length > 0) {
+        const queued = pendingDeepLinks.splice(0, pendingDeepLinks.length);
+        for (const event of queued) {
+          try {
+            handler(event);
+          } catch (err) {
+            console.error('[NexDrive Mobile] Buffered deep link listener error:', err);
+          }
+        }
+      }
       return () => {
         deepLinkListeners.delete(handler);
       };
