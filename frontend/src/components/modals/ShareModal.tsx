@@ -18,8 +18,100 @@ import {
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { formatDateTime } from '@/lib/format';
+import { getApiBaseUrl } from '@/lib/platform';
+import { useAuthStore } from '@/stores/authStore';
 import { Dialog } from '@/components/ui/Dialog';
 import type { DriveNode, PublicLink, UserSummary } from '@/types/api';
+
+function isLocalhostUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return true;
+  }
+}
+
+function extractOrigin(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePublicShareUrl(
+  link: Pick<PublicLink, 'token' | 'url'>,
+  nodeName?: string | null,
+  systemPublicUrl?: string | null,
+  apiBaseUrl?: string | null,
+  windowOrigin?: string | null
+): string {
+  const cleanName = (nodeName ?? '').trim();
+  const suffix = cleanName ? `/${encodeURIComponent(cleanName)}` : '';
+
+  if (link.url && !isLocalhostUrl(link.url)) {
+    try {
+      const parsed = new URL(link.url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const expectedBasePath = `/s/${link.token}`;
+        const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+        if (cleanName && normalizedPath === expectedBasePath) {
+          return `${parsed.origin}${expectedBasePath}${suffix}`;
+        }
+        return link.url;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const sysOrigin = extractOrigin(systemPublicUrl);
+  const apiOrigin = extractOrigin(apiBaseUrl);
+  const winOrigin = extractOrigin(windowOrigin);
+
+  const chosenOrigin =
+    (sysOrigin && !isLocalhostUrl(sysOrigin) ? sysOrigin : null) ??
+    (apiOrigin && !isLocalhostUrl(apiOrigin) ? apiOrigin : null) ??
+    (winOrigin && !isLocalhostUrl(winOrigin) ? winOrigin : null) ??
+    sysOrigin ??
+    apiOrigin ??
+    winOrigin ??
+    '';
+
+  return `${chosenOrigin}/s/${link.token}${suffix}`;
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below (common on Android WebView / non-HTTPS LAN)
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 interface ShareModalProps {
   node: DriveNode | null;
@@ -28,6 +120,7 @@ interface ShareModalProps {
 
 export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) => {
   const queryClient = useQueryClient();
+  const systemStatus = useAuthStore((s) => s.systemStatus);
   const [userSearch, setUserSearch] = useState('');
   const [newUserPerm, setNewUserPerm] = useState<'viewer' | 'editor'>('viewer');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -60,10 +153,14 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
     enabled: open && userSearch.trim().length >= 2,
   });
 
-  const buildShareUrl = (link: PublicLink) => {
-    const origin = window.location.origin;
-    return `${origin}/s/${link.token}`;
-  };
+  const buildShareUrl = (link: PublicLink) =>
+    resolvePublicShareUrl(
+      link,
+      node?.name,
+      systemStatus?.public_url,
+      getApiBaseUrl(),
+      typeof window !== 'undefined' ? window.location.origin : null
+    );
 
   const handleAddUserShare = async (u: UserSummary) => {
     if (!node) return;
@@ -139,10 +236,14 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
   };
 
   const copyLink = async (link: PublicLink) => {
-    await navigator.clipboard.writeText(buildShareUrl(link));
-    setCopiedToken(link.token);
-    toast.success('Enlace copiado al portapapeles');
-    setTimeout(() => setCopiedToken(null), 1800);
+    const ok = await copyTextWithFallback(buildShareUrl(link));
+    if (ok) {
+      setCopiedToken(link.token);
+      toast.success('Enlace copiado al portapapeles');
+      setTimeout(() => setCopiedToken(null), 1800);
+    } else {
+      toast.error('No se pudo copiar el enlace. Cópialo manualmente.');
+    }
   };
 
   const existingSharedIds = new Set(

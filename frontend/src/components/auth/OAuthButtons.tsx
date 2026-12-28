@@ -1,4 +1,5 @@
 import React from 'react';
+import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { isNativeApp, openSystemBrowser } from '@/lib/platform';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
@@ -33,8 +34,32 @@ export const GitHubLogo: React.FC<{ className?: string }> = ({ className = 'w-4 
   </svg>
 );
 
-export function startOAuthRedirect(provider: OAuthProvider, mode: 'login' | 'link' = 'login'): void {
+export async function startOAuthRedirect(
+  provider: OAuthProvider,
+  mode: 'login' | 'link' = 'login'
+): Promise<void> {
   const native = isNativeApp();
+  if (mode === 'link') {
+    try {
+      const { auth_url } = await api.postOAuthLinkStart(provider, {
+        client_type: native ? 'mobile' : 'web',
+        redirect_uri: native ? MOBILE_OAUTH_REDIRECT_URI : undefined,
+      });
+      if (native) {
+        await openSystemBrowser(auth_url);
+      } else {
+        window.location.assign(auth_url);
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : `No se pudo iniciar la vinculación con ${provider}.`
+      );
+    }
+    return;
+  }
+
   const url = api.getOAuthStartUrl(provider, {
     clientType: native ? 'mobile' : 'web',
     mode,

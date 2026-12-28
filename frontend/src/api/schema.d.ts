@@ -413,6 +413,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/oauth/{provider}/link-start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an authenticated OAuth2 + PKCE account-linking flow (returns provider authorization URL) */
+        post: operations["postOAuthLinkStart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/oauth/accounts/{provider}": {
         parameters: {
             query?: never;
@@ -881,6 +898,24 @@ export interface paths {
         head?: never;
         /** Update global system settings (admin only) */
         patch: operations["updateAdminSettings"];
+        trace?: never;
+    };
+    "/admin/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Google & GitHub OAuth2 provider configuration (admin only; never returns plaintext secrets) */
+        get: operations["getAdminOAuthSettings"];
+        /** Update Google & GitHub OAuth2 provider configuration encrypted at rest (admin + Sudo Mode) */
+        put: operations["updateAdminOAuthSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/admin/stats": {
@@ -2342,6 +2377,49 @@ export interface components {
         OAuthAccountsResponse: {
             items: components["schemas"]["OAuthAccount"][];
             has_password: boolean;
+        };
+        OAuthLinkStartRequest: {
+            /** @enum {string} */
+            client_type?: "web" | "mobile";
+            redirect_uri?: string;
+        };
+        OAuthLinkStartResponse: {
+            auth_url: string;
+        };
+        AdminOAuthProviderConfig: {
+            provider: components["schemas"]["OAuthProvider"];
+            enabled: boolean;
+            configured: boolean;
+            client_id: string;
+            has_client_secret: boolean;
+            /** @enum {string} */
+            source: "db" | "env" | "none";
+            callback_url: string;
+            /** Format: date-time */
+            updated_at?: string | null;
+        };
+        AdminOAuthSettingsResponse: {
+            google: components["schemas"]["AdminOAuthProviderConfig"];
+            github: components["schemas"]["AdminOAuthProviderConfig"];
+            public_url: string;
+            auto_register: boolean;
+            link_by_verified_email: boolean;
+            allowed_emails: string[];
+            allowed_domains: string[];
+        };
+        AdminOAuthProviderUpdate: {
+            enabled?: boolean;
+            client_id?: string;
+            client_secret?: string;
+            clear_client_secret?: boolean;
+        };
+        AdminOAuthSettingsUpdateRequest: {
+            google?: components["schemas"]["AdminOAuthProviderUpdate"];
+            github?: components["schemas"]["AdminOAuthProviderUpdate"];
+            auto_register?: boolean;
+            link_by_verified_email?: boolean;
+            allowed_emails?: string[];
+            allowed_domains?: string[];
         };
         QRInitResponse: {
             challenge_id: string;
@@ -4161,6 +4239,34 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    postOAuthLinkStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: components["schemas"]["OAuthProvider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OAuthLinkStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Authorization URL to open in browser or system Custom Tab */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthLinkStartResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     unlinkOAuthAccount: {
         parameters: {
             query?: never;
@@ -4958,6 +5064,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getAdminOAuthSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OAuth provider configuration and policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOAuthSettingsResponse"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    updateAdminOAuthSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOAuthSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated OAuth provider configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOAuthSettingsResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

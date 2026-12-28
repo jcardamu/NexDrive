@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -268,13 +269,65 @@ func (h *Handler) DeleteNodeShare(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func isLocalhostBaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func (h *Handler) resolvePublicBaseURL(r *http.Request) string {
+	var cfgBase string
+	if h.Cfg != nil {
+		cfgBase = strings.TrimRight(strings.TrimSpace(h.Cfg.PublicURL), "/")
+	}
+	if cfgBase != "" && !isLocalhostBaseURL(cfgBase) {
+		return cfgBase
+	}
+	if r != nil {
+		host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+		if idx := strings.IndexByte(host, ','); idx >= 0 {
+			host = strings.TrimSpace(host[:idx])
+		}
+		if host == "" {
+			host = strings.TrimSpace(r.Host)
+		}
+		if host != "" {
+			proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+			if idx := strings.IndexByte(proto, ','); idx >= 0 {
+				proto = strings.TrimSpace(proto[:idx])
+			}
+			if proto != "http" && proto != "https" {
+				if r.TLS != nil {
+					proto = "https"
+				} else {
+					proto = "http"
+				}
+			}
+			return proto + "://" + host
+		}
+	}
+	return cfgBase
+}
+
+func (h *Handler) buildPublicLinkURL(r *http.Request, token, nodeName string) string {
+	base := h.resolvePublicBaseURL(r)
+	linkURL := base + "/s/" + token
+	if clean := strings.TrimSpace(nodeName); clean != "" {
+		linkURL += "/" + url.PathEscape(clean)
+	}
+	return linkURL
+}
+
 func (h *Handler) ListNodePublicLinks(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
 	nodeID, ok := parseUUIDParam(w, r, "id")
 	if !ok {
 		return
 	}
-	capab, _, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
+	capab, node, err := h.Perm.CheckNode(r.Context(), u.ID, nodeID)
 	if err != nil {
 		writePermError(w, err)
 		return
@@ -303,7 +356,7 @@ func (h *Handler) ListNodePublicLinks(w http.ResponseWriter, r *http.Request) {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan public link")
 			return
 		}
-		pl.URL = h.Cfg.PublicURL + "/s/" + pl.Token
+		pl.URL = h.buildPublicLinkURL(r, pl.Token, node.Name)
 		items = append(items, pl)
 	}
 	models.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -392,7 +445,7 @@ func (h *Handler) CreateNodePublicLink(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create public link")
 		return
 	}
-	pl.URL = h.Cfg.PublicURL + "/s/" + pl.Token
+	pl.URL = h.buildPublicLinkURL(r, pl.Token, node.Name)
 	h.logActivity(r.Context(), h.Pool, &node.SpaceID, &node.ID, &u.ID, "public_link.created", map[string]any{"permission": req.Permission})
 	h.emitAudit(r.Context(), r, security.SeverityInfo, security.EventPublicShareCreated, &u.ID, "node:"+nodeID.String(), map[string]any{
 		"link_id":      pl.ID.String(),
@@ -411,12 +464,13 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 
 	var cur permissions.PublicLinkRecord
 	var isFolder bool
+	var nodeName string
 	err := h.Pool.QueryRow(r.Context(), `
-		SELECT l.id, l.node_id, l.token, l.created_by, l.permission, l.password_hash, l.expires_at, l.download_count, l.created_at, n.is_folder
+		SELECT l.id, l.node_id, l.token, l.created_by, l.permission, l.password_hash, l.expires_at, l.download_count, l.created_at, n.is_folder, n.name
 		FROM public_links l
 		JOIN nodes n ON n.id = l.node_id
 		WHERE l.id = $1
-	`, linkID).Scan(&cur.ID, &cur.NodeID, &cur.Token, &cur.CreatedBy, &cur.Permission, &cur.PasswordHash, &cur.ExpiresAt, &cur.DownloadCount, &cur.CreatedAt, &isFolder)
+	`, linkID).Scan(&cur.ID, &cur.NodeID, &cur.Token, &cur.CreatedBy, &cur.Permission, &cur.PasswordHash, &cur.ExpiresAt, &cur.DownloadCount, &cur.CreatedAt, &isFolder, &nodeName)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Public link not found")
@@ -508,7 +562,7 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update public link")
 		return
 	}
-	pl.URL = h.Cfg.PublicURL + "/s/" + pl.Token
+	pl.URL = h.buildPublicLinkURL(r, pl.Token, nodeName)
 	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventPermissionChanged, &u.ID, "public_link:"+linkID.String(), map[string]any{
 		"action":       "public_link_updated",
 		"node_id":      cur.NodeID.String(),

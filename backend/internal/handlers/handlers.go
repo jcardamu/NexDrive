@@ -181,6 +181,7 @@ func (h *Handler) Router() http.Handler {
 
 			// Phase 6: OAuth account linking management
 			r.Get("/auth/oauth/accounts", h.ListOAuthAccounts)
+			r.Post("/auth/oauth/{provider}/link-start", h.PostOAuthLinkStart)
 			r.Delete("/auth/oauth/accounts/{provider}", h.UnlinkOAuthAccount)
 
 			// Phase 6: QR login approver actions & 6-digit Security PIN
@@ -213,6 +214,8 @@ func (h *Handler) Router() http.Handler {
 				r.Delete("/users/{id}", h.DeleteAdminUser)
 				r.Get("/settings", h.GetAdminSettings)
 				r.Patch("/settings", h.UpdateAdminSettings)
+				r.Get("/oauth", h.GetAdminOAuthSettings)
+				r.Put("/oauth", h.UpdateAdminOAuthSettings)
 				r.Get("/stats", h.GetAdminStats)
 
 				r.Get("/security/summary", h.GetAdminSecuritySummary)

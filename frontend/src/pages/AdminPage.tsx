@@ -27,6 +27,7 @@ import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { AppShell } from '@/components/layout/AppShell';
 import { Dialog } from '@/components/ui/Dialog';
 import { AdminSecurityTab } from '@/components/admin/AdminSecurityTab';
+import { AdminOAuthSection } from '@/components/admin/AdminOAuthSection';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 import type { User } from '@/types/api';
@@ -761,6 +762,8 @@ export const AdminPage: React.FC = () => {
               </form>
             </section>
           </div>
+
+          <AdminOAuthSection />
 
           {/* Create User Modal */}
           <Dialog

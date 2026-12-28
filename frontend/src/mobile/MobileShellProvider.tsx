@@ -135,13 +135,41 @@ export const MobileShellProvider: React.FC<MobileShellProviderProps> = ({
     return registerDeepLinkHandler((event) => {
       if (event.path.includes('oauth-callback')) {
         void closeSystemBrowser();
+        const linked = event.params.linked;
+        const err = event.params.error;
+        if (linked) {
+          toast.success(`Cuenta de ${linked} vinculada correctamente`);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('nexdrive:oauth-linked', { detail: { provider: linked } })
+            );
+          }
+          return;
+        }
         const code = event.params.exchange_code || event.params.oauth_code;
         if (code && typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('nexdrive:oauth-callback', {
-              detail: { exchange_code: code, error: event.params.error },
+              detail: { exchange_code: code, error: err },
             })
           );
+          return;
+        }
+        if (err) {
+          if (useAuthStore.getState().user) {
+            toast.error(`No se pudo vincular la cuenta externa (${err})`);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('nexdrive:oauth-linked', { detail: { error: err } })
+              );
+            }
+          } else if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('nexdrive:oauth-callback', {
+                detail: { error: err },
+              })
+            );
+          }
         }
       } else if (event.url.startsWith('nexdrive-qr://')) {
         const challengeId = event.params.c || event.params.challenge_id;

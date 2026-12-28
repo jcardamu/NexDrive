@@ -117,6 +117,15 @@ export const SecuritySettingsPage: React.FC = () => {
     }
   }, [searchParams, setSearchParams, queryClient]);
 
+  // Refresh linked accounts after native mobile deep-link callback
+  useEffect(() => {
+    const onOAuthLinked = () => {
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'oauth-accounts'] });
+    };
+    window.addEventListener('nexdrive:oauth-linked', onOAuthLinked);
+    return () => window.removeEventListener('nexdrive:oauth-linked', onOAuthLinked);
+  }, [queryClient]);
+
   // 2FA Setup wizard state
   const [setupSecret, setSetupSecret] = useState<string | null>(null);
   const [setupOtpauthUrl, setSetupOtpauthUrl] = useState<string | null>(null);
@@ -148,7 +157,8 @@ export const SecuritySettingsPage: React.FC = () => {
   const [disabling2FA, setDisabling2FA] = useState(false);
   const [regeneratingCodes, setRegeneratingCodes] = useState(false);
 
-  // OAuth unlinking state
+  // OAuth linking / unlinking state
+  const [linkingProvider, setLinkingProvider] = useState<OAuthProvider | null>(null);
   const [unlinkingProvider, setUnlinkingProvider] = useState<OAuthProvider | null>(null);
 
   // Mobile Security PIN modal state
@@ -1018,8 +1028,27 @@ export const SecuritySettingsPage: React.FC = () => {
               </div>
 
               {visibleOAuthProviders.length === 0 ? (
-                <div className="p-4 rounded-xl border border-dashed bg-muted/20 text-xs text-muted-foreground">
-                  No hay proveedores OAuth externos configurados en este servidor.
+                <div className="p-4 rounded-xl border border-dashed bg-muted/20 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-medium text-foreground">
+                      Google y GitHub todavía no están configurados en este servidor
+                    </p>
+                    <p className="text-muted-foreground">
+                      {user?.role === 'admin'
+                        ? 'Actívalos en unos segundos desde el Panel de Administración introduciendo tu Client ID y Client Secret.'
+                        : 'Pide al administrador que configure las credenciales OAuth2 en el Panel de Administración.'}
+                    </p>
+                  </div>
+                  {user?.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/admin')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 shrink-0"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      Configurar Google / GitHub
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y rounded-xl border overflow-hidden">
@@ -1080,10 +1109,20 @@ export const SecuritySettingsPage: React.FC = () => {
                           isEnabled && (
                             <button
                               type="button"
-                              onClick={() => startOAuthRedirect(provider, 'link')}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent"
+                              disabled={linkingProvider === provider}
+                              onClick={() => {
+                                setLinkingProvider(provider);
+                                void startOAuthRedirect(provider, 'link').finally(() => {
+                                  setLinkingProvider(null);
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50"
                             >
-                              <Link2 className="w-3.5 h-3.5" />
+                              {linkingProvider === provider ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Link2 className="w-3.5 h-3.5" />
+                              )}
                               Vincular
                             </button>
                           )

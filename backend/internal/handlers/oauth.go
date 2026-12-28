@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/config"
@@ -111,20 +112,64 @@ func defaultOAuthEndpoints() map[string]OAuthProviderEndpoints {
 	}
 }
 
-func (h *Handler) oauthProviderConfig(provider string) (clientID, clientSecret string, ep OAuthProviderEndpoints, ok bool) {
+func isUndefinedTableOrColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703")
+}
+
+func (h *Handler) envOAuthCredentials(provider string) (clientID, clientSecret string) {
 	if h.Cfg == nil {
-		return "", "", OAuthProviderEndpoints{}, false
+		return "", ""
 	}
 	switch provider {
 	case "google":
-		clientID = strings.TrimSpace(h.Cfg.OAuthGoogleClientID)
-		clientSecret = strings.TrimSpace(h.Cfg.OAuthGoogleClientSecret)
+		return strings.TrimSpace(h.Cfg.OAuthGoogleClientID), strings.TrimSpace(h.Cfg.OAuthGoogleClientSecret)
 	case "github":
-		clientID = strings.TrimSpace(h.Cfg.OAuthGitHubClientID)
-		clientSecret = strings.TrimSpace(h.Cfg.OAuthGitHubClientSecret)
+		return strings.TrimSpace(h.Cfg.OAuthGitHubClientID), strings.TrimSpace(h.Cfg.OAuthGitHubClientSecret)
 	default:
+		return "", ""
+	}
+}
+
+func (h *Handler) oauthProviderConfig(ctx context.Context, provider string) (clientID, clientSecret string, ep OAuthProviderEndpoints, ok bool) {
+	if provider != "google" && provider != "github" {
 		return "", "", OAuthProviderEndpoints{}, false
 	}
+	envID, envSecret := h.envOAuthCredentials(provider)
+	clientID = envID
+	clientSecret = envSecret
+
+	if h.Pool != nil {
+		var dbEnabled bool
+		var dbClientID string
+		var dbSecretEnc *string
+		err := h.Pool.QueryRow(ctx, `
+			SELECT enabled, client_id, client_secret_enc
+			FROM oauth_provider_settings
+			WHERE provider = $1
+		`, provider).Scan(&dbEnabled, &dbClientID, &dbSecretEnc)
+		if err == nil {
+			if !dbEnabled {
+				return "", "", OAuthProviderEndpoints{}, false
+			}
+			if trimmedID := strings.TrimSpace(dbClientID); trimmedID != "" {
+				clientID = trimmedID
+			}
+			if dbSecretEnc != nil && strings.TrimSpace(*dbSecretEnc) != "" && h.Crypto != nil {
+				if plain, dErr := h.Crypto.DecryptAESGCM(strings.TrimSpace(*dbSecretEnc)); dErr == nil {
+					if dec := strings.TrimSpace(string(plain)); dec != "" {
+						clientSecret = dec
+					}
+				} else {
+					// Corrupt or wrong encryption key; do not silently fall back if a DB secret was set.
+					clientSecret = ""
+				}
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) && !isUndefinedTableOrColumn(err) {
+			return "", "", OAuthProviderEndpoints{}, false
+		}
+	}
+
 	if clientID == "" || clientSecret == "" {
 		return "", "", OAuthProviderEndpoints{}, false
 	}
@@ -142,6 +187,86 @@ func (h *Handler) oauthProviderConfig(provider string) (clientID, clientSecret s
 	return clientID, clientSecret, ep, true
 }
 
+func (h *Handler) enabledOAuthProviders(ctx context.Context) []string {
+	providers := make([]string, 0, 2)
+	for _, p := range []string{"google", "github"} {
+		if _, _, _, ok := h.oauthProviderConfig(ctx, p); ok {
+			providers = append(providers, p)
+		}
+	}
+	return providers
+}
+
+func parseOAuthCSVList(raw string) []string {
+	out := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.ToLower(strings.TrimSpace(part))
+		if item == "" {
+			continue
+		}
+		if _, exists := seen[item]; exists {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+func normalizeOAuthCSVSlice(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, raw := range items {
+		item := strings.ToLower(strings.TrimSpace(raw))
+		if item == "" {
+			continue
+		}
+		if _, exists := seen[item]; exists {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (h *Handler) effectiveOAuthPolicy(ctx context.Context) (autoRegister, linkByVerifiedEmail bool, allowedEmails, allowedDomains []string) {
+	linkByVerifiedEmail = true
+	allowedEmails = []string{}
+	allowedDomains = []string{}
+	if h.Cfg != nil {
+		autoRegister = h.Cfg.OAuthAutoRegister
+		linkByVerifiedEmail = h.Cfg.OAuthLinkByVerifiedEmail
+		allowedEmails = append([]string(nil), h.Cfg.OAuthAllowedEmails...)
+		allowedDomains = append([]string(nil), h.Cfg.OAuthAllowedDomains...)
+	}
+	if h.Pool != nil {
+		var dbAutoReg, dbLinkVerified *bool
+		var dbAllowedEmails, dbAllowedDomains *string
+		err := h.Pool.QueryRow(ctx, `
+			SELECT oauth_auto_register, oauth_link_by_verified_email, oauth_allowed_emails, oauth_allowed_domains
+			FROM system_settings
+			WHERE id = 1
+		`).Scan(&dbAutoReg, &dbLinkVerified, &dbAllowedEmails, &dbAllowedDomains)
+		if err == nil {
+			if dbAutoReg != nil {
+				autoRegister = *dbAutoReg
+			}
+			if dbLinkVerified != nil {
+				linkByVerifiedEmail = *dbLinkVerified
+			}
+			if dbAllowedEmails != nil {
+				allowedEmails = parseOAuthCSVList(*dbAllowedEmails)
+			}
+			if dbAllowedDomains != nil {
+				allowedDomains = parseOAuthCSVList(*dbAllowedDomains)
+			}
+		}
+	}
+	return autoRegister, linkByVerifiedEmail, allowedEmails, allowedDomains
+}
+
 func (h *Handler) oauthCallbackURL(provider string) string {
 	base := ""
 	if h.Cfg != nil {
@@ -150,7 +275,7 @@ func (h *Handler) oauthCallbackURL(provider string) string {
 	return base + "/api/v1/auth/oauth/" + provider + "/callback"
 }
 
-func (h *Handler) resolveOAuthRedirectURI(clientType, requested string) (string, bool) {
+func (h *Handler) resolveOAuthRedirectURI(clientType, mode, requested string) (string, bool) {
 	if clientType == "mobile" {
 		if h.Cfg == nil || !h.Cfg.EnableMobileAPI {
 			return "", false
@@ -166,6 +291,9 @@ func (h *Handler) resolveOAuthRedirectURI(clientType, requested string) (string,
 	base := ""
 	if h.Cfg != nil {
 		base = strings.TrimRight(strings.TrimSpace(h.Cfg.PublicURL), "/")
+	}
+	if mode == "link" {
+		return base + "/settings/security", true
 	}
 	return base + "/login/oauth-callback", true
 }
@@ -198,19 +326,85 @@ func appendQueryParam(rawURL, key, val string) string {
 	return u.String()
 }
 
+func (h *Handler) buildOAuthAuthorizationURL(
+	ctx context.Context,
+	r *http.Request,
+	provider, clientType, mode, linkUserID, requestedRedirectURI string,
+) (authURLStr string, status int, errCode, errMsg string) {
+	clientID, _, ep, ok := h.oauthProviderConfig(ctx, provider)
+	if !ok {
+		return "", http.StatusNotFound, "OAUTH_PROVIDER_DISABLED", "OAuth provider is not configured"
+	}
+	if h.RDB == nil {
+		return "", http.StatusServiceUnavailable, "REDIS_UNAVAILABLE", "OAuth state store is unavailable"
+	}
+
+	redirectURI, ok := h.resolveOAuthRedirectURI(clientType, mode, requestedRedirectURI)
+	if !ok {
+		return "", http.StatusBadRequest, "INVALID_REDIRECT_URI", "redirect_uri is not allowlisted"
+	}
+
+	state, err := generateRandomTokenB64(32)
+	if err != nil {
+		return "", http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate OAuth state"
+	}
+	nonce, err := generateRandomTokenB64(32)
+	if err != nil {
+		return "", http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate OAuth nonce"
+	}
+	verifier, err := generateRandomTokenB64(32)
+	if err != nil {
+		return "", http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate PKCE verifier"
+	}
+	challenge := computePKCEChallengeS256(verifier)
+
+	var browserIDHash string
+	if rawBID := auth.ExtractBrowserID(r); rawBID != "" {
+		browserIDHash = auth.HashToken(rawBID)
+	}
+
+	payload := oauthStatePayload{
+		Provider:      provider,
+		ClientType:    clientType,
+		Mode:          mode,
+		LinkUserID:    linkUserID,
+		RedirectURI:   redirectURI,
+		CodeVerifier:  verifier,
+		Nonce:         nonce,
+		BrowserIDHash: browserIDHash,
+	}
+	rawPayload, _ := json.Marshal(payload)
+	stateKey := oauthStatePrefix + auth.HashToken(state)
+	if err := h.RDB.Set(ctx, stateKey, rawPayload, oauthStateTTL).Err(); err != nil {
+		return "", http.StatusInternalServerError, "REDIS_ERROR", "Failed to persist OAuth state"
+	}
+
+	authURL, err := url.Parse(ep.AuthURL)
+	if err != nil {
+		return "", http.StatusInternalServerError, "CONFIG_ERROR", "Invalid OAuth authorization URL"
+	}
+	q := authURL.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", h.oauthCallbackURL(provider))
+	q.Set("state", state)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	if provider == "google" {
+		q.Set("scope", "openid email profile")
+		q.Set("nonce", nonce)
+		q.Set("access_type", "online")
+		q.Set("prompt", "select_account")
+	} else if provider == "github" {
+		q.Set("scope", "read:user user:email")
+	}
+	authURL.RawQuery = q.Encode()
+	return authURL.String(), http.StatusOK, "", ""
+}
+
 // StartOAuthFlow handles GET /api/v1/auth/oauth/{provider}/start.
 func (h *Handler) StartOAuthFlow(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "provider")))
-	clientID, _, ep, ok := h.oauthProviderConfig(provider)
-	if !ok {
-		models.WriteError(w, http.StatusNotFound, "OAUTH_PROVIDER_DISABLED", "OAuth provider is not configured")
-		return
-	}
-	if h.RDB == nil {
-		models.WriteError(w, http.StatusServiceUnavailable, "REDIS_UNAVAILABLE", "OAuth state store is unavailable")
-		return
-	}
-
 	clientType := h.normalizeClientType(r.URL.Query().Get("client_type"))
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	if mode == "" {
@@ -261,82 +455,45 @@ func (h *Handler) StartOAuthFlow(w http.ResponseWriter, r *http.Request) {
 		linkUserID = uid.String()
 	}
 
-	redirectURI, ok := h.resolveOAuthRedirectURI(clientType, strings.TrimSpace(r.URL.Query().Get("redirect_uri")))
-	if !ok {
-		models.WriteError(w, http.StatusBadRequest, "INVALID_REDIRECT_URI", "redirect_uri is not allowlisted")
+	authURLStr, status, code, msg := h.buildOAuthAuthorizationURL(
+		r.Context(), r, provider, clientType, mode, linkUserID, strings.TrimSpace(r.URL.Query().Get("redirect_uri")),
+	)
+	if code != "" {
+		models.WriteError(w, status, code, msg)
 		return
 	}
+	http.Redirect(w, r, authURLStr, http.StatusFound)
+}
 
-	state, err := generateRandomTokenB64(32)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate OAuth state")
+// PostOAuthLinkStart handles authenticated POST /api/v1/auth/oauth/{provider}/link-start.
+// Returns { auth_url } so Web and native mobile (system browser without cookies/Bearer) can initiate linking safely.
+func (h *Handler) PostOAuthLinkStart(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	provider := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "provider")))
+	var req models.OAuthLinkStartRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := models.DecodeJSON(w, r, &req); err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+			return
+		}
+	}
+	clientType := h.normalizeClientType(req.ClientType)
+	authURLStr, status, code, msg := h.buildOAuthAuthorizationURL(
+		r.Context(), r, provider, clientType, "link", u.ID.String(), strings.TrimSpace(req.RedirectURI),
+	)
+	if code != "" {
+		models.WriteError(w, status, code, msg)
 		return
 	}
-	nonce, err := generateRandomTokenB64(32)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate OAuth nonce")
-		return
-	}
-	verifier, err := generateRandomTokenB64(32)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate PKCE verifier")
-		return
-	}
-	challenge := computePKCEChallengeS256(verifier)
-
-	var browserIDHash string
-	if rawBID := auth.ExtractBrowserID(r); rawBID != "" {
-		browserIDHash = auth.HashToken(rawBID)
-	}
-
-	payload := oauthStatePayload{
-		Provider:      provider,
-		ClientType:    clientType,
-		Mode:          mode,
-		LinkUserID:    linkUserID,
-		RedirectURI:   redirectURI,
-		CodeVerifier:  verifier,
-		Nonce:         nonce,
-		BrowserIDHash: browserIDHash,
-	}
-	rawPayload, _ := json.Marshal(payload)
-	stateKey := oauthStatePrefix + auth.HashToken(state)
-	if err := h.RDB.Set(r.Context(), stateKey, rawPayload, oauthStateTTL).Err(); err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "REDIS_ERROR", "Failed to persist OAuth state")
-		return
-	}
-
-	authURL, err := url.Parse(ep.AuthURL)
-	if err != nil {
-		models.WriteError(w, http.StatusInternalServerError, "CONFIG_ERROR", "Invalid OAuth authorization URL")
-		return
-	}
-	q := authURL.Query()
-	q.Set("response_type", "code")
-	q.Set("client_id", clientID)
-	q.Set("redirect_uri", h.oauthCallbackURL(provider))
-	q.Set("state", state)
-	q.Set("code_challenge", challenge)
-	q.Set("code_challenge_method", "S256")
-	if provider == "google" {
-		q.Set("scope", "openid email profile")
-		q.Set("nonce", nonce)
-		q.Set("access_type", "online")
-		q.Set("prompt", "select_account")
-	} else if provider == "github" {
-		q.Set("scope", "read:user user:email")
-	}
-	authURL.RawQuery = q.Encode()
-
-	http.Redirect(w, r, authURL.String(), http.StatusFound)
+	models.WriteJSON(w, http.StatusOK, models.OAuthLinkStartResponse{AuthURL: authURLStr})
 }
 
 // HandleOAuthCallback handles GET /api/v1/auth/oauth/{provider}/callback.
 func (h *Handler) HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "provider")))
-	fallbackRedirect, _ := h.resolveOAuthRedirectURI("web", "")
+	fallbackRedirect, _ := h.resolveOAuthRedirectURI("web", "login", "")
 
-	clientID, clientSecret, ep, ok := h.oauthProviderConfig(provider)
+	clientID, clientSecret, ep, ok := h.oauthProviderConfig(r.Context(), provider)
 	if !ok {
 		http.Redirect(w, r, appendQueryParam(fallbackRedirect, "error", "provider_disabled"), http.StatusFound)
 		return
@@ -749,8 +906,10 @@ func (h *Handler) resolveOAuthLoginUser(ctx context.Context, r *http.Request, pr
 		return uuid.Nil, err
 	}
 
+	autoRegister, linkByVerifiedEmail, allowedEmails, allowedDomains := h.effectiveOAuthPolicy(ctx)
+
 	// 2. Link by verified email to an existing local account.
-	if h.Cfg != nil && h.Cfg.OAuthLinkByVerifiedEmail {
+	if linkByVerifiedEmail {
 		err = h.Pool.QueryRow(ctx, `
 			SELECT id, is_active FROM users WHERE LOWER(email) = LOWER($1)
 		`, ident.Email).Scan(&uid, &isActive)
@@ -774,7 +933,7 @@ func (h *Handler) resolveOAuthLoginUser(ctx context.Context, r *http.Request, pr
 	}
 
 	// 3. Auto-register / allowlist admission rules.
-	if !isOAuthEmailPermittedForAutoRegister(h.Cfg, ident.Email) {
+	if !isOAuthEmailPermitted(autoRegister, allowedEmails, allowedDomains, ident.Email) {
 		return uuid.Nil, errAccountNotAuthorized
 	}
 
@@ -827,24 +986,21 @@ func (h *Handler) resolveOAuthLoginUser(ctx context.Context, r *http.Request, pr
 	return newUID, nil
 }
 
-func isOAuthEmailPermittedForAutoRegister(cfg *config.Config, email string) bool {
-	if cfg == nil {
-		return false
-	}
+func isOAuthEmailPermitted(autoRegister bool, allowedEmails, allowedDomains []string, email string) bool {
 	norm := strings.ToLower(strings.TrimSpace(email))
 	if norm == "" {
 		return false
 	}
-	hasAllowlist := len(cfg.OAuthAllowedEmails) > 0 || len(cfg.OAuthAllowedDomains) > 0
+	hasAllowlist := len(allowedEmails) > 0 || len(allowedDomains) > 0
 	if hasAllowlist {
-		for _, allowed := range cfg.OAuthAllowedEmails {
+		for _, allowed := range allowedEmails {
 			if strings.EqualFold(norm, allowed) {
 				return true
 			}
 		}
 		if at := strings.LastIndexByte(norm, '@'); at >= 0 && at+1 < len(norm) {
 			domain := norm[at+1:]
-			for _, d := range cfg.OAuthAllowedDomains {
+			for _, d := range allowedDomains {
 				cleanDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "@")
 				if domain == cleanDomain {
 					return true
@@ -853,7 +1009,271 @@ func isOAuthEmailPermittedForAutoRegister(cfg *config.Config, email string) bool
 		}
 		return false
 	}
-	return cfg.OAuthAutoRegister
+	return autoRegister
+}
+
+func isOAuthEmailPermittedForAutoRegister(cfg *config.Config, email string) bool {
+	if cfg == nil {
+		return false
+	}
+	return isOAuthEmailPermitted(cfg.OAuthAutoRegister, cfg.OAuthAllowedEmails, cfg.OAuthAllowedDomains, email)
+}
+
+func (h *Handler) buildAdminOAuthProviderConfig(ctx context.Context, provider string) (models.AdminOAuthProviderConfig, error) {
+	envID, envSecret := h.envOAuthCredentials(provider)
+	cfgOut := models.AdminOAuthProviderConfig{
+		Provider:    provider,
+		CallbackURL: h.oauthCallbackURL(provider),
+		Source:      "none",
+	}
+
+	var dbFound bool
+	var dbEnabled bool
+	var dbClientID string
+	var dbSecretEnc *string
+	var dbUpdatedAt time.Time
+	if h.Pool != nil {
+		err := h.Pool.QueryRow(ctx, `
+			SELECT enabled, client_id, client_secret_enc, updated_at
+			FROM oauth_provider_settings
+			WHERE provider = $1
+		`, provider).Scan(&dbEnabled, &dbClientID, &dbSecretEnc, &dbUpdatedAt)
+		if err == nil {
+			dbFound = true
+		} else if !errors.Is(err, pgx.ErrNoRows) && !isUndefinedTableOrColumn(err) {
+			return cfgOut, err
+		}
+	}
+
+	if dbFound {
+		cfgOut.Source = "db"
+		cfgOut.Enabled = dbEnabled
+		t := dbUpdatedAt
+		cfgOut.UpdatedAt = &t
+		if trimmedID := strings.TrimSpace(dbClientID); trimmedID != "" {
+			cfgOut.ClientID = trimmedID
+		} else {
+			cfgOut.ClientID = envID
+		}
+		hasDBSecret := dbSecretEnc != nil && strings.TrimSpace(*dbSecretEnc) != ""
+		cfgOut.HasClientSecret = hasDBSecret || envSecret != ""
+		cfgOut.Configured = cfgOut.ClientID != "" && cfgOut.HasClientSecret
+		return cfgOut, nil
+	}
+
+	if envID != "" || envSecret != "" {
+		cfgOut.Source = "env"
+		cfgOut.ClientID = envID
+		cfgOut.HasClientSecret = envSecret != ""
+		cfgOut.Configured = envID != "" && envSecret != ""
+		cfgOut.Enabled = cfgOut.Configured
+	}
+	return cfgOut, nil
+}
+
+func (h *Handler) loadAdminOAuthSettingsResponse(ctx context.Context) (models.AdminOAuthSettingsResponse, error) {
+	googleCfg, err := h.buildAdminOAuthProviderConfig(ctx, "google")
+	if err != nil {
+		return models.AdminOAuthSettingsResponse{}, err
+	}
+	githubCfg, err := h.buildAdminOAuthProviderConfig(ctx, "github")
+	if err != nil {
+		return models.AdminOAuthSettingsResponse{}, err
+	}
+	autoReg, linkVerified, allowedEmails, allowedDomains := h.effectiveOAuthPolicy(ctx)
+	publicURL := ""
+	if h.Cfg != nil {
+		publicURL = strings.TrimRight(strings.TrimSpace(h.Cfg.OAuthCallbackBaseURL()), "/")
+	}
+	return models.AdminOAuthSettingsResponse{
+		Google:              googleCfg,
+		GitHub:              githubCfg,
+		PublicURL:           publicURL,
+		AutoRegister:        autoReg,
+		LinkByVerifiedEmail: linkVerified,
+		AllowedEmails:       allowedEmails,
+		AllowedDomains:      allowedDomains,
+	}, nil
+}
+
+// GetAdminOAuthSettings handles GET /api/v1/admin/oauth.
+// Never returns plaintext client secrets.
+func (h *Handler) GetAdminOAuthSettings(w http.ResponseWriter, r *http.Request) {
+	resp, err := h.loadAdminOAuthSettingsResponse(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load OAuth settings")
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) applyAdminOAuthProviderUpdate(ctx context.Context, provider string, upd *models.AdminOAuthProviderUpdate) error {
+	if upd == nil {
+		return nil
+	}
+	envID, envSecret := h.envOAuthCredentials(provider)
+
+	var enabled bool
+	var clientID string
+	var secretEnc *string
+
+	err := h.Pool.QueryRow(ctx, `
+		SELECT enabled, client_id, client_secret_enc
+		FROM oauth_provider_settings
+		WHERE provider = $1
+	`, provider).Scan(&enabled, &clientID, &secretEnc)
+	if errors.Is(err, pgx.ErrNoRows) {
+		clientID = envID
+		enabled = envID != "" && envSecret != ""
+	} else if err != nil {
+		return err
+	}
+
+	if upd.Enabled != nil {
+		enabled = *upd.Enabled
+	}
+	if upd.ClientID != nil {
+		clientID = strings.TrimSpace(*upd.ClientID)
+	}
+	if upd.ClearClientSecret {
+		secretEnc = nil
+	} else if upd.ClientSecret != nil {
+		trimmed := strings.TrimSpace(*upd.ClientSecret)
+		if trimmed != "" {
+			if h.Crypto == nil {
+				return errors.New("encryption service unavailable")
+			}
+			enc, encErr := h.Crypto.EncryptAESGCM([]byte(trimmed))
+			if encErr != nil {
+				return encErr
+			}
+			secretEnc = &enc
+		}
+	}
+
+	effectiveID := clientID
+	if effectiveID == "" {
+		effectiveID = envID
+	}
+	hasEffectiveSecret := (secretEnc != nil && strings.TrimSpace(*secretEnc) != "") || (!upd.ClearClientSecret && envSecret != "")
+	if enabled && (effectiveID == "" || !hasEffectiveSecret) {
+		return fmt.Errorf("validation:%s requires both client_id and client_secret to be enabled", provider)
+	}
+
+	_, err = h.Pool.Exec(ctx, `
+		INSERT INTO oauth_provider_settings (provider, enabled, client_id, client_secret_enc, updated_at)
+		VALUES ($1, $2, $3, $4, NOW())
+		ON CONFLICT (provider) DO UPDATE
+		SET enabled = EXCLUDED.enabled,
+		    client_id = EXCLUDED.client_id,
+		    client_secret_enc = EXCLUDED.client_secret_enc,
+		    updated_at = NOW()
+	`, provider, enabled, clientID, secretEnc)
+	return err
+}
+
+// UpdateAdminOAuthSettings handles PUT /api/v1/admin/oauth (admin + Sudo Mode required).
+func (h *Handler) UpdateAdminOAuthSettings(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	sudoOK, err := h.requireSudoMode(r.Context(), actor.SessionID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to verify sudo state")
+		return
+	}
+	if !sudoOK {
+		models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Recent password or 2FA verification (Sudo Mode) is required")
+		return
+	}
+
+	var req models.AdminOAuthSettingsUpdateRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+
+	updatedProviders := make([]string, 0, 2)
+	if req.Google != nil {
+		if err := h.applyAdminOAuthProviderUpdate(r.Context(), "google", req.Google); err != nil {
+			if strings.HasPrefix(err.Error(), "validation:") {
+				models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", strings.TrimPrefix(err.Error(), "validation:"))
+				return
+			}
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save Google OAuth settings")
+			return
+		}
+		updatedProviders = append(updatedProviders, "google")
+	}
+	if req.GitHub != nil {
+		if err := h.applyAdminOAuthProviderUpdate(r.Context(), "github", req.GitHub); err != nil {
+			if strings.HasPrefix(err.Error(), "validation:") {
+				models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", strings.TrimPrefix(err.Error(), "validation:"))
+				return
+			}
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save GitHub OAuth settings")
+			return
+		}
+		updatedProviders = append(updatedProviders, "github")
+	}
+
+	if req.AutoRegister != nil || req.LinkByVerifiedEmail != nil || req.AllowedEmails != nil || req.AllowedDomains != nil {
+		var dbAutoReg, dbLinkVerified *bool
+		var dbAllowedEmails, dbAllowedDomains *string
+		_ = h.Pool.QueryRow(r.Context(), `
+			SELECT oauth_auto_register, oauth_link_by_verified_email, oauth_allowed_emails, oauth_allowed_domains
+			FROM system_settings
+			WHERE id = 1
+		`).Scan(&dbAutoReg, &dbLinkVerified, &dbAllowedEmails, &dbAllowedDomains)
+
+		if req.AutoRegister != nil {
+			v := *req.AutoRegister
+			dbAutoReg = &v
+		}
+		if req.LinkByVerifiedEmail != nil {
+			v := *req.LinkByVerifiedEmail
+			dbLinkVerified = &v
+		}
+		if req.AllowedEmails != nil {
+			joined := strings.Join(normalizeOAuthCSVSlice(*req.AllowedEmails), ",")
+			dbAllowedEmails = &joined
+		}
+		if req.AllowedDomains != nil {
+			cleaned := make([]string, 0, len(*req.AllowedDomains))
+			for _, d := range *req.AllowedDomains {
+				cleaned = append(cleaned, strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "@"))
+			}
+			joined := strings.Join(normalizeOAuthCSVSlice(cleaned), ",")
+			dbAllowedDomains = &joined
+		}
+
+		if _, err := h.Pool.Exec(r.Context(), `
+			UPDATE system_settings
+			SET oauth_auto_register = $1,
+			    oauth_link_by_verified_email = $2,
+			    oauth_allowed_emails = $3,
+			    oauth_allowed_domains = $4,
+			    updated_at = NOW()
+			WHERE id = 1
+		`, dbAutoReg, dbLinkVerified, dbAllowedEmails, dbAllowedDomains); err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save OAuth policy settings")
+			return
+		}
+	}
+
+	resp, err := h.loadAdminOAuthSettingsResponse(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to reload OAuth settings")
+		return
+	}
+
+	h.emitAudit(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "oauth_settings", map[string]any{
+		"action":                 "update_oauth_settings",
+		"updated_providers":      updatedProviders,
+		"google_enabled":         resp.Google.Enabled,
+		"github_enabled":         resp.GitHub.Enabled,
+		"auto_register":          resp.AutoRegister,
+		"link_by_verified_email": resp.LinkByVerifiedEmail,
+	})
+	models.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) linkOAuthAccount(ctx context.Context, userID uuid.UUID, provider string, ident oauthIdentity) error {

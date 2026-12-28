@@ -50,6 +50,11 @@ export type OAuthExchangeRequest = components['schemas']['OAuthExchangeRequest']
 };
 export type OAuthAccount = components['schemas']['OAuthAccount'];
 export type OAuthAccountsResponse = components['schemas']['OAuthAccountsResponse'];
+export type OAuthLinkStartResponse = components['schemas']['OAuthLinkStartResponse'];
+export type AdminOAuthProviderConfig = components['schemas']['AdminOAuthProviderConfig'];
+export type AdminOAuthSettings = components['schemas']['AdminOAuthSettingsResponse'];
+export type AdminOAuthProviderUpdate = components['schemas']['AdminOAuthProviderUpdate'];
+export type AdminOAuthSettingsUpdateRequest = components['schemas']['AdminOAuthSettingsUpdateRequest'];
 export type QRInitResponse = components['schemas']['QRInitResponse'];
 export type QRScanRequest = components['schemas']['QRScanRequest'];
 export type QRScanResponse = components['schemas']['QRScanResponse'];

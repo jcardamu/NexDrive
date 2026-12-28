@@ -57,9 +57,12 @@ import type {
   NodeListResponse,
   NodeShare,
   NodeVersion,
+  AdminOAuthSettings,
+  AdminOAuthSettingsUpdateRequest,
   OAuthAccountsResponse,
   OAuthExchangeRequest,
   OAuthExchangeResult,
+  OAuthLinkStartResponse,
   OAuthProvider,
   OfficeEditorConfigResponse,
   OfficeForceSaveResponse,
@@ -336,7 +339,7 @@ const SKIP_REFRESH_PATHS = [
   '/auth/2fa/setup',
   '/auth/2fa/confirm',
   '/auth/biometric/login',
-  '/auth/oauth/',
+  '/auth/oauth/exchange',
   '/auth/qr/',
   '/auth/password/forgot',
   '/auth/password/reset',
@@ -740,6 +743,20 @@ export const api = {
     });
   },
   listOAuthAccounts: () => apiRequest<OAuthAccountsResponse>('/auth/oauth/accounts'),
+  postOAuthLinkStart: (
+    provider: OAuthProvider,
+    body?: { client_type?: 'web' | 'mobile'; redirect_uri?: string }
+  ) =>
+    apiRequest<OAuthLinkStartResponse>(
+      `/auth/oauth/${encodeURIComponent(provider)}/link-start`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          client_type: body?.client_type ?? (isNativeApp() ? 'mobile' : 'web'),
+          ...(body?.redirect_uri ? { redirect_uri: body.redirect_uri } : {}),
+        }),
+      }
+    ),
   unlinkOAuthAccount: (provider: OAuthProvider) =>
     apiRequest<void>(`/auth/oauth/accounts/${encodeURIComponent(provider)}`, {
       method: 'DELETE',
@@ -877,6 +894,12 @@ export const api = {
   updateAdminSettings: (body: UpdateSystemSettingsRequest) =>
     apiRequest<SystemSettings>('/admin/settings', {
       method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getAdminOAuthSettings: () => apiRequest<AdminOAuthSettings>('/admin/oauth'),
+  updateAdminOAuthSettings: (body: AdminOAuthSettingsUpdateRequest) =>
+    apiRequest<AdminOAuthSettings>('/admin/oauth', {
+      method: 'PUT',
       body: JSON.stringify(body),
     }),
   getAdminStats: () => apiRequest<AdminStats>('/admin/stats'),

@@ -903,3 +903,50 @@ type ArchiveExtractRequest struct {
 	TargetSpaceID  *uuid.UUID `json:"target_space_id"`
 	TargetParentID *uuid.UUID `json:"target_parent_id"`
 }
+
+// Phase 7B: DB-backed Admin OAuth2 Settings & Authenticated Link-Start
+type OAuthLinkStartRequest struct {
+	ClientType  string `json:"client_type,omitempty"`
+	RedirectURI string `json:"redirect_uri,omitempty"`
+}
+
+type OAuthLinkStartResponse struct {
+	AuthURL string `json:"auth_url"`
+}
+
+type AdminOAuthProviderConfig struct {
+	Provider        string     `json:"provider"`
+	Enabled         bool       `json:"enabled"`
+	Configured      bool       `json:"configured"`
+	ClientID        string     `json:"client_id"`
+	HasClientSecret bool       `json:"has_client_secret"`
+	Source          string     `json:"source"`
+	CallbackURL     string     `json:"callback_url"`
+	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
+}
+
+type AdminOAuthSettingsResponse struct {
+	Google              AdminOAuthProviderConfig `json:"google"`
+	GitHub              AdminOAuthProviderConfig `json:"github"`
+	PublicURL           string                   `json:"public_url"`
+	AutoRegister        bool                     `json:"auto_register"`
+	LinkByVerifiedEmail bool                     `json:"link_by_verified_email"`
+	AllowedEmails       []string                 `json:"allowed_emails"`
+	AllowedDomains      []string                 `json:"allowed_domains"`
+}
+
+type AdminOAuthProviderUpdate struct {
+	Enabled           *bool   `json:"enabled,omitempty"`
+	ClientID          *string `json:"client_id,omitempty"`
+	ClientSecret      *string `json:"client_secret,omitempty"`
+	ClearClientSecret bool    `json:"clear_client_secret,omitempty"`
+}
+
+type AdminOAuthSettingsUpdateRequest struct {
+	Google              *AdminOAuthProviderUpdate `json:"google,omitempty"`
+	GitHub              *AdminOAuthProviderUpdate `json:"github,omitempty"`
+	AutoRegister        *bool                     `json:"auto_register,omitempty"`
+	LinkByVerifiedEmail *bool                     `json:"link_by_verified_email,omitempty"`
+	AllowedEmails       *[]string                 `json:"allowed_emails,omitempty"`
+	AllowedDomains      *[]string                 `json:"allowed_domains,omitempty"`
+}

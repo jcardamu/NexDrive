@@ -292,6 +292,7 @@ export const App: React.FC = () => {
           <Suspense fallback={<PageFallback />}>
             <Routes>
             <Route path="/s/:token" element={<PublicSharePage />} />
+            <Route path="/s/:token/*" element={<PublicSharePage />} />
             <Route
               path="/setup"
               element={

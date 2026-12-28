@@ -52,14 +52,13 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 
 	converterEnabled := h.Cfg != nil && h.Cfg.GotenbergURL != ""
 	antivirusEnabled := h.Cfg != nil && h.Cfg.EnableAntivirus
-	oauthProviders := []string{}
+	oauthProviders := h.enabledOAuthProviders(r.Context())
 	require2FAAll := false
 	mfaTrustDays := 7
 	qrLoginEnabled := true
 	smtpConfigured := false
 	mobileAPIEnabled := true
 	if h.Cfg != nil {
-		oauthProviders = h.Cfg.EnabledOAuthProviders()
 		require2FAAll = h.Cfg.Require2FAAllUsers
 		mfaTrustDays = h.Cfg.MFATrustDays
 		qrLoginEnabled = h.Cfg.QRLoginEnabled
