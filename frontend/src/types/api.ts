@@ -283,7 +283,7 @@ export interface JobResultJson {
 export type DriveView = 'files' | 'recent' | 'starred' | 'shared_with_me' | 'trash';
 export type SortField = 'name' | 'size' | 'updated_at' | 'created_at' | 'type';
 export type SortOrder = 'asc' | 'desc';
-export type SearchFileType = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'archive' | 'code';
+export type SearchFileType = 'all' | 'folder' | 'image' | 'pdf' | 'video' | 'audio' | 'document' | 'archive' | 'code';
 
 export interface SseNodeEvent {
   event: 'node.created' | 'node.updated' | 'node.deleted';

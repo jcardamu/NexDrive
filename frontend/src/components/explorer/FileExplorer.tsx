@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   Eye,
+  Filter,
   FileSpreadsheet,
   FolderArchive,
   FolderInput,
@@ -63,6 +64,13 @@ import {
   isSupportedArchive,
 } from '@/lib/convertHelpers';
 import { extractFilesFromDataTransfer, type TraversedFile } from '@/lib/uploadTraversal';
+import { ExplorerFilterBar } from './ExplorerFilterBar';
+import {
+  EMPTY_EXPLORER_FILTERS,
+  hasActiveExplorerFilters,
+  matchesExplorerFilters,
+  type ExplorerFilterState,
+} from '@/lib/explorerFilters';
 import { pluginRegistry, type PluginContext } from '@/plugins';
 import { useAuthStore } from '@/stores/authStore';
 import {
@@ -140,14 +148,6 @@ function formatParentPath(path?: string | null): string {
   return path.replace(/^My Drive(?=\/|$)/, 'Mi Unidad');
 }
 
-const SEARCH_OPERATORS = [
-  { key: 'tipo:pdf', label: 'tipo:pdf' },
-  { key: 'tipo:imagen', label: 'tipo:imagen' },
-  { key: 'tamaño:>10MB', label: 'tamaño:>10MB' },
-  { key: 'carpeta:', label: 'carpeta:' },
-  { key: 'etiqueta:', label: 'etiqueta:' },
-] as const;
-
 const TAG_PALETTE = ['#2563eb', '#16a34a', '#e11d48', '#d97706', '#7c3aed', '#0891b2'];
 
 interface FileExplorerProps {
@@ -215,7 +215,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [previewMode, setPreviewMode] = useState<'view' | 'edit'>('view');
   const [previewExifOpen, setPreviewExifOpen] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
-  const [quickFilterText, setQuickFilterText] = useState('');
+  const [filters, setFilters] = useState<ExplorerFilterState>(EMPTY_EXPLORER_FILTERS);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [newTagName, setNewTagName] = useState('');
 
@@ -306,10 +306,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     staleTime: 60_000,
   });
   const allTags = useMemo(() => tagsQuery.data?.items ?? [], [tagsQuery.data]);
-  const activeTagObj = useMemo(
-    () => (activeTagId ? allTags.find((t) => t.id === activeTagId) ?? null : null),
-    [allTags, activeTagId]
-  );
 
   const rawItems = useMemo(() => {
     const pages = nodesQuery.data?.pages ?? [];
@@ -328,43 +324,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     return merged;
   }, [nodesQuery.data]);
 
-  const items = useMemo(() => {
-    let list = rawItems;
-    if (activeTagId) {
-      list = list.filter((n) => (n.tags ?? []).some((t) => t.id === activeTagId));
-    }
-    const q = quickFilterText.trim().toLowerCase();
-    if (q) {
-      const tokens = q.split(/\s+/);
-      list = list.filter((n) => {
-        for (const tok of tokens) {
-          if (tok === 'tipo:pdf') {
-            if (n.is_folder || (!n.name.toLowerCase().endsWith('.pdf') && n.mime_type !== 'application/pdf')) return false;
-          } else if (tok === 'tipo:imagen' || tok === 'tipo:image') {
-            if (getFileCategory(n.mime_type, n.name, n.is_folder) !== 'image') return false;
-          } else if (tok.startsWith('tamaño:>')) {
-            const num = Number.parseFloat(tok.slice('tamaño:>'.length));
-            if (Number.isFinite(num)) {
-              const bytes = tok.endsWith('kb') ? num * 1024 : num * 1024 * 1024;
-              if (n.size_bytes < bytes) return false;
-            }
-          } else if (tok.startsWith('carpeta:')) {
-            const f = tok.slice('carpeta:'.length);
-            if (f && !(n.parent_path || '').toLowerCase().includes(f)) return false;
-          } else if (tok.startsWith('etiqueta:')) {
-            const tg = tok.slice('etiqueta:'.length);
-            if (tg && !(n.tags ?? []).some((t) => t.name.toLowerCase().includes(tg))) return false;
-          } else {
-            if (!n.name.toLowerCase().includes(tok)) return false;
-          }
-        }
-        return true;
-      });
-    }
-    return list;
-  }, [rawItems, activeTagId, quickFilterText]);
+  const filtersActive = hasActiveExplorerFilters(filters, activeTagId);
 
-  const showParentPath = view === 'recent' || view === 'starred' || view === 'shared_with_me' || Boolean(quickFilterText.trim());
+  const items = useMemo(() => {
+    if (!filtersActive) return rawItems;
+    return rawItems.filter((n) => matchesExplorerFilters(n, filters, activeTagId));
+  }, [rawItems, filters, activeTagId, filtersActive]);
+
+  const showParentPath =
+    view === 'recent' || view === 'starred' || view === 'shared_with_me' || filtersActive;
   const totalItems =
     nodesQuery.data?.pages[nodesQuery.data.pages.length - 1]?.pagination.total ??
     items.length;
@@ -383,11 +351,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     [processorsQuery.data]
   );
 
-  // Reset selection when navigating
+  // Reset selection & transient text filter when navigating
   useEffect(() => {
     setSelectedIds(new Set());
     setLastSelectedIdx(null);
     setContextMenu(null);
+    setFilters((prev) => (prev.text ? { ...prev, text: '' } : prev));
   }, [view, spaceId, parentId]);
 
   useLayoutEffect(() => {
@@ -1228,57 +1197,23 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           </div>
         </div>
 
-        {/* Quick Filter & Search Operator Chips */}
-        <div className="px-3 sm:px-5 py-1.5 border-b bg-card/20 flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-[11px]">
-          {activeTagId && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary/15 text-primary font-medium shrink-0">
-              <TagIcon className="w-3 h-3" />
-              {activeTagObj?.name ?? 'Etiqueta'}
-              {onClearTagFilter && (
-                <button
-                  type="button"
-                  onClick={onClearTagFilter}
-                  className="hover:opacity-70"
-                  aria-label="Quitar filtro de etiqueta"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </span>
-          )}
-          <input
-            type="text"
-            value={quickFilterText}
-            onChange={(e) => setQuickFilterText(e.target.value)}
-            placeholder="Filtrar vista (ej: tipo:pdf, tamaño:>10MB)..."
-            className="min-w-[180px] max-w-xs flex-1 rounded-lg border bg-background px-2.5 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-primary"
-          />
-          <div className="flex items-center gap-1 shrink-0">
-            {SEARCH_OPERATORS.map((op) => (
-              <button
-                key={op.key}
-                type="button"
-                onClick={() =>
-                  setQuickFilterText((prev) =>
-                    prev.includes(op.key) ? prev : `${prev ? `${prev.trim()} ` : ''}${op.key}`
-                  )
-                }
-                className="px-2 py-0.5 rounded-full border bg-background hover:bg-accent text-muted-foreground hover:text-foreground whitespace-nowrap transition-colors"
-              >
-                {op.label}
-              </button>
-            ))}
-            {quickFilterText && (
-              <button
-                type="button"
-                onClick={() => setQuickFilterText('')}
-                className="px-2 py-0.5 rounded-full text-destructive hover:bg-destructive/10 whitespace-nowrap"
-              >
-                Limpiar
-              </button>
-            )}
-          </div>
-        </div>
+        {/* Visual Filter Bar (no cryptic operators) */}
+        <ExplorerFilterBar
+          filters={filters}
+          onChange={setFilters}
+          rawItems={rawItems}
+          filteredCount={items.length}
+          tags={allTags}
+          activeTagId={activeTagId}
+          onClearActiveTag={onClearTagFilter}
+          sort={sort}
+          order={order}
+          onSortChange={(nextSort, nextOrder) => {
+            setSort(nextSort);
+            setOrder(nextOrder);
+          }}
+          view={view}
+        />
 
         {/* Dynamic Contextual Selection Toolbar (single-row with Más dropdown on desktop) */}
         {selectedNodes.length > 0 && (
@@ -1538,6 +1473,32 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               <Loader2 className="w-5 h-5 animate-spin" /> Cargando archivos...
             </div>
           ) : items.length === 0 ? (
+            rawItems.length > 0 && filtersActive ? (
+              <div className="h-72 flex flex-col items-center justify-center text-center gap-3 text-muted-foreground">
+                <div className="w-14 h-14 rounded-2xl bg-muted/60 flex items-center justify-center">
+                  <Filter className="w-7 h-7 opacity-60" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-foreground">
+                    Ningún elemento coincide con los filtros activos
+                  </p>
+                  <p className="text-xs">
+                    Prueba a quitar alguno de los filtros o limpia la selección para ver los {rawItems.length} elemento(s).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilters(EMPTY_EXPLORER_FILTERS);
+                    if (activeTagId && onClearTagFilter) onClearTagFilter();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 transition-opacity"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Limpiar filtros
+                </button>
+              </div>
+            ) : (
             <div className="h-72 flex flex-col items-center justify-center text-center gap-3 text-muted-foreground">
               <div className="w-14 h-14 rounded-2xl bg-muted/60 flex items-center justify-center">
                 <UploadCloud className="w-7 h-7 opacity-60" />
@@ -1559,6 +1520,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 )}
               </div>
             </div>
+            )
           ) : layout === 'grid' ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3.5">
               {items.map((node, idx) => {
