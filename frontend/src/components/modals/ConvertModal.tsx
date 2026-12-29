@@ -14,6 +14,7 @@ import {
   areAllImageNodes,
   findFormatRule,
   getCommonTargetFormats,
+  getSourceFormat,
 } from '@/lib/convertHelpers';
 import { Dialog } from '@/components/ui/Dialog';
 import { DestinationModal } from '@/components/modals/DestinationModal';
@@ -79,6 +80,62 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
   const [bitrate, setBitrate] = useState('192k');
   const [submitting, setSubmitting] = useState(false);
 
+  const sourceFormat = useMemo(
+    () => (nodes.length === 1 ? getSourceFormat(nodes[0]) : ''),
+    [nodes]
+  );
+
+  const hasOptimizationChanges = useMemo(() => {
+    const primaryCat = nodes[0] ? findFormatRule(nodes[0], formats)?.category ?? 'image' : 'image';
+    if (primaryCat === 'image') {
+      return quality !== 85 || width.trim() !== '' || height.trim() !== '' || stripExif;
+    }
+    if (primaryCat === 'pdf') {
+      return dpi !== 150 || pageRange.trim() !== '';
+    }
+    if (primaryCat === 'video') {
+      return resolution !== 'original' || crf !== 23 || removeAudio || startTime.trim() !== '' || endTime.trim() !== '';
+    }
+    if (primaryCat === 'audio') {
+      return bitrate !== '192k' || startTime.trim() !== '' || endTime.trim() !== '';
+    }
+    return false;
+  }, [nodes, formats, quality, width, height, stripExif, dpi, pageRange, resolution, crf, removeAudio, startTime, endTime, bitrate]);
+
+  const pickPreferredTarget = useMemo(() => {
+    return (src: string, targets: string[]): string => {
+      if (targets.length === 0) return '';
+      const norm = src.toLowerCase();
+      const prefs: Record<string, string[]> = {
+        png: ['webp', 'jpg', 'jpeg', 'pdf'],
+        jpg: ['webp', 'png', 'pdf'],
+        jpeg: ['webp', 'png', 'pdf'],
+        webp: ['png', 'jpg', 'jpeg', 'pdf'],
+        gif: ['mp4', 'webp', 'png'],
+        docx: ['pdf', 'odt', 'txt', 'md'],
+        doc: ['pdf', 'docx', 'odt'],
+        xlsx: ['pdf', 'csv', 'ods'],
+        pptx: ['pdf', 'odp'],
+        pdf: ['docx', 'png', 'jpg', 'webp'],
+      };
+      for (const p of prefs[norm] ?? []) {
+        if (targets.includes(p)) return p;
+      }
+      const alt = targets.find((t) => {
+        const tn = t.toLowerCase();
+        return tn !== norm && !(norm === 'jpg' && tn === 'jpeg') && !(norm === 'jpeg' && tn === 'jpg');
+      });
+      return alt ?? targets[0];
+    };
+  }, []);
+
+  const isSameFormat = (fmt: string): boolean => {
+    if (!sourceFormat || nodes.length !== 1) return false;
+    const f = fmt.toLowerCase();
+    const s = sourceFormat.toLowerCase();
+    return f === s || (s === 'jpg' && f === 'jpeg') || (s === 'jpeg' && f === 'jpg');
+  };
+
   useEffect(() => {
     if (!open) return;
     setMergeImagesToPdf(initialMergeImagesToPdf);
@@ -88,6 +145,18 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
     setTargetSpaceId(currentSpaceId ?? nodes[0]?.space_id ?? null);
     setTargetParentId(currentParentId ?? nodes[0]?.parent_id ?? null);
     setAdvancedOpen(false);
+    setQuality(85);
+    setWidth('');
+    setHeight('');
+    setStripExif(false);
+    setDpi(150);
+    setPageRange('');
+    setResolution('original');
+    setCrf(23);
+    setRemoveAudio(false);
+    setStartTime('');
+    setEndTime('');
+    setBitrate('192k');
   }, [open, initialMergeImagesToPdf, currentSpaceId, currentParentId, nodes]);
 
   useEffect(() => {
@@ -96,10 +165,15 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
       setTargetFormat('pdf');
       return;
     }
-    if (availableTargets.length > 0 && !availableTargets.includes(targetFormat)) {
-      setTargetFormat(availableTargets[0]);
+    if (availableTargets.length === 0) return;
+    const currentIsInvalid =
+      !availableTargets.includes(targetFormat) ||
+      (!hasOptimizationChanges && isSameFormat(targetFormat));
+    if (currentIsInvalid) {
+      setTargetFormat(pickPreferredTarget(sourceFormat, availableTargets));
     }
-  }, [open, availableTargets, initialMergeImagesToPdf, targetFormat]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, availableTargets, initialMergeImagesToPdf, sourceFormat, hasOptimizationChanges]);
 
   const primaryRule = useMemo(
     () => (nodes[0] ? findFormatRule(nodes[0], formats) : undefined),
@@ -202,21 +276,37 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
             <div className="space-y-1.5">
               <label className="font-medium">Formato de destino</label>
               <div className="flex flex-wrap gap-1.5">
-                {availableTargets.map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => setTargetFormat(fmt)}
-                    className={`px-3 py-1.5 rounded-lg border font-semibold uppercase tracking-wide transition-colors ${
-                      targetFormat === fmt
-                        ? 'bg-primary text-primary-foreground border-primary'
-                        : 'hover:bg-accent'
-                    }`}
-                  >
-                    {fmt}
-                  </button>
-                ))}
+                {availableTargets.map((fmt) => {
+                  const sameDisabled = isSameFormat(fmt) && !hasOptimizationChanges;
+                  return (
+                    <button
+                      key={fmt}
+                      type="button"
+                      disabled={sameDisabled}
+                      title={
+                        sameDisabled
+                          ? 'Mismo formato que el original. Cambia calidad, resolución o compresión en Opciones avanzadas para re-codificar.'
+                          : undefined
+                      }
+                      onClick={() => setTargetFormat(fmt)}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold uppercase tracking-wide transition-colors ${
+                        sameDisabled
+                          ? 'opacity-40 cursor-not-allowed bg-muted text-muted-foreground'
+                          : targetFormat === fmt
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'hover:bg-accent'
+                      }`}
+                    >
+                      {fmt}
+                    </button>
+                  );
+                })}
               </div>
+              {nodes.length === 1 && availableTargets.some((f) => isSameFormat(f)) && !hasOptimizationChanges && (
+                <p className="text-[11px] text-muted-foreground">
+                  El mismo formato está deshabilitado hasta que ajustes calidad, resolución o compresión en Opciones avanzadas.
+                </p>
+              )}
               {primaryRule && (
                 <p className="text-[11px] text-muted-foreground">
                   Motor: <span className="font-medium">{primaryRule.engine}</span>
@@ -556,7 +646,7 @@ export const ConvertModal: React.FC<ConvertModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={submitting || !targetFormat}
+                disabled={submitting || !targetFormat || (isSameFormat(targetFormat) && !hasOptimizationChanges)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
               >
                 {submitting ? (

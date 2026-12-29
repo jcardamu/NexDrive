@@ -20,8 +20,9 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
-import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
-import { formatBytes, formatDateTime, formatRelativeDate } from '@/lib/format';
+import { downloadAuthenticatedFile, fetchAuthenticatedText } from '@/lib/authenticatedMedia';
+import { formatBytes, formatDateTime, formatRelativeDate, getFileExtension } from '@/lib/format';
+import { MarkdownPreview } from '@/components/studios/markdown/MarkdownPreview';
 import { formatLockoutCountdown } from '@/lib/passwordPolicy';
 import {
   extractFilesFromDataTransfer,
@@ -40,6 +41,84 @@ import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
 import { LightboxModal } from '@/components/explorer/LightboxModal';
 import { UploadManager } from '@/components/upload/UploadManager';
 import type { DriveNode } from '@/types/api';
+
+const INLINE_TEXT_EXTS = new Set([
+  '.md',
+  '.markdown',
+  '.txt',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.csv',
+  '.tsv',
+  '.log',
+  '.ini',
+  '.toml',
+  '.env',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.py',
+  '.go',
+  '.rs',
+  '.java',
+  '.c',
+  '.cpp',
+  '.h',
+  '.cs',
+  '.rb',
+  '.php',
+  '.sh',
+  '.sql',
+  '.html',
+  '.css',
+  '.scss',
+]);
+
+function isInlineTextFile(node: DriveNode | null | undefined): boolean {
+  if (!node || node.is_folder) return false;
+  if (node.size_bytes > 2 * 1024 * 1024) return false;
+  const ext = getFileExtension(node.name).toLowerCase();
+  if (INLINE_TEXT_EXTS.has(ext)) return true;
+  const mime = (node.mime_type || '').toLowerCase();
+  return (
+    mime.startsWith('text/') ||
+    mime === 'application/json' ||
+    mime === 'application/xml' ||
+    mime.includes('yaml') ||
+    mime.includes('markdown')
+  );
+}
+
+function isMarkdownNode(node: DriveNode | null | undefined): boolean {
+  if (!node) return false;
+  const ext = getFileExtension(node.name).toLowerCase();
+  return ext === '.md' || ext === '.markdown' || (node.mime_type || '').toLowerCase().includes('markdown');
+}
+
+const WatermarkOverlay: React.FC<{ text: string }> = ({ text }) => {
+  const tiles = Array.from({ length: 18 }, (_, i) => i);
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none select-none fixed inset-0 z-40 overflow-hidden grid grid-cols-3 gap-12 items-center justify-items-center opacity-[0.09] dark:opacity-[0.12]"
+    >
+      {tiles.map((i) => (
+        <span
+          key={i}
+          className="text-sm sm:text-base font-bold uppercase tracking-widest text-foreground whitespace-nowrap -rotate-24"
+          style={{ transform: 'rotate(-24deg)' }}
+        >
+          {text}
+        </span>
+      ))}
+    </div>
+  );
+};
 
 export const PublicSharePage: React.FC = () => {
   const { token = '' } = useParams<{ token: string }>();
@@ -136,11 +215,25 @@ export const PublicSharePage: React.FC = () => {
 
   const info = infoQuery.data;
   const err = infoQuery.error as ApiError | null;
+  const canDownload = info?.allow_download !== false;
+  const isSingleFile = Boolean(info?.is_unlocked && info?.permission === 'viewer' && info?.node && !info.node.is_folder);
+  const singleFileIsText = isSingleFile && isInlineTextFile(info?.node);
+  const singleFileIsMd = isSingleFile && isMarkdownNode(info?.node);
+
+  const inlineTextQuery = useQuery({
+    queryKey: ['public-inline-text', token, info?.node?.id ?? '', publicAccessToken ?? ''],
+    queryFn: () => fetchAuthenticatedText(api.getPublicDownloadUrl(token, info!.node!.id, true)),
+    enabled: Boolean(singleFileIsText && info?.node?.id),
+    retry: false,
+  });
 
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground">
+    <div className="min-h-screen flex flex-col bg-background text-foreground relative">
+      {info?.is_unlocked && info.watermark_text && (
+        <WatermarkOverlay text={info.watermark_text} />
+      )}
       {/* Topbar */}
-      <header className="h-16 border-b bg-card/70 backdrop-blur-sm px-4 sm:px-6 flex items-center justify-between gap-4">
+      <header className="h-16 border-b bg-card/70 backdrop-blur-sm px-4 sm:px-6 flex items-center justify-between gap-4 relative z-10">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shrink-0">
             <Cloud className="w-4 h-4" />
@@ -154,21 +247,27 @@ export const PublicSharePage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {info?.is_unlocked && info.permission === 'viewer' && info.node && (
+          {/* Keep a single primary Download button: shown in header for folders; single-file view renders it inside the card */}
+          {info?.is_unlocked && info.permission === 'viewer' && info.node?.is_folder && canDownload && (
             <button
               type="button"
               onClick={() =>
                 triggerDownload(
                   api.getPublicDownloadUrl(token, folderNodeId ?? info.node!.id, false),
-                  info.node!.is_folder ? `${info.node!.name}.zip` : info.node!.name,
-                  info.node!.is_folder ? 'application/zip' : info.node!.mime_type
+                  `${info.node!.name}.zip`,
+                  'application/zip'
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium"
             >
               <Download className="w-3.5 h-3.5" />
-              {info.node.is_folder ? 'Descargar ZIP' : 'Descargar'}
+              Descargar ZIP
             </button>
+          )}
+          {info?.is_unlocked && !canDownload && info.permission === 'viewer' && (
+            <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[11px] font-medium">
+              Solo lectura
+            </span>
           )}
 
           <button
@@ -354,45 +453,101 @@ export const PublicSharePage: React.FC = () => {
           </div>
         ) : info && info.node && !info.node.is_folder ? (
           /* Single Public File Share */
-          <div className="flex-1 flex items-center justify-center">
-            <div className="max-w-lg w-full rounded-3xl border bg-card p-8 shadow-xl space-y-6 text-center">
-              <div className="h-48 rounded-2xl overflow-hidden border bg-muted/20 flex items-center justify-center">
-                <NodeThumbnail
-                  node={info.node}
-                  thumbnailUrl={api.getPublicThumbnailUrl(token, info.node.id)}
-                />
+          <div className="flex-1 flex items-center justify-center py-4">
+            {singleFileIsText ? (
+              <div className="w-full max-w-4xl rounded-3xl border bg-card shadow-xl overflow-hidden flex flex-col">
+                <div className="px-5 py-4 border-b bg-muted/30 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h1 className="text-base sm:text-lg font-bold break-all">{info.node.name}</h1>
+                    <p className="text-xs text-muted-foreground">
+                      {info.node.mime_type} · {formatBytes(info.node.size_bytes)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewNode(info.node!)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Pantalla completa
+                    </button>
+                    {canDownload && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerDownload(
+                            api.getPublicDownloadUrl(token, info.node!.id, false),
+                            info.node!.name,
+                            info.node!.mime_type
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Descargar
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-[72vh] overflow-y-auto bg-background">
+                  {inlineTextQuery.isLoading ? (
+                    <div className="p-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="w-4 h-4 animate-spin" /> Cargando contenido...
+                    </div>
+                  ) : inlineTextQuery.isError ? (
+                    <div className="p-10 text-center text-xs text-muted-foreground">
+                      No se pudo cargar la vista previa del texto.
+                    </div>
+                  ) : singleFileIsMd ? (
+                    <MarkdownPreview content={inlineTextQuery.data ?? ''} />
+                  ) : (
+                    <pre className="p-5 sm:p-6 text-xs sm:text-[13px] leading-relaxed font-mono overflow-x-auto whitespace-pre-wrap break-words text-foreground">
+                      {inlineTextQuery.data ?? ''}
+                    </pre>
+                  )}
+                </div>
               </div>
-              <div className="space-y-1">
-                <h1 className="text-lg font-bold break-all">{info.node.name}</h1>
-                <p className="text-xs text-muted-foreground">
-                  {info.node.mime_type} · {formatBytes(info.node.size_bytes)}
-                </p>
+            ) : (
+              <div className="max-w-lg w-full rounded-3xl border bg-card p-8 shadow-xl space-y-6 text-center">
+                <div className="h-48 rounded-2xl overflow-hidden border bg-muted/20 flex items-center justify-center">
+                  <NodeThumbnail
+                    node={info.node}
+                    thumbnailUrl={api.getPublicThumbnailUrl(token, info.node.id)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <h1 className="text-lg font-bold break-all">{info.node.name}</h1>
+                  <p className="text-xs text-muted-foreground">
+                    {info.node.mime_type} · {formatBytes(info.node.size_bytes)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap justify-center gap-3">
+                  {!(isKnownOfficeExtension(info.node.name) && !officeEnabled) ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewNode(info.node!)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent"
+                    >
+                      <Eye className="w-4 h-4" /> Vista previa
+                    </button>
+                  ) : null}
+                  {canDownload && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerDownload(
+                          api.getPublicDownloadUrl(token, info.node!.id, false),
+                          info.node!.name,
+                          info.node!.mime_type
+                        )
+                      }
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
+                    >
+                      <Download className="w-4 h-4" /> Descargar
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap justify-center gap-3">
-                {!(isKnownOfficeExtension(info.node.name) && !officeEnabled) ? (
-                  <button
-                    type="button"
-                    onClick={() => setPreviewNode(info.node!)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium hover:bg-accent"
-                  >
-                    <Eye className="w-4 h-4" /> Vista previa
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() =>
-                    triggerDownload(
-                      api.getPublicDownloadUrl(token, info.node!.id, false),
-                      info.node!.name,
-                      info.node!.mime_type
-                    )
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
-                >
-                  <Download className="w-4 h-4" /> Descargar
-                </button>
-              </div>
-            </div>
+            )}
           </div>
         ) : info && info.node ? (
           /* Public Folder Share Browser */
@@ -473,21 +628,23 @@ export const PublicSharePage: React.FC = () => {
                           {child.is_folder ? 'Carpeta' : formatBytes(child.size_bytes)}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          triggerDownload(
-                            api.getPublicDownloadUrl(token, child.id, false),
-                            child.is_folder ? `${child.name}.zip` : child.name,
-                            child.is_folder ? 'application/zip' : child.mime_type
-                          );
-                        }}
-                        className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
-                        title="Descargar"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                      </button>
+                      {canDownload && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerDownload(
+                              api.getPublicDownloadUrl(token, child.id, false),
+                              child.is_folder ? `${child.name}.zip` : child.name,
+                              child.is_folder ? 'application/zip' : child.mime_type
+                            );
+                          }}
+                          className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
+                          title="Descargar"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -515,20 +672,22 @@ export const PublicSharePage: React.FC = () => {
                       <span className="hidden sm:inline">
                         {formatRelativeDate(child.updated_at)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          triggerDownload(
-                            api.getPublicDownloadUrl(token, child.id, false),
-                            child.is_folder ? `${child.name}.zip` : child.name,
-                            child.is_folder ? 'application/zip' : child.mime_type
-                          );
-                        }}
-                        className="p-1.5 rounded-lg hover:bg-accent"
-                      >
-                        <Download className="w-4 h-4" />
-                      </button>
+                      {canDownload && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerDownload(
+                              api.getPublicDownloadUrl(token, child.id, false),
+                              child.is_folder ? `${child.name}.zip` : child.name,
+                              child.is_folder ? 'application/zip' : child.mime_type
+                            );
+                          }}
+                          className="p-1.5 rounded-lg hover:bg-accent"
+                        >
+                          <Download className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
