@@ -159,6 +159,14 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   onClose,
 }) => {
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('nexdrive:studio-overlay', { detail: { open: true } }));
+    return () => {
+      window.dispatchEvent(new CustomEvent('nexdrive:studio-overlay', { detail: { open: false } }));
+    };
+  }, []);
+
   const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
   const [transformedUrl, setTransformedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);

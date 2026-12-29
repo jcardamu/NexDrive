@@ -522,7 +522,7 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
 
   if (res.status === 403 && !skipSudoPrompt) {
     const errCode = await peekErrorCode(res);
-    if (errCode === 'SUDO_REQUIRED') {
+    if (errCode === 'SUDO_REQUIRED' && !(init.body instanceof ReadableStream)) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('nexdrive:sudo-required', { detail: { path } }));
       }
@@ -533,11 +533,34 @@ export async function apiFetchRaw(path: string, options: RequestOptions = {}): P
           useAuthStore.getState().accessToken ??
           (native ? await getPlatformAccessToken() : null);
         const freshCsrf = !native && isMutation ? await ensureCsrfToken() : csrfToken;
+        const retryHeaders = makeHeaders(freshToken, freshCsrf);
+        if (!native && isMutation && freshCsrf) {
+          retryHeaders.set('X-CSRF-Token', freshCsrf);
+        }
         res = await fetch(`${base}${path}`, {
           ...init,
+          method: init.method,
+          body: init.body,
           credentials: creds,
-          headers: makeHeaders(freshToken, freshCsrf),
+          headers: retryHeaders,
         });
+        if (res.status === 403 && !native && isMutation) {
+          const retryErrCode = await peekErrorCode(res);
+          if (retryErrCode === 'CSRF_TOKEN_INVALID') {
+            const refreshedCsrf = await ensureCsrfToken(true);
+            if (refreshedCsrf) {
+              const csrfRetryHeaders = makeHeaders(freshToken, refreshedCsrf);
+              csrfRetryHeaders.set('X-CSRF-Token', refreshedCsrf);
+              res = await fetch(`${base}${path}`, {
+                ...init,
+                method: init.method,
+                body: init.body,
+                credentials: creds,
+                headers: csrfRetryHeaders,
+              });
+            }
+          }
+        }
       }
     }
   }
@@ -1599,6 +1622,10 @@ export const api = {
   retryAdminJob: (id: string) =>
     apiRequest<BackgroundJob>(`/admin/jobs/${encodeURIComponent(id)}/retry`, {
       method: 'POST',
+    }),
+  deleteAdminJob: (id: string) =>
+    apiRequest<void>(`/admin/jobs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
   clearAdminCompletedJobs: () =>
     apiRequest<{ deleted: number }>('/admin/jobs/completed', {

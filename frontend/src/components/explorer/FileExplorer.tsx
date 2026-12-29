@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import {
   Archive,
   ArrowDown,
@@ -42,7 +43,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
 import { isNativeApp } from '@/lib/platform';
 import { formatBytes, formatRelativeDate, getFileCategory } from '@/lib/format';
@@ -194,6 +195,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onTriggerFolderUpload,
 }) => {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const systemStatus = useAuthStore((s) => s.systemStatus);
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
   useCapabilitiesStore((s) => s.officeReady);
@@ -757,11 +759,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       refreshNodes();
       void queryClient.invalidateQueries({ queryKey: ['vault-status'] });
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : 'Configura tu PIN en /vault antes de mover archivos a la Caja Fuerte'
-      );
+      const code = err instanceof ApiError ? err.code : undefined;
+      const msg = err instanceof Error ? err.message : '';
+      const isNotConfigured =
+        code === 'VAULT_NOT_CONFIGURED' || /pin|vault|caja fuerte/i.test(msg);
+      if (isNotConfigured) {
+        toast.error('Primero configura un PIN en tu Caja Fuerte', {
+          action: {
+            label: 'Configurar PIN',
+            onClick: () => navigate('/vault'),
+          },
+        });
+      } else {
+        toast.error(msg || 'No se pudo mover a la Caja Fuerte');
+      }
     }
   };
 
@@ -2263,16 +2274,18 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
                   <div className="border-t my-1" />
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContextMenu(null);
-                      setCompressNodes([target]);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
-                  >
-                    <Archive className="w-3.5 h-3.5" /> Comprimir en ZIP / TAR.GZ
-                  </button>
+                  {!(!target.is_folder && isSupportedArchive(target)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        setCompressNodes([target]);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <Archive className="w-3.5 h-3.5" /> Comprimir en ZIP / TAR.GZ
+                    </button>
+                  )}
 
                   {canWrite && (
                     <button

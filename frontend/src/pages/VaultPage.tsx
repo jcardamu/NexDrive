@@ -78,11 +78,13 @@ export const VaultPage: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      await api.setupVault({ pin, auto_lock_minutes: autoLockMinutes });
+      const res = await api.setupVault({ pin, auto_lock_minutes: autoLockMinutes });
+      queryClient.setQueryData(['vault-status'], res);
+      queryClient.setQueryData(['vault-status', vaultToken ?? ''], res);
+      await queryClient.invalidateQueries({ queryKey: ['vault-status'] });
       toast.success('Caja Fuerte configurada correctamente');
       setPin('');
       setConfirmPin('');
-      await statusQuery.refetch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Error al configurar la Caja Fuerte');
     } finally {

@@ -142,6 +142,10 @@ function getServiceBadgeInfo(
   };
 }
 
+function localizeOfficeMessage(message: string): string {
+  return message.replace(/Collabora Online is ready\.?/gi, 'Collabora Online lista');
+}
+
 export const AdminPage: React.FC = () => {
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((s) => s.user);
@@ -151,6 +155,7 @@ export const AdminPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'overview' | 'security' | 'system'>('overview');
   const [jobStatusFilter, setJobStatusFilter] = useState('');
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
   const [clearingAdminJobs, setClearingAdminJobs] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [userSearch, setUserSearch] = useState('');
@@ -410,6 +415,24 @@ export const AdminPage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : 'No se pudo reintentar el trabajo');
     } finally {
       setRetryingJobId(null);
+    }
+  };
+
+  const handleDeleteJob = async (jobId: string) => {
+    setDeletingJobId(jobId);
+    try {
+      await api.deleteAdminJob(jobId);
+      toast.success('Tarea eliminada');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-metrics'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'system-metrics'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo eliminar la tarea');
+    } finally {
+      setDeletingJobId(null);
     }
   };
 
@@ -870,22 +893,40 @@ export const AdminPage: React.FC = () => {
                                 )}
                               </td>
                               <td className="px-4 py-3 text-right">
-                                {job.status === 'failed' ? (
-                                  <button
-                                    type="button"
-                                    disabled={retryingJobId === job.id}
-                                    onClick={() => void handleRetryJob(job.id)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors disabled:opacity-50"
-                                  >
-                                    {retryingJobId === job.id ? (
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                    ) : (
-                                      <RotateCw className="w-3 h-3" />
-                                    )}
-                                    Reintentar
-                                  </button>
-                                ) : (
+                                {job.status === 'running' ? (
                                   <span className="text-muted-foreground">—</span>
+                                ) : (
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {job.status === 'failed' && (
+                                      <button
+                                        type="button"
+                                        disabled={retryingJobId === job.id || deletingJobId === job.id}
+                                        onClick={() => void handleRetryJob(job.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors disabled:opacity-50"
+                                      >
+                                        {retryingJobId === job.id ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <RotateCw className="w-3 h-3" />
+                                        )}
+                                        Reintentar
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={deletingJobId === job.id || retryingJobId === job.id}
+                                      onClick={() => void handleDeleteJob(job.id)}
+                                      title="Eliminar"
+                                      aria-label="Eliminar tarea"
+                                      className="inline-flex items-center justify-center p-1.5 rounded-lg border text-muted-foreground hover:text-destructive hover:bg-destructive/10 hover:border-destructive/30 transition-colors disabled:opacity-50"
+                                    >
+                                      {deletingJobId === job.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
                                 )}
                               </td>
                             </tr>
@@ -991,7 +1032,7 @@ export const AdminPage: React.FC = () => {
                 </span>
                 {officeStatus?.message && (
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    {officeStatus.message}
+                    {localizeOfficeMessage(officeStatus.message)}
                   </p>
                 )}
                 {officeStatus?.autosleep_enabled && (

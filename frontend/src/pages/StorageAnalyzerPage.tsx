@@ -84,7 +84,11 @@ export const StorageAnalyzerPage: React.FC = () => {
   };
 
   const data = analyticsQuery.data as ExtendedStorageAnalytics | undefined;
-  const totalBytes = Math.max(1, data?.total_used_bytes ?? 0);
+  const categoryTotalBytes = data
+    ? data.active_files_bytes ??
+      data.categories.reduce((acc, c) => acc + c.total_bytes, 0)
+    : 0;
+  const categoryDenominator = Math.max(1, categoryTotalBytes);
   const quotaPct =
     data?.quota_bytes && data.quota_bytes > 0
       ? Math.min(100, Math.round((data.total_used_bytes / data.quota_bytes) * 100))
@@ -191,7 +195,7 @@ export const StorageAnalyzerPage: React.FC = () => {
                 <h2 className="text-sm font-semibold">Distribución por categoría</h2>
                 <div className="h-4 w-full rounded-full bg-muted overflow-hidden flex">
                   {data.categories.map((cat) => {
-                    const pct = (cat.total_bytes / totalBytes) * 100;
+                    const pct = (cat.total_bytes / categoryDenominator) * 100;
                     if (pct <= 0) return null;
                     const meta = CATEGORY_META[cat.category.toLowerCase()] ?? {
                       label: cat.category,
