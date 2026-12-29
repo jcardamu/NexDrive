@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -23,6 +24,12 @@ import (
 )
 
 const webdavMountPrefix = "/webdav"
+
+func init() {
+	for _, m := range []string{"PROPFIND", "PROPPATCH", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK"} {
+		chi.RegisterMethod(m)
+	}
+}
 
 var errInvalidDAVPath = errors.New("invalid WebDAV path")
 
@@ -127,9 +134,9 @@ func writeDAVUnauthorized(w http.ResponseWriter) {
 // Vault nodes (is_vault = TRUE) and trashed nodes are strictly hidden.
 func (h *Handler) HandleWebDAV(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
-		w.Header().Set("DAV", "1, 2")
+		w.Header().Set("DAV", "1")
 		w.Header().Set("MS-Author-Via", "DAV")
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, PROPPATCH")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -149,6 +156,8 @@ func (h *Handler) HandleWebDAV(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case "PROPFIND":
 		h.davPropfind(w, r, spaceID, segs)
+	case "PROPPATCH":
+		h.davProppatch(w, r, spaceID, segs)
 	case http.MethodGet, http.MethodHead:
 		h.davGet(w, r, spaceID, segs)
 	case http.MethodPut:
@@ -162,7 +171,7 @@ func (h *Handler) HandleWebDAV(w http.ResponseWriter, r *http.Request) {
 	case "COPY":
 		h.davMoveOrCopy(w, r, user, spaceID, segs, true)
 	default:
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, PROPPATCH")
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -353,6 +362,34 @@ func (h *Handler) davPropfind(w http.ResponseWriter, r *http.Request, spaceID uu
 		}
 	}
 
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.WriteHeader(http.StatusMultiStatus)
+	_, _ = w.Write([]byte(xml.Header))
+	_ = xml.NewEncoder(w).Encode(ms)
+}
+
+func (h *Handler) davProppatch(w http.ResponseWriter, r *http.Request, spaceID uuid.UUID, segs []string) {
+	isDir := true
+	if len(segs) > 0 {
+		node, err := h.resolveDAVNode(r.Context(), spaceID, segs)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		isDir = node.IsFolder
+	}
+	ms := davMultiStatus{
+		NS: "DAV:",
+		Responses: []davResponse{
+			{
+				Href: buildDAVHref(segs, isDir),
+				Propstat: davPropstat{
+					Prop:   davProp{},
+					Status: "HTTP/1.1 200 OK",
+				},
+			},
+		},
+	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(http.StatusMultiStatus)
 	_, _ = w.Write([]byte(xml.Header))

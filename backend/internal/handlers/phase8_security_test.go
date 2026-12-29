@@ -8,7 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,5 +289,52 @@ func TestCOSEEC2P256AndWebAuthnSignatureVerification(t *testing.T) {
 	tamperedCD[len(tamperedCD)-2] = 'X'
 	if err := verifyWebAuthnSignature(coseBytes, authData, tamperedCD, sig); err == nil {
 		t.Fatal("expected signature verification failure on tampered clientDataJSON")
+	}
+}
+
+func TestWebDAVRouterAcceptsWebDAVMethods(t *testing.T) {
+	router := (&Handler{}).Router()
+
+	for _, target := range []string{"/webdav", "/webdav/"} {
+		req := httptest.NewRequest(http.MethodOptions, target, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("OPTIONS %s: got status %d, want %d", target, rec.Code, http.StatusOK)
+		}
+		if got := rec.Header().Get("DAV"); got != "1" {
+			t.Errorf("OPTIONS %s: DAV header = %q, want %q", target, got, "1")
+		}
+		allow := rec.Header().Get("Allow")
+		for _, method := range []string{"PROPFIND", "MKCOL", "MOVE", "COPY", "PROPPATCH"} {
+			if !strings.Contains(allow, method) {
+				t.Errorf("OPTIONS %s: Allow header %q missing %s", target, allow, method)
+			}
+		}
+	}
+
+	unauthCases := []struct {
+		method string
+		target string
+	}{
+		{"PROPFIND", "/webdav"},
+		{"PROPFIND", "/webdav/"},
+		{"PROPPATCH", "/webdav/a.txt"},
+		{"MKCOL", "/webdav/dir"},
+		{"MOVE", "/webdav/a"},
+		{"COPY", "/webdav/a"},
+	}
+	for _, tc := range unauthCases {
+		req := httptest.NewRequest(tc.method, tc.target, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s: got status %d, want %d", tc.method, tc.target, rec.Code, http.StatusUnauthorized)
+		}
+		if auth := rec.Header().Get("WWW-Authenticate"); !strings.HasPrefix(auth, "Basic ") {
+			t.Errorf("%s %s: WWW-Authenticate = %q, want prefix %q", tc.method, tc.target, auth, "Basic ")
+		}
 	}
 }
