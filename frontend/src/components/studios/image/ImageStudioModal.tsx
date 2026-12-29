@@ -15,7 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { fetchAuthenticatedBlob } from '@/lib/authenticatedMedia';
+import { fetchAuthenticatedBlob, clearStreamTicketCache } from '@/lib/authenticatedMedia';
 import { formatBytes, getFileExtension } from '@/lib/format';
 import type { DriveNode, PluginContext } from '@/plugins/types';
 
@@ -379,13 +379,42 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
   const targetMime = resolveOutputMime(exportFormat, node.mime_type, node.name);
 
+  const isModified = useMemo(() => {
+    if (!imgEl) return false;
+    const cropChanged =
+      Boolean(appliedCropPixels) ||
+      freeCrop.x > 0.001 ||
+      freeCrop.y > 0.001 ||
+      freeCrop.w < 0.999 ||
+      freeCrop.h < 0.999;
+    const transformChanged = rotate90 !== 0 || straighten !== 0 || flipH || flipV;
+    const resizeChanged =
+      customResized &&
+      (resizeWidth !== imgEl.naturalWidth || resizeHeight !== imgEl.naturalHeight);
+    const adjChanged =
+      adj.brightness !== DEFAULT_ADJUSTMENTS.brightness ||
+      adj.contrast !== DEFAULT_ADJUSTMENTS.contrast ||
+      adj.saturation !== DEFAULT_ADJUSTMENTS.saturation ||
+      adj.blur !== DEFAULT_ADJUSTMENTS.blur ||
+      adj.sharpen !== DEFAULT_ADJUSTMENTS.sharpen ||
+      adj.grayscale !== DEFAULT_ADJUSTMENTS.grayscale ||
+      adj.sepia !== DEFAULT_ADJUSTMENTS.sepia;
+    const formatChanged = exportFormat !== 'original' || (targetMime !== 'image/png' && quality !== 90);
+    return cropChanged || transformChanged || resizeChanged || adjChanged || formatChanged;
+  }, [imgEl, appliedCropPixels, freeCrop, rotate90, straighten, flipH, flipV, customResized, resizeWidth, resizeHeight, adj, exportFormat, targetMime, quality]);
+
   useEffect(() => {
     setCopyFilename(buildCopyFilename(node.name, targetMime));
   }, [node.name, targetMime]);
 
-  // Live debounced size estimator
+  // Live debounced size estimator (shows real node.size_bytes when unmodified)
   useEffect(() => {
     if (!imgEl || loading) return;
+    if (!isModified) {
+      setEstimatedBytes(node.size_bytes);
+      setEstimating(false);
+      return;
+    }
     setEstimating(true);
     const timer = window.setTimeout(() => {
       const full = renderOutputCanvas(undefined, true);
@@ -403,7 +432,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       );
     }, 260);
     return () => window.clearTimeout(timer);
-  }, [imgEl, loading, renderOutputCanvas, targetMime, quality]);
+  }, [imgEl, loading, isModified, node.size_bytes, renderOutputCanvas, targetMime, quality]);
 
   // Freeform crop pointer handlers (touch + mouse)
   useEffect(() => {
@@ -502,16 +531,31 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       );
     });
 
+  const handleRequestClose = () => {
+    if (isModified && !saving) {
+      const ok = window.confirm('Tienes cambios sin guardar en la imagen. ¿Descartar y cerrar?');
+      if (!ok) return;
+    }
+    onClose();
+  };
+
   const handleSave = async (mode: 'new_version' | 'copy') => {
     if (!canEdit && mode === 'new_version') return;
     setSaving(true);
     try {
       const blob = await exportFinalBlob();
       if (mode === 'new_version') {
-        await ctx.saveNodeContent(node, blob, {
+        const updated = await ctx.saveNodeContent(node, blob, {
           conflictStrategy: 'replace',
           mimeType: targetMime,
         });
+        clearStreamTicketCache();
+        if (updated) {
+          ctx.onNodeUpdated?.({
+            ...updated,
+            updated_at: new Date().toISOString(),
+          });
+        }
         ctx.toast('Nueva versión de imagen guardada', 'success');
       } else {
         const finalName = copyFilename.trim() || buildCopyFilename(node.name, targetMime);
@@ -520,6 +564,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
           filename: finalName,
           mimeType: targetMime,
         });
+        clearStreamTicketCache();
         ctx.toast(`Copia "${finalName}" guardada`, 'success');
       }
       onClose();
@@ -539,7 +584,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
             title="Cerrar estudio"
             aria-label="Cerrar estudio"
@@ -741,8 +786,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="md:hidden">Exportar</span>
-              <span className="hidden md:inline">Tamaño/Exp.</span>
+              <span className="whitespace-nowrap">Tamaño y exportar</span>
             </button>
           </div>
 
@@ -1038,8 +1082,10 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             )}
 
             {/* Estimated Output Size Pill */}
-            <div className="rounded-xl border bg-muted/40 p-3 flex items-center justify-between">
-              <span className="text-muted-foreground">Tamaño estimado</span>
+            <div className="rounded-xl border bg-muted/40 p-3 flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">
+                {isModified ? 'Tamaño estimado' : 'Tamaño original'}
+              </span>
               <span className="font-semibold tabular-nums">
                 {estimating ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin inline" />

@@ -221,6 +221,11 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
                 setTab(t.id);
                 setSaveMode(defaultSaveModeFor(t.id));
               }}
+              title={
+                t.id === 'ocr' && !ocrEnabled
+                  ? 'Desactivado en el servidor (activa ENABLE_OCR=true con Tesseract)'
+                  : undefined
+              }
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition-colors shrink-0 whitespace-nowrap ${
                 tab === t.id
                   ? 'bg-primary text-primary-foreground border-primary'
@@ -230,8 +235,8 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
               {t.icon}
               {t.label}
               {t.id === 'ocr' && !ocrEnabled && (
-                <span className="text-[9px] px-1 py-0.5 rounded bg-muted text-muted-foreground">
-                  OFF
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium">
+                  inactivo
                 </span>
               )}
             </button>
@@ -504,8 +509,12 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
           {tab === 'ocr' && (
             <div className="space-y-3">
               {!ocrEnabled ? (
-                <div className="p-3 rounded-xl border bg-muted/40 text-muted-foreground">
-                  El motor OCR (`ocrmypdf`) está deshabilitado en el servidor (`ENABLE_OCR=false`).
+                <div
+                  className="p-3 rounded-xl border bg-muted/40 text-muted-foreground"
+                  title="Desactivado en el servidor (activa ENABLE_OCR=true con Tesseract)"
+                >
+                  <p className="font-medium text-foreground mb-0.5">OCR (inactivo)</p>
+                  <p>Desactivado en el servidor (activa ENABLE_OCR=true con Tesseract).</p>
                 </div>
               ) : (
                 <div className="space-y-1">

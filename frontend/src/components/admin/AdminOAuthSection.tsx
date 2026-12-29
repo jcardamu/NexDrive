@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { GitHubLogo, GoogleLogo } from '@/components/auth/OAuthButtons';
+import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import type { AdminOAuthProviderConfig, AdminOAuthSettings } from '@/types/api';
 
@@ -209,15 +210,15 @@ export const AdminOAuthSection: React.FC = () => {
                     {googleBadge.label}
                   </span>
                 </div>
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <div className="inline-flex items-center gap-2 select-none">
                   <span className="text-muted-foreground">Habilitar</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    size="sm"
                     checked={google.enabled}
-                    onChange={(e) => setGoogle((s) => ({ ...s, enabled: e.target.checked }))}
-                    className="w-4 h-4 accent-primary"
+                    onCheckedChange={(checked) => setGoogle((s) => ({ ...s, enabled: checked }))}
+                    aria-label="Habilitar Google OAuth2"
                   />
-                </label>
+                </div>
               </div>
 
               <div>
@@ -299,15 +300,15 @@ export const AdminOAuthSection: React.FC = () => {
                     {githubBadge.label}
                   </span>
                 </div>
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <div className="inline-flex items-center gap-2 select-none">
                   <span className="text-muted-foreground">Habilitar</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    size="sm"
                     checked={github.enabled}
-                    onChange={(e) => setGithub((s) => ({ ...s, enabled: e.target.checked }))}
-                    className="w-4 h-4 accent-primary"
+                    onCheckedChange={(checked) => setGithub((s) => ({ ...s, enabled: checked }))}
+                    aria-label="Habilitar GitHub OAuth2"
                   />
-                </label>
+                </div>
               </div>
 
               <div>
@@ -382,7 +383,7 @@ export const AdminOAuthSection: React.FC = () => {
 
           {/* Access Policy */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <label className="flex items-start justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+            <div className="flex items-start justify-between gap-3 p-3 rounded-xl border bg-muted/20">
               <div>
                 <p className="font-medium text-sm">Vincular por correo verificado</p>
                 <p className="text-muted-foreground">
@@ -390,15 +391,16 @@ export const AdminOAuthSection: React.FC = () => {
                   automáticamente (recomendado para servidor privado).
                 </p>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                size="sm"
                 checked={linkByVerifiedEmail}
-                onChange={(e) => setLinkByVerifiedEmail(e.target.checked)}
-                className="w-4 h-4 mt-0.5 accent-primary shrink-0"
+                onCheckedChange={setLinkByVerifiedEmail}
+                aria-label="Vincular por correo verificado"
+                className="mt-0.5"
               />
-            </label>
+            </div>
 
-            <label className="flex items-start justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+            <div className="flex items-start justify-between gap-3 p-3 rounded-xl border bg-muted/20">
               <div>
                 <p className="font-medium text-sm">Auto-registro de nuevos usuarios</p>
                 <p className="text-muted-foreground">
@@ -406,13 +408,14 @@ export const AdminOAuthSection: React.FC = () => {
                   lista permitida).
                 </p>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                size="sm"
                 checked={autoRegister}
-                onChange={(e) => setAutoRegister(e.target.checked)}
-                className="w-4 h-4 mt-0.5 accent-primary shrink-0"
+                onCheckedChange={setAutoRegister}
+                aria-label="Auto-registro de nuevos usuarios"
+                className="mt-0.5"
               />
-            </label>
+            </div>
 
             <div>
               <label className="block font-medium text-muted-foreground mb-1">

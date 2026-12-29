@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Contrast,
   Crop,
   FileCheck2,
   ImagePlus,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { PDFDocument } from 'pdf-lib';
 import { toast } from 'sonner';
+import { isNativeApp } from '@/lib/platform';
 import { uploadBlobChunked } from './mobileApi';
 import { captureNativePhoto } from './nativeAdapter';
 import type { ScannedPage } from './types';
@@ -29,7 +31,10 @@ interface DocumentScannerModalProps {
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
 
-async function renderPageToJpegBytes(page: ScannedPage): Promise<{ bytes: Uint8Array; w: number; h: number }> {
+async function renderPageToJpegBytes(
+  page: ScannedPage,
+  bwFilter: boolean
+): Promise<{ bytes: Uint8Array; w: number; h: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
@@ -52,9 +57,14 @@ async function renderPageToJpegBytes(page: ScannedPage): Promise<{ bytes: Uint8A
 
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      if (bwFilter) {
+        ctx.filter = 'grayscale(100%) contrast(165%) brightness(108%)';
+      }
       ctx.translate(canvas.width / 2, canvas.height / 2);
       ctx.rotate((page.rotation * Math.PI) / 180);
       ctx.drawImage(img, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+      ctx.restore();
 
       canvas.toBlob(
         async (blob) => {
@@ -98,7 +108,9 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   });
   const [building, setBuilding] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [bwFilter, setBwFilter] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
 
@@ -121,12 +133,13 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
   const handleCaptureCamera = async () => {
     try {
-      const photo = await captureNativePhoto('CAMERA');
-      if (photo) {
-        addDataUrlPage(photo.dataUrl, photo.format);
-        return;
+      if (isNativeApp()) {
+        const photo = await captureNativePhoto('CAMERA');
+        if (photo) {
+          addDataUrlPage(photo.dataUrl, photo.format);
+          return;
+        }
       }
-      // Fallback to native file input with capture="environment"
       fileInputRef.current?.click();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'No se pudo capturar la imagen.');
@@ -135,12 +148,14 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
   const handleImportGallery = async () => {
     try {
-      const photo = await captureNativePhoto('PHOTOS');
-      if (photo) {
-        addDataUrlPage(photo.dataUrl, photo.format);
-        return;
+      if (isNativeApp()) {
+        const photo = await captureNativePhoto('PHOTOS');
+        if (photo) {
+          addDataUrlPage(photo.dataUrl, photo.format);
+          return;
+        }
       }
-      fileInputRef.current?.click();
+      galleryInputRef.current?.click();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'No se pudo abrir la galería.');
     }
@@ -217,7 +232,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
       pdfDoc.setCreator('NexDrive Mobile Scanner');
 
       for (let i = 0; i < pages.length; i += 1) {
-        const rendered = await renderPageToJpegBytes(pages[i]);
+        const rendered = await renderPageToJpegBytes(pages[i], bwFilter);
         const embedded = await pdfDoc.embedJpg(rendered.bytes);
         const landscape = rendered.w > rendered.h;
         const pageW = landscape ? A4_HEIGHT_PT : A4_WIDTH_PT;
@@ -270,12 +285,20 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-background text-foreground flex flex-col">
-      {/* Hidden fallback input for camera / gallery */}
+      {/* Hidden fallback inputs for camera / desktop file selection */}
       <input
         ref={fileInputRef}
         type="file"
         accept="image/*"
         capture="environment"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleFileChange(e)}
+      />
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*"
         multiple
         className="hidden"
         onChange={(e) => void handleFileChange(e)}
@@ -350,6 +373,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                   transform: `rotate(${activePage.rotation}deg) scale(${
                     1 + activePage.cropMarginPercent * 0.015
                   })`,
+                  filter: bwFilter ? 'grayscale(100%) contrast(165%) brightness(108%)' : 'none',
                 }}
               />
               <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-medium">
@@ -384,7 +408,19 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 flex-wrap justify-end">
+                <button
+                  type="button"
+                  onClick={() => setBwFilter((v) => !v)}
+                  className={`min-h-[38px] px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+                    bwFilter
+                      ? 'bg-primary/15 border-primary text-primary'
+                      : 'border-transparent hover:bg-accent'
+                  }`}
+                  title="Filtro blanco y negro de alto contraste"
+                >
+                  <Contrast className="w-4 h-4" /> B/N
+                </button>
                 <button
                   type="button"
                   onClick={rotateActive}

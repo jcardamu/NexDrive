@@ -3,17 +3,21 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Archive,
   Check,
   Clock,
   Copy,
   Download,
   Fingerprint,
+  Globe,
+  Info,
   KeyRound,
   Laptop,
   Link2,
   Loader2,
   Lock,
   LogOut,
+  Plus,
   QrCode,
   RefreshCw,
   Shield,
@@ -26,6 +30,7 @@ import {
 import { toast } from 'sonner';
 import { api, ApiError } from '@/api/client';
 import { LocalQrCode } from '@/components/auth/LocalQrCode';
+import { OtpCodeInput } from '@/components/auth/OtpCodeInput';
 import {
   GitHubLogo,
   GoogleLogo,
@@ -57,10 +62,32 @@ import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import type {
   BiometricCredential,
+  CreateAppPasswordResponse,
   OAuthProvider,
   TrustedMFADevice,
   UserSessionInfo,
 } from '@/types/api';
+
+function base64UrlToArrayBuffer(value: string): ArrayBuffer {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  const binary = window.atob(padded + '='.repeat(padLen));
+  const buf = new ArrayBuffer(binary.length);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return buf;
+}
+
+function arrayBufferToBase64Url(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
 
 type PendingSudoAction =
   | { type: 'disable-2fa' }
@@ -192,6 +219,27 @@ export const SecuritySettingsPage: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
 
+  // Passkeys (WebAuthn) state
+  const passkeySupported =
+    typeof window !== 'undefined' &&
+    typeof window.PublicKeyCredential !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.credentials?.create);
+  const [registeringPasskey, setRegisteringPasskey] = useState(false);
+  const [deletingPasskeyId, setDeletingPasskeyId] = useState<string | null>(null);
+  const [newPasskeyName, setNewPasskeyName] = useState('');
+
+  // App Passwords & WebDAV state
+  const [newAppPwName, setNewAppPwName] = useState('');
+  const [creatingAppPw, setCreatingAppPw] = useState(false);
+  const [createdAppPw, setCreatedAppPw] = useState<CreateAppPasswordResponse | null>(null);
+  const [copiedAppPw, setCopiedAppPw] = useState(false);
+  const [copiedWebDavUrl, setCopiedWebDavUrl] = useState(false);
+  const [deletingAppPwId, setDeletingAppPwId] = useState<string | null>(null);
+
+  // Takeout ZIP export state
+  const [exportingTakeout, setExportingTakeout] = useState(false);
+
   const sessionsQuery = useQuery({
     queryKey: ['auth', 'sessions'],
     queryFn: () => api.listAuthSessions(),
@@ -220,6 +268,18 @@ export const SecuritySettingsPage: React.FC = () => {
   const trustedDevicesQuery = useQuery({
     queryKey: ['auth', 'mfa-trusted-devices'],
     queryFn: () => api.listTrustedMFADevices(),
+    enabled: Boolean(user),
+  });
+
+  const passkeysQuery = useQuery({
+    queryKey: ['auth', 'passkeys'],
+    queryFn: () => api.listPasskeys(),
+    enabled: Boolean(user),
+  });
+
+  const appPasswordsQuery = useQuery({
+    queryKey: ['auth', 'app-passwords'],
+    queryFn: () => api.listAppPasswords(),
     enabled: Boolean(user),
   });
 
@@ -265,11 +325,12 @@ export const SecuritySettingsPage: React.FC = () => {
     }
   };
 
-  const handleConfirm2FA = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitConfirm2FACode = async (rawCode: string) => {
+    const trimmed = rawCode.trim();
+    if (trimmed.length !== 6 || confirming2FA) return;
     setConfirming2FA(true);
     try {
-      const res = await api.post2FAConfirm({ code: setupCode.trim() });
+      const res = await api.post2FAConfirm({ code: trimmed });
       setSetupSecret(null);
       setSetupOtpauthUrl(null);
       setSetupCode('');
@@ -282,6 +343,11 @@ export const SecuritySettingsPage: React.FC = () => {
     } finally {
       setConfirming2FA(false);
     }
+  };
+
+  const handleConfirm2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitConfirm2FACode(setupCode);
   };
 
   const runStart2FARotate = async () => {
@@ -695,8 +761,150 @@ export const SecuritySettingsPage: React.FC = () => {
     }
   };
 
+  const handleRegisterPasskey = async () => {
+    if (!passkeySupported || registeringPasskey) return;
+    setRegisteringPasskey(true);
+    try {
+      const beginResp = await api.beginPasskeyRegistration();
+      const rawOptions = (
+        beginResp && typeof beginResp === 'object' && 'publicKey' in beginResp
+          ? (beginResp as { publicKey: Record<string, unknown> }).publicKey
+          : beginResp
+      ) as Record<string, unknown>;
+      const challengeRaw = rawOptions.challenge;
+      const userObj = rawOptions.user as Record<string, unknown> | undefined;
+      if (typeof challengeRaw !== 'string' || !userObj || typeof userObj.id !== 'string') {
+        throw new Error('Opciones de registro Passkey inválidas.');
+      }
+      const excludeRaw = Array.isArray(rawOptions.excludeCredentials)
+        ? rawOptions.excludeCredentials
+        : undefined;
+      const publicKey: PublicKeyCredentialCreationOptions = {
+        ...(rawOptions as unknown as PublicKeyCredentialCreationOptions),
+        challenge: base64UrlToArrayBuffer(challengeRaw),
+        user: {
+          ...(userObj as unknown as PublicKeyCredentialUserEntity),
+          id: base64UrlToArrayBuffer(userObj.id),
+        },
+        ...(excludeRaw
+          ? {
+              excludeCredentials: excludeRaw
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .map((c) => ({
+                  type: 'public-key' as const,
+                  id:
+                    typeof c.id === 'string'
+                      ? base64UrlToArrayBuffer(c.id)
+                      : (c.id as BufferSource),
+                  ...(Array.isArray(c.transports)
+                    ? { transports: c.transports as AuthenticatorTransport[] }
+                    : {}),
+                })),
+            }
+          : {}),
+      };
+      const credential = (await navigator.credentials.create({
+        publicKey,
+      })) as PublicKeyCredential | null;
+      if (!credential) return;
+      const attestation = credential.response as AuthenticatorAttestationResponse;
+      const transports =
+        typeof attestation.getTransports === 'function' ? attestation.getTransports() : [];
+      const payload: Record<string, unknown> = {
+        id: credential.id,
+        rawId: arrayBufferToBase64Url(credential.rawId),
+        type: credential.type,
+        name: newPasskeyName.trim() || getDeviceDisplayName(),
+        response: {
+          attestationObject: arrayBufferToBase64Url(attestation.attestationObject),
+          clientDataJSON: arrayBufferToBase64Url(attestation.clientDataJSON),
+          transports,
+        },
+        clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+      };
+      await api.finishPasskeyRegistration(payload);
+      setNewPasskeyName('');
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'passkeys'] });
+      toast.success('Llave de acceso (Passkey) registrada correctamente');
+    } catch (err) {
+      if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'NotAllowedError')) {
+        return;
+      }
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo registrar la llave de acceso'
+      );
+    } finally {
+      setRegisteringPasskey(false);
+    }
+  };
+
+  const handleDeletePasskey = async (id: string) => {
+    setDeletingPasskeyId(id);
+    try {
+      await api.deletePasskey(id);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'passkeys'] });
+      toast.success('Llave de acceso eliminada');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo eliminar la llave de acceso');
+    } finally {
+      setDeletingPasskeyId(null);
+    }
+  };
+
+  const handleCreateAppPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newAppPwName.trim();
+    if (!trimmed) return;
+    setCreatingAppPw(true);
+    try {
+      const created = await api.createAppPassword({ name: trimmed, scopes: 'webdav' });
+      setCreatedAppPw(created);
+      setCopiedAppPw(false);
+      setNewAppPwName('');
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'app-passwords'] });
+      toast.success('Contraseña de aplicación creada');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo crear la contraseña de aplicación'
+      );
+    } finally {
+      setCreatingAppPw(false);
+    }
+  };
+
+  const handleDeleteAppPassword = async (id: string) => {
+    setDeletingAppPwId(id);
+    try {
+      await api.deleteAppPassword(id);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'app-passwords'] });
+      toast.success('Contraseña de aplicación revocada');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo revocar la contraseña de aplicación'
+      );
+    } finally {
+      setDeletingAppPwId(null);
+    }
+  };
+
+  const handleDownloadTakeout = async () => {
+    setExportingTakeout(true);
+    try {
+      await api.downloadUserTakeout();
+      toast.success('Archivo de exportación descargado');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo exportar tus datos');
+    } finally {
+      setExportingTakeout(false);
+    }
+  };
+
   const sessions = sessionsQuery.data?.items ?? [];
   const otherSessionsCount = sessions.filter((s) => !s.is_current).length;
+  const passkeys = passkeysQuery.data?.items ?? [];
+  const appPasswords = appPasswordsQuery.data?.items ?? [];
+  const webDavUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/webdav/` : '/webdav/';
 
   const linkedAccounts = oauthAccountsQuery.data?.items ?? [];
   const linkedByProvider = new Map(linkedAccounts.map((acc) => [acc.provider, acc]));
@@ -915,20 +1123,16 @@ export const SecuritySettingsPage: React.FC = () => {
                       </p>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                      <label className="block text-xs font-medium text-muted-foreground mb-2 text-center">
                         Código de 6 dígitos
                       </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        pattern="[0-9]{6}"
-                        maxLength={6}
-                        required
-                        autoFocus
+                      <OtpCodeInput
                         value={setupCode}
-                        onChange={(e) => setSetupCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="000000"
-                        className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-center text-lg font-mono tracking-[0.35em] focus:outline-none focus:ring-2 focus:ring-primary"
+                        onChange={setSetupCode}
+                        onComplete={(completed) => void submitConfirm2FACode(completed)}
+                        disabled={confirming2FA}
+                        autoFocus
+                        data-testid="setup-2fa-otp"
                       />
                     </div>
                     <div className="flex items-center gap-2">
@@ -980,13 +1184,19 @@ export const SecuritySettingsPage: React.FC = () => {
                           : 'Sin configurar'}
                     </span>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Protege la aprobación de inicios de sesión por código QR con un PIN de 6 dígitos
-                    cifrado con Argon2id.
+                  <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1">
+                    <span>
+                      Un código personal de 6 dígitos para aprobar accesos desde tu móvil con total
+                      seguridad.
+                    </span>
+                    <span
+                      title="El PIN se almacena únicamente como un resumen cifrado (Argon2id), nunca en texto plano."
+                      className="inline-flex items-center text-muted-foreground/80 cursor-help"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                    </span>
                     {pinStatus?.updated_at && (
-                      <span className="ml-1">
-                        Actualizado {formatRelativeDate(pinStatus.updated_at)}.
-                      </span>
+                      <span>Actualizado {formatRelativeDate(pinStatus.updated_at)}.</span>
                     )}
                   </p>
                 </div>
@@ -995,8 +1205,15 @@ export const SecuritySettingsPage: React.FC = () => {
                   {qrLoginEnabled && (
                     <button
                       type="button"
+                      data-testid="authorize-pc-button"
+                      disabled={!isPinConfigured}
+                      title={
+                        isPinConfigured
+                          ? 'Escanea un código QR para autorizar un PC'
+                          : 'Configura primero tu PIN de 6 dígitos para autorizar accesos PC'
+                      }
                       onClick={() => setQrAuthorizeOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <QrCode className="w-3.5 h-3.5 text-primary" />
                       Autorizar acceso PC
@@ -1012,6 +1229,16 @@ export const SecuritySettingsPage: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {qrLoginEnabled && !isPinConfigured && (
+                <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/40 border border-dashed text-[11px] text-muted-foreground">
+                  <Info className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
+                  <span>
+                    Para usar <strong>Autorizar acceso PC</strong>, primero debes configurar tu PIN
+                    de seguridad de 6 dígitos.
+                  </span>
+                </div>
+              )}
             </section>
 
             {/* Linked OAuth Accounts Section */}
@@ -1155,9 +1382,17 @@ export const SecuritySettingsPage: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Permite acceder desde la app móvil con tu huella o Face ID sin introducir tu
-                    contraseña. El token se guarda cifrado en el Keystore/Keychain del sistema.
+                  <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1">
+                    <span>
+                      Entra desde la app móvil con tu huella o Face ID sin escribir la contraseña.
+                      Tu credencial se guarda protegida en el almacén seguro de tu teléfono.
+                    </span>
+                    <span
+                      title="El token se cifra y protege dentro del Keystore (Android) o Keychain (iOS) nativo del sistema operativo."
+                      className="inline-flex items-center text-muted-foreground/80 cursor-help"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                    </span>
                   </p>
                 </div>
 
@@ -1582,6 +1817,283 @@ export const SecuritySettingsPage: React.FC = () => {
                 </button>
               </form>
             </section>
+
+            {/* Passkeys (WebAuthn) Section */}
+            <section className="rounded-2xl border bg-card p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold flex items-center gap-2">
+                    <KeyRound className="w-5 h-5 text-primary" />
+                    Llaves de acceso (Passkeys / WebAuthn)
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Inicia sesión con Windows Hello, Touch ID, Face ID o una llave física (YubiKey)
+                    sin contraseña.
+                  </p>
+                </div>
+              </div>
+
+              {passkeySupported ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={newPasskeyName}
+                    onChange={(e) => setNewPasskeyName(e.target.value)}
+                    placeholder="Nombre opcional (ej. Portátil trabajo)"
+                    className="flex-1 min-w-[200px] rounded-xl border bg-background px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    data-testid="register-passkey-button"
+                    disabled={registeringPasskey}
+                    onClick={() => void handleRegisterPasskey()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                  >
+                    {registeringPasskey ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                    Registrar llave de acceso
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl border border-dashed bg-muted/20 text-xs text-muted-foreground">
+                  Este navegador no admite llaves de acceso (Passkeys / WebAuthn) o no estás en un
+                  contexto seguro (HTTPS).
+                </div>
+              )}
+
+              <div className="divide-y rounded-xl border overflow-hidden">
+                {passkeysQuery.isLoading ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" /> Cargando llaves de acceso...
+                  </div>
+                ) : passkeys.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    Todavía no tienes ninguna llave de acceso registrada.
+                  </div>
+                ) : (
+                  passkeys.map((pk) => (
+                    <div
+                      key={pk.id}
+                      className="p-4 flex flex-wrap items-center justify-between gap-4 bg-card hover:bg-accent/20"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="text-sm font-semibold truncate">{pk.name || 'Passkey'}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Creada {formatDateTime(pk.created_at)} · Último uso:{' '}
+                          {pk.last_used_at ? formatRelativeDate(pk.last_used_at) : 'Nunca'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingPasskeyId === pk.id}
+                        onClick={() => void handleDeletePasskey(pk.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 disabled:opacity-50"
+                      >
+                        {deletingPasskeyId === pk.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        Eliminar
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+
+            {/* App Passwords & WebDAV Section */}
+            <section className="rounded-2xl border bg-card p-6 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <Globe className="w-5 h-5 text-primary" />
+                  Contraseñas de aplicación y WebDAV
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Monta tu unidad NexDrive como carpeta de red en Windows, macOS o Linux usando una
+                  contraseña dedicada que puedes revocar en cualquier momento.
+                </p>
+              </div>
+
+              {/* Copyable WebDAV URL + mount hint */}
+              <div className="p-3.5 rounded-xl border bg-muted/25 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">URL del servidor WebDAV</span>
+                  <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+                    <code className="px-2.5 py-1 rounded-lg bg-background border font-mono text-[11px] truncate select-all">
+                      {webDavUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(webDavUrl);
+                        setCopiedWebDavUrl(true);
+                        toast.success('URL WebDAV copiada');
+                        setTimeout(() => setCopiedWebDavUrl(false), 1800);
+                      }}
+                      className="p-1.5 rounded-lg border bg-background hover:bg-accent shrink-0"
+                      aria-label="Copiar URL WebDAV"
+                    >
+                      {copiedWebDavUrl ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground font-mono break-all">
+                  Windows: <span className="text-foreground/80">net use Z: {webDavUrl}</span> ·
+                  macOS/Linux: <span className="text-foreground/80">Conectar al servidor → {webDavUrl}</span>
+                </p>
+              </div>
+
+              {/* One-time generated App Password banner */}
+              {createdAppPw && (
+                <div className="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-semibold text-amber-800 dark:text-amber-300">
+                      Contraseña generada para «{createdAppPw.name}» — solo se mostrará una vez
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCreatedAppPw(null)}
+                      className="text-[11px] underline text-muted-foreground hover:text-foreground shrink-0"
+                    >
+                      Ocultar
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code
+                      data-testid="generated-app-password"
+                      className="flex-1 px-3 py-2 rounded-lg bg-background border font-mono text-sm select-all break-all"
+                    >
+                      {createdAppPw.password}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(createdAppPw.password);
+                        setCopiedAppPw(true);
+                        toast.success('Contraseña copiada');
+                        setTimeout(() => setCopiedAppPw(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border bg-background hover:bg-accent font-medium shrink-0"
+                    >
+                      {copiedAppPw ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      Copiar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleCreateAppPassword} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newAppPwName}
+                  onChange={(e) => setNewAppPwName(e.target.value)}
+                  placeholder="Nombre del dispositivo o app (ej. PC Windows casa)"
+                  className="flex-1 min-w-[200px] rounded-xl border bg-background px-3 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  data-testid="create-app-password-button"
+                  disabled={creatingAppPw || !newAppPwName.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                >
+                  {creatingAppPw ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  Generar contraseña
+                </button>
+              </form>
+
+              <div className="divide-y rounded-xl border overflow-hidden">
+                {appPasswordsQuery.isLoading ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" /> Cargando contraseñas de
+                    aplicación...
+                  </div>
+                ) : appPasswords.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No hay contraseñas de aplicación creadas.
+                  </div>
+                ) : (
+                  appPasswords.map((ap) => (
+                    <div
+                      key={ap.id}
+                      className="p-4 flex flex-wrap items-center justify-between gap-4 bg-card hover:bg-accent/20"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold">{ap.name}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-mono uppercase">
+                            {ap.scopes || 'webdav'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Creada {formatDateTime(ap.created_at)} · Último uso:{' '}
+                          {ap.last_used_at ? formatRelativeDate(ap.last_used_at) : 'Nunca'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingAppPwId === ap.id}
+                        onClick={() => void handleDeleteAppPassword(ap.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 disabled:opacity-50"
+                      >
+                        {deletingAppPwId === ap.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        Revocar
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+
+            {/* Export My Data (Takeout ZIP) Section */}
+            <section className="rounded-2xl border bg-card p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold flex items-center gap-2">
+                    <Archive className="w-5 h-5 text-primary" />
+                    Exportar mis datos (Takeout ZIP)
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Descarga un archivo ZIP con tus archivos personales y metadatos de tu cuenta en
+                    cualquier momento.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="download-takeout-button"
+                  disabled={exportingTakeout}
+                  onClick={() => void handleDownloadTakeout()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                >
+                  {exportingTakeout ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  Descargar mis datos (.zip)
+                </button>
+              </div>
+            </section>
           </div>
 
           {/* Rotate / Change Authenticator Device Modal */}
@@ -1646,41 +2158,27 @@ export const SecuritySettingsPage: React.FC = () => {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-muted-foreground mb-1">
+                <div className="grid grid-cols-1 gap-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-muted-foreground text-center">
                       Código actual (dispositivo antiguo)
                     </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]{6}"
-                      maxLength={6}
-                      required
+                    <OtpCodeInput
                       value={rotateCurrentCode}
-                      onChange={(e) =>
-                        setRotateCurrentCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                      }
-                      placeholder="000000"
-                      className="w-full rounded-xl border bg-background px-3 py-2 text-center font-mono text-base tracking-[0.3em] focus:outline-none focus:ring-2 focus:ring-primary"
+                      onChange={setRotateCurrentCode}
+                      disabled={rotateSubmitting}
+                      ariaLabelPrefix="Código actual dígito"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-muted-foreground mb-1">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-muted-foreground text-center">
                       Código nuevo (dispositivo nuevo)
                     </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]{6}"
-                      maxLength={6}
-                      required
+                    <OtpCodeInput
                       value={rotateNewCode}
-                      onChange={(e) =>
-                        setRotateNewCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                      }
-                      placeholder="000000"
-                      className="w-full rounded-xl border bg-background px-3 py-2 text-center font-mono text-base tracking-[0.3em] focus:outline-none focus:ring-2 focus:ring-primary"
+                      onChange={setRotateNewCode}
+                      disabled={rotateSubmitting}
+                      ariaLabelPrefix="Código nuevo dígito"
                     />
                   </div>
                 </div>

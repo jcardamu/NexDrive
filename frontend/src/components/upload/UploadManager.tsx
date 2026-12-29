@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,6 +15,8 @@ import { formatBytes, formatEta, formatSpeed } from '@/lib/format';
 import { useUploadStore } from '@/stores/uploadStore';
 import { Dialog } from '@/components/ui/Dialog';
 
+const AUTO_DISMISS_MS = 4500;
+
 export const UploadManager: React.FC = () => {
   const {
     items,
@@ -29,22 +31,78 @@ export const UploadManager: React.FC = () => {
     clearFinished,
   } = useUploadStore();
 
+  const [collapsedPill, setCollapsedPill] = useState(false);
+
   const conflictItems = items.filter((i) => i.status === 'conflict');
   const activeConflict = conflictItems[0];
-
-  if (items.length === 0) return null;
 
   const activeCount = items.filter(
     (i) => i.status === 'uploading' || i.status === 'queued'
   ).length;
   const completedCount = items.filter((i) => i.status === 'completed').length;
+  const errorCount = items.filter(
+    (i) => i.status === 'error' || i.status === 'conflict' || i.status === 'paused'
+  ).length;
+  const allFinishedClean =
+    items.length > 0 && activeCount === 0 && errorCount === 0 && completedCount > 0;
   const totalSpeed = items.reduce(
     (acc, i) => (i.status === 'uploading' ? acc + i.speedBps : acc),
     0
   );
 
+  // Re-expand automatically if new uploads start or an error/conflict appears
+  useEffect(() => {
+    if (activeCount > 0 || errorCount > 0) {
+      setCollapsedPill(false);
+    }
+  }, [activeCount, errorCount]);
+
+  // Auto-collapse/dismiss 4.5s after all uploads complete cleanly
+  useEffect(() => {
+    if (!allFinishedClean || collapsedPill) return;
+    const timer = window.setTimeout(() => {
+      setCollapsedPill(true);
+    }, AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [allFinishedClean, completedCount, items.length, collapsedPill]);
+
+  if (items.length === 0) return null;
+
   return (
     <>
+      {collapsedPill && allFinishedClean ? (
+        <div
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-1 rounded-full border bg-card/95 backdrop-blur text-card-foreground shadow-lg pl-3 pr-1.5 py-1.5 text-xs"
+          data-testid="upload-manager-pill"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setCollapsedPill(false);
+              setMinimized(false);
+            }}
+            className="inline-flex items-center gap-2 font-medium hover:text-primary transition-colors"
+            title="Ver subidas completadas"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span>
+              {completedCount}/{items.length} completado{completedCount !== 1 ? 's' : ''}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearFinished();
+              setCollapsedPill(false);
+            }}
+            aria-label="Cerrar resumen de subidas"
+            title="Cerrar"
+            className="p-1 rounded-full hover:bg-accent text-muted-foreground hover:text-foreground"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : (
       <div className="fixed bottom-4 right-4 z-40 w-[380px] max-w-[calc(100vw-2rem)] rounded-2xl border bg-card text-card-foreground shadow-2xl overflow-hidden">
         <div
           className="flex items-center justify-between px-4 py-3 bg-muted/60 border-b cursor-pointer select-none"
@@ -52,7 +110,11 @@ export const UploadManager: React.FC = () => {
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
-              <FileUp className="w-4 h-4" />
+              {allFinishedClean ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+              ) : (
+                <FileUp className="w-4 h-4" />
+              )}
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold truncate">
@@ -65,6 +127,11 @@ export const UploadManager: React.FC = () => {
                   {formatSpeed(totalSpeed)}
                 </p>
               )}
+              {allFinishedClean && (
+                <p className="text-[11px] text-muted-foreground">
+                  Se ocultará automáticamente
+                </p>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
@@ -73,6 +140,7 @@ export const UploadManager: React.FC = () => {
                 type="button"
                 onClick={clearFinished}
                 title="Limpiar completados"
+                aria-label="Limpiar completados"
                 className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -83,6 +151,7 @@ export const UploadManager: React.FC = () => {
               onClick={() => setMinimized(!minimized)}
               className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
               title={minimized ? 'Expandir' : 'Minimizar'}
+              aria-label={minimized ? 'Expandir' : 'Minimizar'}
             >
               {minimized ? (
                 <ChevronUp className="w-4 h-4" />
@@ -90,6 +159,17 @@ export const UploadManager: React.FC = () => {
                 <ChevronDown className="w-4 h-4" />
               )}
             </button>
+            {activeCount === 0 && (
+              <button
+                type="button"
+                onClick={() => clearFinished()}
+                title="Cerrar panel de subidas"
+                aria-label="Cerrar panel de subidas"
+                className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -179,6 +259,7 @@ export const UploadManager: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* Conflict Resolution Prompt Modal */}
       <Dialog

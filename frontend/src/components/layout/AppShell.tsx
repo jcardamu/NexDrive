@@ -2,16 +2,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import * as Popover from '@radix-ui/react-popover';
 import {
+  Activity,
   AlertTriangle,
+  Ban,
+  Bell,
+  Camera,
+  CheckCheck,
+  CheckCircle2,
   Clock,
   Cloud,
+  ExternalLink,
   FileCode2,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   FolderPlus,
+  Globe,
   HardDrive,
   LayoutTemplate,
+  Loader2,
   Lock,
   LogOut,
   Menu,
@@ -19,6 +30,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  PenTool,
   Plus,
   Presentation,
   Search,
@@ -26,16 +38,24 @@ import {
   Shield,
   Star,
   Sun,
+  Tag as TagIcon,
   Trash2,
   Upload,
   UploadCloud,
   User as UserIcon,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
-import { formatBytes } from '@/lib/format';
+import { formatBytes, formatRelativeDate } from '@/lib/format';
+import {
+  getJobFolderUrl,
+  getJobOutputNodeId,
+  getJobTypeLabel,
+  parseJobResult,
+} from '@/lib/jobHelpers';
 import { extractFilesFromInputList } from '@/lib/uploadTraversal';
 import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
@@ -53,7 +73,6 @@ import {
 } from '@/components/modals/NewDocumentModal';
 import { TemplateGalleryModal } from '@/components/modals/TemplateGalleryModal';
 import { UploadManager } from '@/components/upload/UploadManager';
-import { JobCenter } from '@/components/layout/JobCenter';
 import { LightboxModal } from '@/components/explorer/LightboxModal';
 import type { DriveNode } from '@/types/api';
 
@@ -91,7 +110,14 @@ export const AppShell: React.FC<AppShellProps> = ({
   const { mode: themeMode, cycleMode } = useThemeStore();
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
   const enqueue = useUploadStore((s) => s.enqueue);
-  const { setJobs, previewNode: jobPreviewNode, setPreviewNode: setJobPreviewNode } = useJobStore();
+  const {
+    jobs,
+    unreadCount: jobUnreadCount,
+    markRead: markJobsRead,
+    setJobs,
+    previewNode: jobPreviewNode,
+    setPreviewNode: setJobPreviewNode,
+  } = useJobStore();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -102,6 +128,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
   const [shareModalNode, setShareModalNode] = useState<DriveNode | null>(null);
   const [previewInitialMode, setPreviewInitialMode] = useState<'view' | 'edit'>('view');
+  const [centerOpen, setCenterOpen] = useState(false);
+  const [centerTab, setCenterTab] = useState<'notifications' | 'jobs'>('notifications');
+  const [cancellingJobIds, setCancellingJobIds] = useState<Set<string>>(new Set());
+  const [markingAllRead, setMarkingAllRead] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
@@ -135,11 +165,36 @@ export const AppShell: React.FC<AppShellProps> = ({
     enabled: Boolean(user),
   });
 
+  const tagsQuery = useQuery({
+    queryKey: ['tags'],
+    queryFn: () => api.listTags(),
+    enabled: Boolean(user),
+    staleTime: 60_000,
+  });
+
+  const notificationsQuery = useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => api.listNotifications({ limit: 30 }),
+    enabled: Boolean(user),
+    refetchInterval: 30_000,
+  });
+
   useEffect(() => {
     if (jobsQuery.data?.items) {
       setJobs(jobsQuery.data.items);
     }
   }, [jobsQuery.data, setJobs]);
+
+  // Allow mobile nav / external triggers to open the unified center
+  useEffect(() => {
+    const onOpenJobs = () => {
+      setCenterTab('jobs');
+      setCenterOpen(true);
+      markJobsRead();
+    };
+    window.addEventListener('nexdrive:open-jobs', onOpenJobs);
+    return () => window.removeEventListener('nexdrive:open-jobs', onOpenJobs);
+  }, [markJobsRead]);
 
   // Global Ctrl+K / Cmd+K search shortcut
   useEffect(() => {
@@ -202,13 +257,85 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? Math.min(100, Math.round((quotaUsed / quotaMax) * 100))
       : 0;
 
+  const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
+  const notifications = notificationsQuery.data?.items ?? [];
+  const notifUnreadCount = notificationsQuery.data?.unread_count ?? 0;
+  const totalBadgeCount = activeJobs.length + notifUnreadCount;
+  const hasAnyUnread = totalBadgeCount > 0 || jobUnreadCount > 0;
+  const tags = tagsQuery.data?.items ?? [];
+  const activeTagParam = new URLSearchParams(location.search).get('tag');
+
+  const dispatchDriveToolEvent = (eventName: string) => {
+    setMobileMenuOpen(false);
+    const onDriveRoute =
+      location.pathname === '/drive' || location.pathname.startsWith('/drive/spaces/');
+    if (onDriveRoute) {
+      window.dispatchEvent(new CustomEvent(eventName));
+    } else {
+      navigate('/drive');
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent(eventName));
+      }, 150);
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    setMarkingAllRead(true);
+    try {
+      await api.markAllNotificationsRead();
+      markJobsRead();
+      await queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudieron marcar como leídas');
+    } finally {
+      setMarkingAllRead(false);
+    }
+  };
+
+  const handleMarkSingleRead = async (id: string) => {
+    try {
+      await api.markNotificationRead(id);
+      await queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // ignore non-critical error
+    }
+  };
+
+  const handleCancelJob = async (jobId: string) => {
+    setCancellingJobIds((prev) => new Set(prev).add(jobId));
+    try {
+      await api.cancelJob(jobId);
+      toast.info('Cancelando trabajo...');
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo cancelar');
+    } finally {
+      setCancellingJobIds((prev) => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+    }
+  };
+
+  const handleOpenJobOutput = async (nodeId: string) => {
+    try {
+      const node = await api.getNode(nodeId);
+      setCenterOpen(false);
+      setJobPreviewNode(node);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo abrir el archivo');
+    }
+  };
+
   const navItems = [
-    { to: '/drive', label: 'Mi Unidad', icon: HardDrive, exact: true },
-    { to: '/spaces', label: 'Espacios', icon: Users, exact: false },
-    { to: '/shared', label: 'Compartido conmigo', icon: Cloud, exact: true },
-    { to: '/recent', label: 'Recientes', icon: Clock, exact: true },
-    { to: '/starred', label: 'Destacados', icon: Star, exact: true },
-    { to: '/trash', label: 'Papelera', icon: Trash2, exact: true },
+    { to: '/drive', label: 'Mi Unidad', icon: HardDrive, exact: true, testId: 'nav-drive' },
+    { to: '/spaces', label: 'Espacios', icon: Users, exact: false, testId: 'nav-spaces' },
+    { to: '/shared', label: 'Compartido conmigo', icon: Cloud, exact: true, testId: 'nav-shared' },
+    { to: '/recent', label: 'Recientes', icon: Clock, exact: true, testId: 'nav-recent' },
+    { to: '/starred', label: 'Destacados', icon: Star, exact: true, testId: 'nav-starred' },
+    { to: '/vault', label: 'Caja Fuerte', icon: Lock, exact: true, testId: 'nav-vault' },
+    { to: '/trash', label: 'Papelera', icon: Trash2, exact: true, testId: 'nav-trash' },
   ];
 
   const renderSidebarContent = (collapsed: boolean) => (
@@ -244,6 +371,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           <DropdownMenu.Trigger asChild>
             <button
               type="button"
+              data-testid="new-menu-button"
+              aria-label="Crear o subir nuevo elemento"
               className={`w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-semibold text-sm shadow-md hover:opacity-95 transition-all ${
                 collapsed ? 'h-11 px-0' : 'h-11 px-4'
               }`}
@@ -297,6 +426,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <DropdownMenu.Separator className="my-1 h-px bg-border" />
 
               <DropdownMenu.Item
+                data-testid="new-menu-markdown"
                 onSelect={() => {
                   setMobileMenuOpen(false);
                   if (!targetSpaceId) {
@@ -309,6 +439,33 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <FileCode2 className="w-4 h-4 text-sky-500" />
                 <span>Nota Markdown (.md)</span>
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Item
+                data-testid="new-menu-diagram"
+                onSelect={() => dispatchDriveToolEvent('nexdrive:open-diagram')}
+                className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+              >
+                <PenTool className="w-4 h-4 text-violet-500" />
+                <span>Diagrama / Pizarra</span>
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Item
+                data-testid="new-menu-remote-fetch"
+                onSelect={() => dispatchDriveToolEvent('nexdrive:open-remote-fetch')}
+                className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+              >
+                <Globe className="w-4 h-4 text-cyan-500" />
+                <span>Importar desde URL</span>
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Item
+                data-testid="new-menu-scanner"
+                onSelect={() => dispatchDriveToolEvent('nexdrive:open-scanner')}
+                className="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-accent focus:outline-none"
+              >
+                <Camera className="w-4 h-4 text-emerald-500" />
+                <span>Escáner de documentos</span>
               </DropdownMenu.Item>
 
               {officeEnabled && (
@@ -382,12 +539,13 @@ export const AppShell: React.FC<AppShellProps> = ({
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = item.exact
-            ? location.pathname === item.to
+            ? location.pathname === item.to && !(item.to === '/drive' && activeTagParam)
             : location.pathname.startsWith(item.to);
           return (
             <NavLink
               key={item.to}
               to={item.to}
+              data-testid={item.testId}
               onClick={() => setMobileMenuOpen(false)}
               title={collapsed ? item.label : undefined}
               className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
@@ -402,10 +560,46 @@ export const AppShell: React.FC<AppShellProps> = ({
           );
         })}
 
+        {/* Etiquetas */}
+        {!collapsed && tags.length > 0 && (
+          <div className="pt-3 mt-3 border-t space-y-1" data-testid="sidebar-tags">
+            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <TagIcon className="w-3 h-3" />
+              Etiquetas
+            </p>
+            {tags.map((tag) => {
+              const isTagActive = location.pathname === '/drive' && activeTagParam === tag.id;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  data-testid={`sidebar-tag-${tag.id}`}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    navigate(`/drive?tag=${encodeURIComponent(tag.id)}`);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-colors text-left ${
+                    isTagActive
+                      ? 'bg-primary/12 text-primary'
+                      : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: tag.color || '#3b82f6' }}
+                  />
+                  <span className="truncate">{tag.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {user?.role === 'admin' && (
           <div className="pt-3 mt-3 border-t">
             <NavLink
               to="/admin"
+              data-testid="nav-admin"
               onClick={() => setMobileMenuOpen(false)}
               title={collapsed ? 'Administración' : undefined}
               className={({ isActive }) =>
@@ -423,13 +617,28 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
       </nav>
 
-      {/* Storage Quota Bar */}
+      {/* Storage Quota Bar (clickable -> /storage analyzer) */}
       {!collapsed && (
-        <div className="p-4 border-t bg-muted/20 space-y-2 shrink-0">
+        <button
+          type="button"
+          data-testid="sidebar-storage-meter"
+          aria-label="Abrir analizador de almacenamiento"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            navigate('/storage');
+          }}
+          className="w-full text-left p-4 border-t bg-muted/20 hover:bg-accent/50 transition-colors space-y-2 shrink-0 group"
+        >
           <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-muted-foreground">Almacenamiento</span>
-            {quotaMax && quotaMax > 0 && (
+            <span className="font-medium text-muted-foreground group-hover:text-foreground transition-colors">
+              Almacenamiento
+            </span>
+            {quotaMax && quotaMax > 0 ? (
               <span className="text-[11px] font-semibold">{quotaPct}%</span>
+            ) : (
+              <span className="text-[10px] font-medium text-primary opacity-80 group-hover:opacity-100">
+                Analizar →
+              </span>
             )}
           </div>
           <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
@@ -446,7 +655,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {formatBytes(quotaUsed)}{' '}
             {quotaMax && quotaMax > 0 ? `de ${formatBytes(quotaMax)}` : 'usados (Ilimitado)'}
           </p>
-        </div>
+        </button>
       )}
     </div>
   );
@@ -569,9 +778,280 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
             </button>
 
-            {/* Real-Time Job Center */}
+            {/* Unified Centro de Tareas y Notificaciones */}
             <div className="shrink-0">
-              <JobCenter />
+              <Popover.Root
+                open={centerOpen}
+                onOpenChange={(nextOpen) => {
+                  setCenterOpen(nextOpen);
+                  if (nextOpen) {
+                    markJobsRead();
+                    void notificationsQuery.refetch();
+                    if (activeJobs.length > 0 && notifUnreadCount === 0) {
+                      setCenterTab('jobs');
+                    }
+                  }
+                }}
+              >
+                <Popover.Trigger asChild>
+                  <button
+                    type="button"
+                    data-testid="notification-center-button"
+                    title="Centro de Tareas y Notificaciones"
+                    aria-label="Centro de Tareas y Notificaciones"
+                    className="relative inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    {activeJobs.length > 0 ? (
+                      <Loader2 className="w-4 h-4 text-primary animate-spin" />
+                    ) : (
+                      <Bell className="w-4 h-4" />
+                    )}
+                    {totalBadgeCount > 0 ? (
+                      <span
+                        data-testid="notification-unread-badge"
+                        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold tabular-nums"
+                      >
+                        {totalBadgeCount > 99 ? '99+' : totalBadgeCount}
+                      </span>
+                    ) : (
+                      hasAnyUnread && (
+                        <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-primary" />
+                      )
+                    )}
+                  </button>
+                </Popover.Trigger>
+
+                <Popover.Portal>
+                  <Popover.Content
+                    sideOffset={8}
+                    align="end"
+                    data-testid="notification-center-popover"
+                    className="z-50 w-[380px] max-w-[calc(100vw-1rem)] rounded-2xl border bg-popover text-popover-foreground shadow-2xl overflow-hidden"
+                  >
+                    <div className="px-4 py-3 border-b bg-muted/30 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Bell className="w-4 h-4 text-primary shrink-0" />
+                        <span className="text-xs font-semibold truncate">
+                          Centro de Tareas y Notificaciones
+                        </span>
+                      </div>
+                      {notifUnreadCount > 0 && (
+                        <button
+                          type="button"
+                          data-testid="mark-all-notifications-read"
+                          disabled={markingAllRead}
+                          onClick={() => void handleMarkAllNotificationsRead()}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-primary hover:bg-primary/10 disabled:opacity-50 shrink-0"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          Marcar todas leídas
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 border-b text-xs font-medium bg-card">
+                      <button
+                        type="button"
+                        onClick={() => setCenterTab('notifications')}
+                        className={`py-2 flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                          centerTab === 'notifications'
+                            ? 'border-primary text-primary'
+                            : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Bell className="w-3.5 h-3.5" />
+                        Notificaciones ({notifUnreadCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCenterTab('jobs')}
+                        className={`py-2 flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                          centerTab === 'jobs'
+                            ? 'border-primary text-primary'
+                            : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Activity
+                          className={`w-3.5 h-3.5 ${activeJobs.length > 0 ? 'animate-pulse' : ''}`}
+                        />
+                        Tareas ({activeJobs.length > 0 ? activeJobs.length : jobs.length})
+                      </button>
+                    </div>
+
+                    <div className="max-h-80 overflow-y-auto divide-y">
+                      {centerTab === 'notifications' ? (
+                        notificationsQuery.isLoading ? (
+                          <div className="py-10 px-4 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            Cargando notificaciones...
+                          </div>
+                        ) : notifications.length === 0 ? (
+                          <div className="py-10 px-4 text-center text-xs text-muted-foreground space-y-1">
+                            <p className="font-medium text-foreground">Todo al día</p>
+                            <p>No tienes notificaciones pendientes por revisar.</p>
+                          </div>
+                        ) : (
+                          notifications.map((n) => {
+                            const unread = !n.read_at;
+                            return (
+                              <button
+                                key={n.id}
+                                type="button"
+                                onClick={() => {
+                                  if (unread) {
+                                    void handleMarkSingleRead(n.id);
+                                  }
+                                }}
+                                className={`w-full text-left p-3.5 space-y-1 text-xs transition-colors hover:bg-accent/50 ${
+                                  unread ? 'bg-primary/5' : ''
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="font-semibold text-foreground flex items-center gap-1.5 min-w-0">
+                                    {unread && (
+                                      <span className="w-2 h-2 rounded-full bg-primary shrink-0" />
+                                    )}
+                                    <span className="truncate">{n.title}</span>
+                                  </p>
+                                  <span className="text-[10px] text-muted-foreground shrink-0">
+                                    {formatRelativeDate(n.created_at)}
+                                  </span>
+                                </div>
+                                {n.body && (
+                                  <p className="text-[11px] text-muted-foreground leading-relaxed line-clamp-2">
+                                    {n.body}
+                                  </p>
+                                )}
+                              </button>
+                            );
+                          })
+                        )
+                      ) : jobs.length === 0 ? (
+                        <div className="py-10 px-4 text-center text-xs text-muted-foreground space-y-1">
+                          <p className="font-medium text-foreground">Sin tareas en curso</p>
+                          <p>Las conversiones, descargas URL y tareas PDF aparecerán aquí.</p>
+                        </div>
+                      ) : (
+                        jobs.map((job) => {
+                          const isActiveJob = job.status === 'queued' || job.status === 'running';
+                          const pct = Math.max(0, Math.min(100, job.progress ?? 0));
+                          const result = parseJobResult(job.result_json);
+                          const outputNodeId = getJobOutputNodeId(job);
+                          const folderUrl = getJobFolderUrl(result);
+                          const outputName =
+                            typeof result.output_name === 'string'
+                              ? result.output_name
+                              : undefined;
+                          const isCancelling = cancellingJobIds.has(job.id);
+
+                          return (
+                            <div key={job.id} className="p-3.5 space-y-2 text-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {isActiveJob ? (
+                                    <Loader2 className="w-4 h-4 text-primary animate-spin shrink-0" />
+                                  ) : job.status === 'completed' ? (
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                                  ) : job.status === 'failed' ? (
+                                    <XCircle className="w-4 h-4 text-destructive shrink-0" />
+                                  ) : (
+                                    <Ban className="w-4 h-4 text-muted-foreground shrink-0" />
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="font-semibold truncate">
+                                      {getJobTypeLabel(job.type)}
+                                    </p>
+                                    {outputName ? (
+                                      <p className="text-[11px] text-muted-foreground truncate">
+                                        {outputName}
+                                      </p>
+                                    ) : (
+                                      <p className="text-[11px] text-muted-foreground">
+                                        {job.status === 'queued'
+                                          ? 'En cola'
+                                          : job.status === 'running'
+                                            ? 'Procesando'
+                                            : formatRelativeDate(job.updated_at)}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                {isActiveJob ? (
+                                  <span className="text-xs font-bold text-primary tabular-nums shrink-0">
+                                    {pct}%
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-muted-foreground shrink-0">
+                                    {formatRelativeDate(job.updated_at)}
+                                  </span>
+                                )}
+                              </div>
+
+                              {isActiveJob && (
+                                <>
+                                  <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                                    <div
+                                      className="h-full bg-primary rounded-full transition-all duration-300"
+                                      style={{ width: `${Math.max(4, pct)}%` }}
+                                    />
+                                  </div>
+                                  <div className="flex justify-end">
+                                    <button
+                                      type="button"
+                                      disabled={isCancelling}
+                                      onClick={() => void handleCancelJob(job.id)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                                    >
+                                      {isCancelling ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Ban className="w-3 h-3" />
+                                      )}
+                                      Cancelar
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+
+                              {job.error && (
+                                <p className="text-[11px] text-destructive pl-6 line-clamp-2">
+                                  {job.error}
+                                </p>
+                              )}
+
+                              {job.status === 'completed' && (outputNodeId || folderUrl) && (
+                                <div className="flex items-center gap-2 pl-6">
+                                  {outputNodeId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenJobOutput(outputNodeId)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent text-[11px] font-medium"
+                                    >
+                                      <ExternalLink className="w-3 h-3" /> Abrir
+                                    </button>
+                                  )}
+                                  {folderUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCenterOpen(false);
+                                        navigate(folderUrl);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent text-[11px] font-medium"
+                                    >
+                                      <FolderOpen className="w-3 h-3" /> Carpeta
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
             </div>
 
             {/* User Profile Menu */}

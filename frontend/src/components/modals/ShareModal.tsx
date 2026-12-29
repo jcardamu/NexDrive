@@ -130,6 +130,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
   const [linkPassword, setLinkPassword] = useState('');
   const [showLinkPassword, setShowLinkPassword] = useState(false);
   const [linkExpiry, setLinkExpiry] = useState('');
+  const [allowDownload, setAllowDownload] = useState(true);
+  const [maxDownloads, setMaxDownloads] = useState('');
+  const [watermarkText, setWatermarkText] = useState('');
+  const [notifyOnAccess, setNotifyOnAccess] = useState(false);
   const [creatingLink, setCreatingLink] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
@@ -208,13 +212,22 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
     setCreatingLink(true);
     try {
       const expiresAt = linkExpiry ? new Date(linkExpiry).toISOString() : null;
+      const parsedMax = maxDownloads.trim() ? Number.parseInt(maxDownloads.trim(), 10) : null;
       await api.createNodePublicLink(node.id, {
         permission: node.is_folder ? linkPerm : 'viewer',
         password: linkPassword.trim() ? linkPassword.trim() : null,
         expires_at: expiresAt,
+        allow_download: allowDownload,
+        max_downloads: parsedMax && Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : null,
+        watermark_text: watermarkText.trim() ? watermarkText.trim() : null,
+        notify_on_access: notifyOnAccess,
       });
       setLinkPassword('');
       setLinkExpiry('');
+      setAllowDownload(true);
+      setMaxDownloads('');
+      setWatermarkText('');
+      setNotifyOnAccess(false);
       toast.success('Enlace público creado');
       await queryClient.invalidateQueries({ queryKey: ['node-public-links', node.id] });
     } catch (err) {
@@ -375,60 +388,114 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
 
           <form
             onSubmit={handleCreatePublicLink}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-3 rounded-xl border bg-muted/30"
+            className="space-y-3 p-3.5 rounded-xl border bg-muted/30"
           >
-            <select
-              value={node?.is_folder ? linkPerm : 'viewer'}
-              onChange={(e) => setLinkPerm(e.target.value as 'viewer' | 'upload')}
-              disabled={!node?.is_folder}
-              className="rounded-lg border bg-background px-2.5 py-2 text-xs font-medium"
-            >
-              <option value="viewer">Solo lectura</option>
-              {node?.is_folder && (
-                <option value="upload">Buzón de subida (File Drop)</option>
-              )}
-            </select>
-            <div className="relative">
-              <input
-                type={showLinkPassword ? 'text' : 'password'}
-                name="public_link_new_pw"
-                autoComplete="new-password"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                value={linkPassword}
-                onChange={(e) => setLinkPassword(e.target.value)}
-                placeholder="Contraseña (opcional, ≥4)"
-                minLength={4}
-                className="w-full rounded-lg border bg-background px-2.5 py-2 pr-8 text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => setShowLinkPassword((v) => !v)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                title={showLinkPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+            <div className="flex flex-wrap gap-2">
+              <select
+                value={node?.is_folder ? linkPerm : 'viewer'}
+                onChange={(e) => setLinkPerm(e.target.value as 'viewer' | 'upload')}
+                disabled={!node?.is_folder}
+                className="flex-1 min-w-[140px] rounded-lg border bg-background px-2.5 py-2 text-xs font-medium"
               >
-                {showLinkPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <option value="viewer">Solo lectura</option>
+                {node?.is_folder && (
+                  <option value="upload">Buzón de subida (File Drop)</option>
+                )}
+              </select>
+              <div className="relative flex-1 min-w-[190px]">
+                <input
+                  type={showLinkPassword ? 'text' : 'password'}
+                  name="public_link_new_pw"
+                  autoComplete="new-password"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  value={linkPassword}
+                  onChange={(e) => setLinkPassword(e.target.value)}
+                  placeholder="Contraseña (opcional)"
+                  minLength={4}
+                  className="w-full min-w-[180px] rounded-lg border bg-background px-2.5 py-2 pr-8 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLinkPassword((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  title={showLinkPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
+                  {showLinkPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <input
+                type="datetime-local"
+                value={linkExpiry}
+                onChange={(e) => setLinkExpiry(e.target.value)}
+                title="Fecha de expiración (opcional)"
+                className="flex-1 min-w-[175px] rounded-lg border bg-background px-2.5 py-2 text-xs"
+              />
+            </div>
+
+            {/* Advanced share security controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <div className="space-y-1">
+                <label className="text-[11px] text-muted-foreground">
+                  Marca de agua (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={watermarkText}
+                  onChange={(e) => setWatermarkText(e.target.value)}
+                  placeholder="Ej: Confidencial · Cliente ACME"
+                  className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-muted-foreground">
+                  Límite de descargas (opcional)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={maxDownloads}
+                  onChange={(e) => setMaxDownloads(e.target.value)}
+                  placeholder="Sin límite"
+                  className="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-4 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!allowDownload}
+                    onChange={(e) => setAllowDownload(!e.target.checked)}
+                    className="rounded border"
+                  />
+                  <span>Solo lectura sin descarga</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyOnAccess}
+                    onChange={(e) => setNotifyOnAccess(e.target.checked)}
+                    className="rounded border"
+                  />
+                  <span>Notificarme al abrir</span>
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={creatingLink}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95 disabled:opacity-50 shrink-0"
+              >
+                {creatingLink ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                Crear enlace
               </button>
             </div>
-            <input
-              type="datetime-local"
-              value={linkExpiry}
-              onChange={(e) => setLinkExpiry(e.target.value)}
-              title="Fecha de expiración (opcional)"
-              className="rounded-lg border bg-background px-2.5 py-2 text-xs"
-            />
-            <button
-              type="submit"
-              disabled={creatingLink}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-95 disabled:opacity-50"
-            >
-              {creatingLink ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Plus className="w-3.5 h-3.5" />
-              )}
-              Crear enlace
-            </button>
           </form>
 
           <div className="rounded-xl border divide-y bg-muted/20">
@@ -442,10 +509,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
               linksQuery.data!.items.map((link) => (
                 <div
                   key={link.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                  className="px-3.5 py-3 text-xs space-y-2"
                 >
-                  <div className="min-w-0 w-full sm:w-auto flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {link.permission === 'upload' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-medium">
                           <UploadCloud className="w-3 h-3" /> File Drop
@@ -456,36 +523,56 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
                         </span>
                       )}
                       {link.has_password && (
-                        <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium">
                           <Lock className="w-3 h-3" /> Protegido
                         </span>
                       )}
+                      {link.allow_download === false && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 font-medium">
+                          Sin descarga
+                        </span>
+                      )}
+                      {link.watermark_text && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400 font-medium">
+                          Marca de agua
+                        </span>
+                      )}
+                      {link.notify_on_access && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-600 dark:text-violet-400 font-medium">
+                          Notificar
+                        </span>
+                      )}
                       <span className="text-muted-foreground">
-                        {link.download_count} descargas
+                        {link.download_count}
+                        {link.max_downloads ? ` / ${link.max_downloads}` : ''} descargas
                       </span>
+                      {link.expires_at && (
+                        <span className="text-muted-foreground">
+                          · Expira: {formatDateTime(link.expires_at)}
+                        </span>
+                      )}
                     </div>
-                    <p className="font-mono text-[11px] text-muted-foreground truncate">
-                      {buildShareUrl(link)}
-                      {link.expires_at ? ` · Expira: ${formatDateTime(link.expires_at)}` : ''}
-                    </p>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex-1 min-w-0 rounded-lg border bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground select-all truncate">
+                      {buildShareUrl(link)}
+                    </div>
                     <button
                       type="button"
                       onClick={() => copyLink(link)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border bg-background hover:bg-accent font-medium"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border bg-background hover:bg-accent font-medium shrink-0 whitespace-nowrap"
                     >
                       {copiedToken === link.token ? (
                         <Check className="w-3.5 h-3.5 text-emerald-500" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
-                      Copiar
+                      {copiedToken === link.token ? 'Copiado' : 'Copiar'}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleDeletePublicLink(link.id)}
-                      className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-accent"
+                      className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-accent shrink-0"
                       title="Revocar enlace"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

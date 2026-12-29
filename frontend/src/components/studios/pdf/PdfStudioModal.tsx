@@ -1041,14 +1041,14 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             type="button"
             onClick={handleAttemptClose}
             className="p-2 rounded-xl hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
-            title="Cerrar PDF Studio"
-            aria-label="Cerrar PDF Studio"
+            title="Cerrar Editor de PDF"
+            aria-label="Cerrar Editor de PDF"
           >
             <X className="w-5 h-5" />
           </button>
           <div className="min-w-0">
             <h2 className="text-xs sm:text-sm font-semibold truncate flex items-center gap-1.5 sm:gap-2">
-              <span className="hidden sm:inline shrink-0">PDF Studio —</span>
+              <span className="hidden sm:inline shrink-0">Editor de PDF —</span>
               <span className="truncate">{node.name}</span>
               {isDirty && (
                 <span className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold shrink-0">
@@ -1355,8 +1355,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             />
           </label>
 
-          <label className="flex items-center gap-1 text-[11px] text-muted-foreground" title="Opacidad">
-            <span>Opac.</span>
+          <label className="flex items-center gap-2 text-[11px] text-muted-foreground ml-1" title="Opacidad">
+            <span className="whitespace-nowrap">Opacidad</span>
             <input
               type="range"
               min={0.1}
@@ -1364,8 +1364,11 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               step={0.1}
               value={opacity}
               onChange={(e) => setOpacity(Number(e.target.value))}
-              className="w-14 accent-primary"
+              className="w-16 accent-primary"
             />
+            <span className="tabular-nums font-medium min-w-[2.75rem] text-right">
+              {Math.round(opacity * 100)}%
+            </span>
           </label>
         </div>
 
@@ -1647,7 +1650,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
         >
           {loading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground my-auto">
-              <Loader2 className="w-5 h-5 animate-spin" /> Cargando PDF Studio...
+              <Loader2 className="w-5 h-5 animate-spin" /> Cargando Editor de PDF...
             </div>
           ) : loadError ? (
             <div className="my-auto max-w-md text-center space-y-3 rounded-xl border bg-card p-6 shadow-sm">
@@ -1849,20 +1852,24 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                 />
               </label>
 
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[11px]">
+              <label className="block space-y-1.5">
+                <div className="flex items-center justify-between gap-4 text-[11px] pr-1">
                   <span className="text-muted-foreground">Opacidad</span>
-                  <span className="font-semibold tabular-nums">{Math.round(opacity * 100)}%</span>
+                  <span className="font-semibold tabular-nums min-w-[3.25rem] text-right">
+                    {Math.round(opacity * 100)}%
+                  </span>
                 </div>
-                <input
-                  type="range"
-                  min={0.1}
-                  max={1}
-                  step={0.1}
-                  value={opacity}
-                  onChange={(e) => setOpacity(Number(e.target.value))}
-                  className="w-full accent-primary"
-                />
+                <div className="px-0.5 py-1">
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.1}
+                    value={opacity}
+                    onChange={(e) => setOpacity(Number(e.target.value))}
+                    className="w-full accent-primary"
+                  />
+                </div>
               </label>
 
               {acroFields.length > 0 && (
@@ -1996,9 +2003,9 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               type="button"
               disabled={saving}
               onClick={() => void handleSave('copy', copySpaceId, copyParentId, copyName)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-primary-foreground font-semibold"
+              className="inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl bg-primary text-primary-foreground font-semibold whitespace-nowrap shrink-0"
             >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
               Guardar copia
             </button>
           </div>

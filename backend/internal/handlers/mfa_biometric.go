@@ -98,6 +98,20 @@ func (h *Handler) issueMFATrustDeviceTx(
 	now := time.Now().UTC()
 	exp := now.Add(time.Duration(days) * 24 * time.Hour)
 
+	// Revoke any existing active trust entries for the same browser/device + IP so
+	// trusting the same client updates cleanly instead of accumulating duplicate rows.
+	if _, err := tx.Exec(ctx, `
+		UPDATE trusted_mfa_devices
+		SET revoked_at = NOW()
+		WHERE user_id = $1
+		  AND client_type = $2
+		  AND device_name = $3
+		  AND ip_address = $4
+		  AND revoked_at IS NULL
+	`, userID, normClient, cleanName, ip); err != nil {
+		return "", nil, err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO trusted_mfa_devices (
 			user_id, token_hash, device_name, client_type, ip_address, user_agent, created_at, last_used_at, expires_at

@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -51,6 +51,15 @@ const PublicSharePage = React.lazy(() =>
 );
 const SecuritySettingsPage = React.lazy(() =>
   import('@/pages/SecuritySettingsPage').then((m) => ({ default: m.SecuritySettingsPage }))
+);
+const StorageAnalyzerPage = React.lazy(() =>
+  import('@/pages/StorageAnalyzerPage').then((m) => ({ default: m.StorageAnalyzerPage }))
+);
+const VaultPage = React.lazy(() =>
+  import('@/pages/VaultPage').then((m) => ({ default: m.VaultPage }))
+);
+const GlobalAudioPlayer = React.lazy(() =>
+  import('@/components/media/GlobalAudioPlayer').then((m) => ({ default: m.GlobalAudioPlayer }))
 );
 
 const queryClient = new QueryClient({
@@ -282,7 +291,43 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+const AuthenticatedGlobalAudio: React.FC = () => {
+  const user = useAuthStore((s) => s.user);
+  if (!user) return null;
+  return (
+    <Suspense fallback={null}>
+      <GlobalAudioPlayer />
+    </Suspense>
+  );
+};
+
 export const App: React.FC = () => {
+  const themeMode = useThemeStore((s) => s.mode);
+  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => {
+    if (themeMode === 'dark') return 'dark';
+    if (themeMode === 'light') return 'light';
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    if (themeMode === 'dark' || themeMode === 'light') {
+      setResolvedTheme(themeMode);
+      return;
+    }
+    if (typeof window === 'undefined' || !window.matchMedia) {
+      setResolvedTheme('light');
+      return;
+    }
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setResolvedTheme(mql.matches ? 'dark' : 'light');
+    update();
+    mql.addEventListener('change', update);
+    return () => mql.removeEventListener('change', update);
+  }, [themeMode]);
+
   return (
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
@@ -409,14 +454,31 @@ export const App: React.FC = () => {
                 </RequireAuth>
               }
             />
+            <Route
+              path="/storage"
+              element={
+                <RequireAuth>
+                  <StorageAnalyzerPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/vault"
+              element={
+                <RequireAuth>
+                  <VaultPage />
+                </RequireAuth>
+              }
+            />
             <Route path="*" element={<Navigate to="/drive" replace />} />
             </Routes>
           </Suspense>
+          <AuthenticatedGlobalAudio />
           <GlobalSudoHost />
             </BootstrapGate>
           </AppShell>
         </BrowserRouter>
-        <Toaster richColors position="bottom-left" />
+        <Toaster theme={resolvedTheme} richColors position="bottom-right" />
       </QueryClientProvider>
     </AppErrorBoundary>
   );

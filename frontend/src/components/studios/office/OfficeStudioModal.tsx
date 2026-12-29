@@ -11,7 +11,6 @@ import {
   FilePlus2,
   Loader2,
   RefreshCw,
-  Save,
   Share2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -839,23 +838,7 @@ export const OfficeStudioModal: React.FC<OfficeStudioModalProps> = ({
             </div>
           )}
 
-          {!isPublic && effectiveCanEdit && officeReady && (
-            <button
-              type="button"
-              onClick={() => void handleForceSave(false)}
-              disabled={forcingSave}
-              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent disabled:opacity-50 shrink-0 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0"
-              title="Guardar cambios"
-              aria-label="Guardar"
-            >
-              {forcingSave ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Save className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span className="hidden sm:inline">Guardar</span>
-            </button>
-          )}
+          {/* Collabora Online already provides its own Save button; NexDrive displays the live save status badge. */}
 
           {!isPublic && onShare && (
             <button

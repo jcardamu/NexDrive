@@ -39,6 +39,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Image as ImageIcon,
   Italic,
   List,
   ListChecks,
@@ -203,6 +204,8 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
 
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const syncScrollLockRef = useRef<'editor' | 'preview' | null>(null);
   const themeCompartmentRef = useRef(new Compartment());
   const readOnlyCompartmentRef = useRef(new Compartment());
   const lastSavedContentRef = useRef('');
@@ -411,7 +414,24 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
     });
     editorViewRef.current = view;
 
+    const scroller = view.scrollDOM;
+    const onEditorScroll = () => {
+      if (syncScrollLockRef.current === 'preview') return;
+      const previewEl = previewScrollRef.current;
+      if (!previewEl) return;
+      const maxEd = scroller.scrollHeight - scroller.clientHeight;
+      const maxPr = previewEl.scrollHeight - previewEl.clientHeight;
+      if (maxEd <= 0 || maxPr <= 0) return;
+      syncScrollLockRef.current = 'editor';
+      previewEl.scrollTop = (scroller.scrollTop / maxEd) * maxPr;
+      window.requestAnimationFrame(() => {
+        if (syncScrollLockRef.current === 'editor') syncScrollLockRef.current = null;
+      });
+    };
+    scroller.addEventListener('scroll', onEditorScroll, { passive: true });
+
     return () => {
+      scroller.removeEventListener('scroll', onEditorScroll);
       view.destroy();
       editorViewRef.current = null;
     };
@@ -526,6 +546,33 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
   };
 
   const lineCount = useMemo(() => content.split('\n').length, [content]);
+  const wordCount = useMemo(() => {
+    const trimmed = content.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  }, [content]);
+  const charCount = content.length;
+
+  const handleInsertImage = () => {
+    const url = window.prompt('URL de la imagen (https://...):', 'https://');
+    if (!url || !url.trim() || url.trim() === 'https://') return;
+    const alt = window.prompt('Texto alternativo (opcional):', 'imagen') ?? 'imagen';
+    insertSnippet(`![${alt.trim()}](`, `)`, url.trim());
+  };
+
+  const handlePreviewScroll = () => {
+    if (syncScrollLockRef.current === 'editor') return;
+    const previewEl = previewScrollRef.current;
+    const scroller = editorViewRef.current?.scrollDOM;
+    if (!previewEl || !scroller) return;
+    const maxPr = previewEl.scrollHeight - previewEl.clientHeight;
+    const maxEd = scroller.scrollHeight - scroller.clientHeight;
+    if (maxPr <= 0 || maxEd <= 0) return;
+    syncScrollLockRef.current = 'preview';
+    scroller.scrollTop = (previewEl.scrollTop / maxPr) * maxEd;
+    window.requestAnimationFrame(() => {
+      if (syncScrollLockRef.current === 'preview') syncScrollLockRef.current = null;
+    });
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background text-foreground">
@@ -813,9 +860,17 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
           >
             <Code2 className="w-4 h-4" />
           </button>
+          <button
+            type="button"
+            onClick={handleInsertImage}
+            className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center"
+            title="Insertar imagen"
+          >
+            <ImageIcon className="w-4 h-4" />
+          </button>
 
-          <span className="ml-auto text-[11px] text-muted-foreground hidden sm:inline px-2 shrink-0 whitespace-nowrap">
-            {lineCount} líneas · Ctrl+S para guardar
+          <span className="ml-auto text-[11px] text-muted-foreground hidden sm:inline px-2 shrink-0 whitespace-nowrap tabular-nums">
+            {wordCount} palabras · {charCount} car. · {lineCount} líneas
           </span>
         </div>
       )}
@@ -857,6 +912,8 @@ export const NativeTextEditorModal: React.FC<NativeTextEditorModalProps> = ({
 
             {isMarkdown && viewMode !== 'edit' && (
               <div
+                ref={previewScrollRef}
+                onScroll={handlePreviewScroll}
                 className={`min-h-0 h-full overflow-y-auto bg-background ${
                   viewMode === 'split' ? 'w-1/2' : 'flex-1'
                 }`}

@@ -4,31 +4,40 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  Camera,
   Check,
   ChevronRight,
   Copy,
   Download,
+  Eye,
   FileSpreadsheet,
   FolderArchive,
   FolderInput,
   FolderPlus,
+  Headphones,
   ImagePlus,
+  Images,
   Info,
   LayoutGrid,
   LayoutTemplate,
   List,
   Loader2,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
+  Plus,
   Puzzle,
   RefreshCw,
   RotateCcw,
   Share2,
+  ShieldCheck,
   Sparkles,
   Star,
+  Tag as TagIcon,
   Trash2,
   Upload,
   UploadCloud,
+  Wand2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -36,7 +45,8 @@ import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { downloadAuthenticatedFile } from '@/lib/authenticatedMedia';
 import { isNativeApp } from '@/lib/platform';
-import { formatBytes, formatRelativeDate } from '@/lib/format';
+import { formatBytes, formatRelativeDate, getFileCategory } from '@/lib/format';
+import { useAudioPlayerStore } from '@/stores/audioPlayerStore';
 import {
   createLongPressController,
   registerTap,
@@ -93,6 +103,16 @@ const ExtractArchiveModal = React.lazy(() =>
     default: m.ExtractArchiveModal,
   }))
 );
+const ArchivePreviewModal = React.lazy(() =>
+  import('@/components/modals/ArchivePreviewModal').then((m) => ({
+    default: m.ArchivePreviewModal,
+  }))
+);
+const FolderRulesModal = React.lazy(() =>
+  import('@/components/modals/FolderRulesModal').then((m) => ({
+    default: m.FolderRulesModal,
+  }))
+);
 const PdfToolsModal = React.lazy(() =>
   import('@/components/studios/pdf/PdfToolsModal').then((m) => ({
     default: m.PdfToolsModal,
@@ -107,11 +127,30 @@ const LightboxModal = React.lazy(() =>
 
 const NODES_PAGE_SIZE = 200;
 
+function localizeToolLabel(label: string): string {
+  return label
+    .replace(/Thumbnail Generator/gi, 'Generar miniatura')
+    .replace(/PDF Studio/gi, 'Editor de PDF')
+    .replace(/Quick Image Studio/gi, 'Estudio de imagen');
+}
+
+const SEARCH_OPERATORS = [
+  { key: 'tipo:pdf', label: 'tipo:pdf' },
+  { key: 'tipo:imagen', label: 'tipo:imagen' },
+  { key: 'tamaño:>10MB', label: 'tamaño:>10MB' },
+  { key: 'carpeta:', label: 'carpeta:' },
+  { key: 'etiqueta:', label: 'etiqueta:' },
+] as const;
+
+const TAG_PALETTE = ['#2563eb', '#16a34a', '#e11d48', '#d97706', '#7c3aed', '#0891b2'];
+
 interface FileExplorerProps {
   title: string;
   view: DriveView;
   spaceId?: string;
   parentId?: string | null;
+  activeTagId?: string | null;
+  onClearTagFilter?: () => void;
   onNavigateFolder?: (folderId: string | null) => void;
   /** Allow creating folders & uploading into the current view */
   canCreateHere?: boolean;
@@ -140,6 +179,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   view,
   spaceId,
   parentId = null,
+  activeTagId = null,
+  onClearTagFilter,
   onNavigateFolder,
   canCreateHere = false,
   externalCreateFolderOpen,
@@ -152,10 +193,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
   useCapabilitiesStore((s) => s.officeReady);
   const enqueue = useUploadStore((s) => s.enqueue);
+  const playAudioTrack = useAudioPlayerStore((s) => s.playTrack);
 
-  const [layout, setLayout] = useState<'grid' | 'list'>(() => {
+  const [layout, setLayout] = useState<'grid' | 'list' | 'gallery'>(() => {
     const saved = window.localStorage.getItem('nexdrive_layout');
-    return saved === 'list' ? 'list' : 'grid';
+    return saved === 'list' || saved === 'gallery' ? saved : 'grid';
   });
   const [sort, setSort] = useState<SortField>('name');
   const [order, setOrder] = useState<SortOrder>('asc');
@@ -164,6 +206,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [previewNode, setPreviewNode] = useState<DriveNode | null>(null);
   const [previewMode, setPreviewMode] = useState<'view' | 'edit'>('view');
+  const [previewExifOpen, setPreviewExifOpen] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [quickFilterText, setQuickFilterText] = useState('');
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const [newTagName, setNewTagName] = useState('');
 
   const [pdfToolsNode, setPdfToolsNode] = useState<DriveNode | null>(null);
   const [convertModal, setConvertModal] = useState<{
@@ -173,6 +220,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   }>({ open: false, nodes: [] });
   const [compressNodes, setCompressNodes] = useState<DriveNode[]>([]);
   const [extractNode, setExtractNode] = useState<DriveNode | null>(null);
+  const [archivePreviewNode, setArchivePreviewNode] = useState<DriveNode | null>(null);
+  const [rulesFolder, setRulesFolder] = useState<DriveNode | null>(null);
 
   const [internalCreateFolderOpen, setInternalCreateFolderOpen] = useState(false);
   const createFolderOpen = externalCreateFolderOpen ?? internalCreateFolderOpen;
@@ -244,7 +293,18 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     staleTime: 60_000,
   });
 
-  const items = useMemo(() => {
+  const tagsQuery = useQuery({
+    queryKey: ['tags'],
+    queryFn: () => api.listTags(),
+    staleTime: 60_000,
+  });
+  const allTags = useMemo(() => tagsQuery.data?.items ?? [], [tagsQuery.data]);
+  const activeTagObj = useMemo(
+    () => (activeTagId ? allTags.find((t) => t.id === activeTagId) ?? null : null),
+    [allTags, activeTagId]
+  );
+
+  const rawItems = useMemo(() => {
     const pages = nodesQuery.data?.pages ?? [];
     if (pages.length === 0) return [];
     if (pages.length === 1) return pages[0].items;
@@ -260,6 +320,44 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     }
     return merged;
   }, [nodesQuery.data]);
+
+  const items = useMemo(() => {
+    let list = rawItems;
+    if (activeTagId) {
+      list = list.filter((n) => (n.tags ?? []).some((t) => t.id === activeTagId));
+    }
+    const q = quickFilterText.trim().toLowerCase();
+    if (q) {
+      const tokens = q.split(/\s+/);
+      list = list.filter((n) => {
+        for (const tok of tokens) {
+          if (tok === 'tipo:pdf') {
+            if (n.is_folder || (!n.name.toLowerCase().endsWith('.pdf') && n.mime_type !== 'application/pdf')) return false;
+          } else if (tok === 'tipo:imagen' || tok === 'tipo:image') {
+            if (getFileCategory(n.mime_type, n.name, n.is_folder) !== 'image') return false;
+          } else if (tok.startsWith('tamaño:>')) {
+            const num = Number.parseFloat(tok.slice('tamaño:>'.length));
+            if (Number.isFinite(num)) {
+              const bytes = tok.endsWith('kb') ? num * 1024 : num * 1024 * 1024;
+              if (n.size_bytes < bytes) return false;
+            }
+          } else if (tok.startsWith('carpeta:')) {
+            const f = tok.slice('carpeta:'.length);
+            if (f && !(n.parent_path || '').toLowerCase().includes(f)) return false;
+          } else if (tok.startsWith('etiqueta:')) {
+            const tg = tok.slice('etiqueta:'.length);
+            if (tg && !(n.tags ?? []).some((t) => t.name.toLowerCase().includes(tg))) return false;
+          } else {
+            if (!n.name.toLowerCase().includes(tok)) return false;
+          }
+        }
+        return true;
+      });
+    }
+    return list;
+  }, [rawItems, activeTagId, quickFilterText]);
+
+  const showParentPath = view === 'recent' || view === 'starred' || view === 'shared_with_me' || Boolean(quickFilterText.trim());
   const totalItems =
     nodesQuery.data?.pages[nodesQuery.data.pages.length - 1]?.pagination.total ??
     items.length;
@@ -292,12 +390,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     }
     const el = contextMenuRef.current;
     const rect = el?.getBoundingClientRect();
-    const width = rect?.width || 224;
-    const height = rect?.height || 380;
+    const width = rect?.width || 240;
+    const height = Math.min(rect?.height || 420, window.innerHeight * 0.7);
     const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - width - 12));
-    const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - height - 12));
+    // Dynamic upward flip if menu would clip past bottom edge
+    const fitsBelow = contextMenu.y + height + 12 <= window.innerHeight;
+    const top = fitsBelow
+      ? Math.max(12, contextMenu.y)
+      : Math.max(12, Math.min(contextMenu.y - height, window.innerHeight - height - 12));
     setContextMenuPos({ left, top });
-  }, [contextMenu]);
+  }, [contextMenu, tagMenuOpen]);
 
   useEffect(() => {
     window.localStorage.setItem('nexdrive_layout', layout);
@@ -594,13 +696,65 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     handleOpenNode,
   ]);
 
-  // Close context menu on global click
+  // Close context menu and overflow menus on global click
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !moreActionsOpen) return;
+    const close = () => {
+      setContextMenu(null);
+      setTagMenuOpen(false);
+      setMoreActionsOpen(false);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [contextMenu]);
+  }, [contextMenu, moreActionsOpen]);
+
+  const handleToggleTagOnNode = async (node: DriveNode, tagId: string, hasTag: boolean) => {
+    try {
+      if (hasTag) {
+        await api.removeNodeTag(node.id, tagId);
+      } else {
+        await api.addNodeTag(node.id, tagId);
+      }
+      refreshNodes();
+      toast.success(hasTag ? 'Etiqueta quitada' : 'Etiqueta asignada');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al actualizar etiqueta');
+    }
+  };
+
+  const handleCreateAndAssignTag = async (node: DriveNode) => {
+    const clean = newTagName.trim();
+    if (!clean) return;
+    try {
+      const color = TAG_PALETTE[allTags.length % TAG_PALETTE.length];
+      const created = await api.createTag({ name: clean, color });
+      await api.addNodeTag(node.id, created.id);
+      setNewTagName('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['tags'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodes'] }),
+      ]);
+      toast.success(`Etiqueta "${created.name}" creada y asignada`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al crear etiqueta');
+    }
+  };
+
+  const handleMoveToVault = async (node: DriveNode) => {
+    try {
+      await api.toggleNodeVault(node.id, { is_vault: true });
+      setSelectedIds(new Set());
+      toast.success(`"${node.name}" movido a la Caja Fuerte`);
+      refreshNodes();
+      void queryClient.invalidateQueries({ queryKey: ['vault-status'] });
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Configura tu PIN en /vault antes de mover archivos a la Caja Fuerte'
+      );
+    }
+  };
 
   const triggerOpenNode = useCallback(
     (node: DriveNode) => {
@@ -1029,6 +1183,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               >
                 <List className="w-4 h-4" />
               </button>
+              <button
+                type="button"
+                onClick={() => setLayout('gallery')}
+                className={`p-1.5 rounded-md ${
+                  layout === 'gallery' ? 'bg-background shadow-xs text-foreground' : 'text-muted-foreground'
+                }`}
+                title="Vista galería / álbum"
+              >
+                <Images className="w-4 h-4" />
+              </button>
             </div>
 
             <button
@@ -1046,26 +1210,76 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           </div>
         </div>
 
-        {/* Dynamic Contextual Selection Toolbar (floating overlay on <md so long-press never shifts cards) */}
-        {selectedNodes.length > 0 && (
-          <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-2 z-30 md:static md:inset-x-auto md:bottom-auto md:z-auto flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2 px-3 py-2.5 md:px-5 md:py-2 rounded-2xl md:rounded-none border md:border-0 md:border-b bg-background/95 md:bg-primary/10 backdrop-blur-md md:backdrop-blur-none shadow-2xl md:shadow-none text-xs">
-            <div className="flex items-center justify-between md:justify-start gap-2 font-medium shrink-0">
-              <div className="flex items-center gap-2">
+        {/* Quick Filter & Search Operator Chips */}
+        <div className="px-3 sm:px-5 py-1.5 border-b bg-card/20 flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-[11px]">
+          {activeTagId && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary/15 text-primary font-medium shrink-0">
+              <TagIcon className="w-3 h-3" />
+              {activeTagObj?.name ?? 'Etiqueta'}
+              {onClearTagFilter && (
                 <button
                   type="button"
-                  onClick={() => setSelectedIds(new Set())}
-                  className="p-1 rounded hover:bg-primary/15 shrink-0"
-                  title="Limpiar selección (Esc)"
+                  onClick={onClearTagFilter}
+                  className="hover:opacity-70"
+                  aria-label="Quitar filtro de etiqueta"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3 h-3" />
                 </button>
-                <span className="whitespace-nowrap">
-                  {selectedNodes.length} seleccionado{selectedNodes.length > 1 ? 's' : ''}
-                </span>
-              </div>
+              )}
+            </span>
+          )}
+          <input
+            type="text"
+            value={quickFilterText}
+            onChange={(e) => setQuickFilterText(e.target.value)}
+            placeholder="Filtrar vista (ej: tipo:pdf, tamaño:>10MB)..."
+            className="min-w-[180px] max-w-xs flex-1 rounded-lg border bg-background px-2.5 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+          <div className="flex items-center gap-1 shrink-0">
+            {SEARCH_OPERATORS.map((op) => (
+              <button
+                key={op.key}
+                type="button"
+                onClick={() =>
+                  setQuickFilterText((prev) =>
+                    prev.includes(op.key) ? prev : `${prev ? `${prev.trim()} ` : ''}${op.key}`
+                  )
+                }
+                className="px-2 py-0.5 rounded-full border bg-background hover:bg-accent text-muted-foreground hover:text-foreground whitespace-nowrap transition-colors"
+              >
+                {op.label}
+              </button>
+            ))}
+            {quickFilterText && (
+              <button
+                type="button"
+                onClick={() => setQuickFilterText('')}
+                className="px-2 py-0.5 rounded-full text-destructive hover:bg-destructive/10 whitespace-nowrap"
+              >
+                Limpiar
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Dynamic Contextual Selection Toolbar (single-row with Más dropdown on desktop) */}
+        {selectedNodes.length > 0 && (
+          <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-2 z-30 md:static md:inset-x-auto md:bottom-auto md:z-20 flex items-center justify-between gap-2 px-3 py-2 md:px-5 md:py-2 rounded-2xl md:rounded-none border md:border-0 md:border-b bg-background/95 md:bg-primary/10 backdrop-blur-md md:backdrop-blur-none shadow-2xl md:shadow-none text-xs">
+            <div className="flex items-center gap-2 font-medium shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="p-1 rounded hover:bg-primary/15 shrink-0"
+                title="Limpiar selección (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <span className="whitespace-nowrap">
+                {selectedNodes.length} seleccionado{selectedNodes.length > 1 ? 's' : ''}
+              </span>
             </div>
 
-            <div className="flex items-center md:flex-wrap gap-1.5 overflow-x-auto md:overflow-visible pb-0.5 md:pb-0 [&_button]:shrink-0 [&_button]:whitespace-nowrap">
+            <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto md:overflow-visible [&_button]:shrink-0 [&_button]:whitespace-nowrap">
               {view === 'trash' ? (
                 <>
                   <button
@@ -1096,6 +1310,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       : 'Descargar'}
                   </button>
 
+                  {selectedNodes.length === 1 && canWriteSelection && (
+                    <button
+                      type="button"
+                      onClick={() => setShareNode(selectedNodes[0])}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <Share2 className="w-3.5 h-3.5" /> Compartir
+                    </button>
+                  )}
+
                   {canConvertSelection && (
                     <button
                       type="button"
@@ -1106,45 +1330,10 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           mergeImages: false,
                         })
                       }
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                      className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5 text-primary" />
-                      {selectedNodes.length > 1 ? 'Convertir seleccionados' : 'Convertir a...'}
-                    </button>
-                  )}
-
-                  {canMergeSelectionImages && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConvertModal({
-                          open: true,
-                          nodes: selectedNodes,
-                          mergeImages: true,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5 text-indigo-500" />
-                      Combinar imágenes en PDF
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setCompressNodes(selectedNodes)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
-                  >
-                    <Archive className="w-3.5 h-3.5" /> Comprimir en ZIP / TAR.GZ
-                  </button>
-
-                  {selectedNodes.length === 1 && canWriteSelection && (
-                    <button
-                      type="button"
-                      onClick={() => setShareNode(selectedNodes[0])}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
-                    >
-                      <Share2 className="w-3.5 h-3.5" /> Compartir
+                      Convertir
                     </button>
                   )}
 
@@ -1158,47 +1347,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           nodeIds: selectedNodes.map((n) => n.id),
                         })
                       }
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                      className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
                     >
                       <FolderInput className="w-3.5 h-3.5" /> Mover
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDestModal({
-                        open: true,
-                        mode: 'copy',
-                        nodeIds: selectedNodes.map((n) => n.id),
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
-                  >
-                    <Copy className="w-3.5 h-3.5" /> Copiar
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleToggleStar(
-                        selectedNodes,
-                        selectedNodes.some((n) => !n.is_starred)
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
-                  >
-                    <Star className="w-3.5 h-3.5" />
-                    {selectedNodes.some((n) => !n.is_starred) ? 'Destacar' : 'Quitar'}
-                  </button>
-
-                  {selectedNodes.length === 1 && canWriteSelection && (
-                    <button
-                      type="button"
-                      onClick={() => setRenameNode(selectedNodes[0])}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
-                    >
-                      <Pencil className="w-3.5 h-3.5" /> Renombrar
                     </button>
                   )}
 
@@ -1208,9 +1359,122 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       onClick={() => void handleTrashNodes(selectedNodes)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-destructive hover:text-destructive-foreground font-medium transition-colors"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Papelera
+                      <Trash2 className="w-3.5 h-3.5" /> Eliminar
                     </button>
                   )}
+
+                  {/* Overflow Más (⋯) menu so toolbar stays strictly single-row */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMoreActionsOpen((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                      aria-label="Más acciones"
+                      title="Más acciones"
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Más</span>
+                    </button>
+                    {moreActionsOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
+                      >
+                        {canMergeSelectionImages && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              setConvertModal({
+                                open: true,
+                                nodes: selectedNodes,
+                                mergeImages: true,
+                              });
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5 text-indigo-500" />
+                            Combinar imágenes en PDF
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            setCompressNodes(selectedNodes);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          Comprimir en ZIP / TAR.GZ
+                        </button>
+                        {canWriteSelection && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              setDestModal({
+                                open: true,
+                                mode: 'move',
+                                nodeIds: selectedNodes.map((n) => n.id),
+                              });
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left lg:hidden"
+                          >
+                            <FolderInput className="w-3.5 h-3.5" />
+                            Mover a...
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            setDestModal({
+                              open: true,
+                              mode: 'copy',
+                              nodeIds: selectedNodes.map((n) => n.id),
+                            });
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar a...
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            void handleToggleStar(
+                              selectedNodes,
+                              selectedNodes.some((n) => !n.is_starred)
+                            );
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                          {selectedNodes.some((n) => !n.is_starred)
+                            ? 'Destacar'
+                            : 'Quitar de destacados'}
+                        </button>
+                        {selectedNodes.length === 1 && canWriteSelection && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              setRenameNode(selectedNodes[0]);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Renombrar
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
             </div>
@@ -1356,15 +1620,36 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       )}
                     </div>
 
-                    <div className="p-3 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
+                    <div className="p-3 flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <p className="text-xs font-medium truncate" title={node.name}>
                           {node.name}
                         </p>
-                        <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                        <p className="text-[11px] text-muted-foreground truncate">
                           {node.is_folder ? 'Carpeta' : formatBytes(node.size_bytes)} ·{' '}
                           {formatRelativeDate(node.updated_at)}
                         </p>
+                        {showParentPath && node.parent_path && (
+                          <p
+                            className="inline-block max-w-full truncate px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground"
+                            title={node.parent_path}
+                          >
+                            {node.parent_path}
+                          </p>
+                        )}
+                        {(node.tags ?? []).length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {(node.tags ?? []).slice(0, 3).map((tag) => (
+                              <span
+                                key={tag.id}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold text-white"
+                                style={{ backgroundColor: tag.color || '#2563eb' }}
+                              >
+                                {tag.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -1380,6 +1665,70 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         <MoreVertical className="w-4 h-4" />
                       </button>
                     </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : layout === 'gallery' ? (
+            /* Gallery / Album View optimized for photos */
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5">
+              {items.map((node, idx) => {
+                const isSelected = selectedIds.has(node.id);
+                return (
+                  <div
+                    key={node.id}
+                    data-node-item
+                    ref={(el) => {
+                      if (el) itemRefs.current.set(node.id, el);
+                      else itemRefs.current.delete(node.id);
+                    }}
+                    onClick={(e) => handleItemClick(e, node, idx)}
+                    onDoubleClick={() => triggerOpenNode(node)}
+                    onContextMenu={(e) => handleItemContextMenu(e, node, idx)}
+                    className={`group relative aspect-square rounded-2xl overflow-hidden border bg-muted/30 cursor-pointer transition-all ${
+                      isSelected ? 'ring-2 ring-primary border-primary scale-[0.98]' : 'hover:shadow-lg'
+                    }`}
+                  >
+                    <NodeThumbnail
+                      node={node}
+                      thumbnailUrl={api.getNodeThumbnailUrl(node.id, node.current_version_id ?? node.updated_at)}
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent p-2.5 text-white">
+                      <p className="text-xs font-medium truncate">{node.name}</p>
+                      <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                        {showParentPath && node.parent_path && (
+                          <span className="text-[10px] text-white/80 truncate max-w-full">
+                            {node.parent_path}
+                          </span>
+                        )}
+                        {(node.tags ?? []).slice(0, 2).map((tag) => (
+                          <span
+                            key={tag.id}
+                            className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold text-white"
+                            style={{ backgroundColor: tag.color || '#2563eb' }}
+                          >
+                            {tag.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {node.is_starred && (
+                      <Star className="absolute top-2 right-2 w-4 h-4 text-amber-400 fill-amber-400 drop-shadow" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setSelectedIds(new Set([node.id]));
+                        setContextMenu({ x: r.left, y: r.bottom + 4, node });
+                      }}
+                      className="absolute top-2 left-2 p-1 rounded-lg bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                      aria-label={`Opciones de ${node.name}`}
+                    >
+                      <MoreVertical className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 );
               })}
@@ -1499,12 +1848,30 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           {isSelected && <Check className="w-3 h-3" />}
                         </button>
                         <FileTypeIcon node={node} />
-                        <span className="truncate font-medium text-xs sm:text-sm">
-                          {node.name}
-                        </span>
-                        {node.is_starred && (
-                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
-                        )}
+                        <div className="min-w-0 flex flex-col">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate font-medium text-xs sm:text-sm">
+                              {node.name}
+                            </span>
+                            {node.is_starred && (
+                              <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
+                            )}
+                            {(node.tags ?? []).slice(0, 2).map((tag) => (
+                              <span
+                                key={tag.id}
+                                className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold text-white shrink-0"
+                                style={{ backgroundColor: tag.color || '#2563eb' }}
+                              >
+                                {tag.name}
+                              </span>
+                            ))}
+                          </div>
+                          {showParentPath && node.parent_path && (
+                            <span className="text-[10px] text-muted-foreground truncate">
+                              {node.parent_path}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="col-span-3 hidden sm:block text-xs text-muted-foreground truncate">
                         {formatRelativeDate(node.updated_at)}
@@ -1576,7 +1943,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               Math.max(8, Math.min(contextMenu.y, window.innerHeight - 400)),
           }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
+          className="fixed z-50 w-60 max-h-[min(70vh,calc(100vh-24px))] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
         >
           {contextMenu.node ? (
             (() => {
@@ -1657,7 +2024,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           }}
                           className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                         >
-                          <span className="truncate">{v.name}</span>
+                          <span className="truncate">{localizeToolLabel(v.name)}</span>
                         </button>
                       ))}
                     </div>
@@ -1686,7 +2053,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                         >
                           <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
-                          <span className="truncate">{pa.action.label}</span>
+                          <span className="truncate">{localizeToolLabel(pa.action.label)}</span>
                         </button>
                       ))}
                       {officeEnabled && !target.is_folder && isTemplateEligibleFile(target.name) && (
@@ -1736,6 +2103,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       )}
                       {isSupportedArchive(target) && (
                         <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              setArchivePreviewNode(target);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <span className="truncate">Ver contenido del archivo</span>
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
@@ -1794,7 +2172,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                         >
                           <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                          <span className="truncate">{proc.name}</span>
+                          <span className="truncate">{localizeToolLabel(proc.name)}</span>
                         </button>
                       ))}
                     </div>
@@ -1897,6 +2275,131 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     <Info className="w-3.5 h-3.5" /> Ver detalles y versiones
                   </button>
 
+                  {!target.is_folder &&
+                    getFileCategory(target.mime_type, target.name, false) === 'image' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          setPreviewMode('view');
+                          setPreviewExifOpen(true);
+                          setPreviewNode(target);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-sky-500" /> Metadatos EXIF
+                      </button>
+                    )}
+
+                  {!target.is_folder &&
+                    getFileCategory(target.mime_type, target.name, false) === 'audio' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          playAudioTrack(
+                            target,
+                            api.getNodeDownloadUrl(
+                              target.id,
+                              true,
+                              target.current_version_id ?? target.updated_at
+                            )
+                          );
+                          toast.success(`Reproduciendo "${target.name}"`);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      >
+                        <Headphones className="w-3.5 h-3.5 text-emerald-500" /> Reproducir en segundo plano
+                      </button>
+                    )}
+
+                  {target.is_folder && canWrite && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        setRulesFolder(target);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-violet-500" /> Reglas de automatización
+                    </button>
+                  )}
+
+                  {/* Quick Tag Assign / Create Submenu */}
+                  <div className="border-t my-1 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setTagMenuOpen((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <TagIcon className="w-3.5 h-3.5 text-primary" /> Etiquetas
+                      </span>
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 transition-transform ${tagMenuOpen ? 'rotate-90' : ''}`}
+                      />
+                    </button>
+                    {tagMenuOpen && (
+                      <div className="px-2.5 py-2 space-y-1.5 bg-muted/30">
+                        <div className="flex flex-wrap gap-1">
+                          {allTags.map((tag) => {
+                            const hasTag = (target.tags ?? []).some((t) => t.id === tag.id);
+                            return (
+                              <button
+                                key={tag.id}
+                                type="button"
+                                onClick={() => void handleToggleTagOnNode(target, tag.id, hasTag)}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-all ${
+                                  hasTag ? 'text-white border-transparent' : 'bg-background text-foreground'
+                                }`}
+                                style={hasTag ? { backgroundColor: tag.color || '#2563eb' } : undefined}
+                              >
+                                {hasTag ? '✓ ' : '+ '}
+                                {tag.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleCreateAndAssignTag(target);
+                          }}
+                          className="flex gap-1"
+                        >
+                          <input
+                            type="text"
+                            value={newTagName}
+                            onChange={(e) => setNewTagName(e.target.value)}
+                            placeholder="Nueva etiqueta..."
+                            className="flex-1 min-w-0 rounded border bg-background px-2 py-1 text-[10px]"
+                          />
+                          <button
+                            type="submit"
+                            className="p-1 rounded bg-primary text-primary-foreground shrink-0"
+                            title="Crear y asignar"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </form>
+                      </div>
+                    )}
+                  </div>
+
+                  {canWrite && !target.is_vault && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleMoveToVault(target);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-500" /> Mover a Caja Fuerte
+                    </button>
+                  )}
+
                   {canWrite && (
                     <>
                       <div className="border-t my-1" />
@@ -1908,7 +2411,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         }}
                         className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-destructive text-left"
                       >
-                        <Trash2 className="w-3.5 h-3.5" /> Mover a la papelera
+                        <Trash2 className="w-3.5 h-3.5" /> Eliminar
                       </button>
                     </>
                   )}
@@ -2069,16 +2572,37 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             node={previewNode}
             files={items}
             initialMode={previewMode}
+            initialExifOpen={previewExifOpen}
             onShareNode={(n) => setShareNode(n)}
             onSelectNode={(n) => {
               if (n.id !== previewNode?.id) {
                 setPreviewMode('view');
+                setPreviewExifOpen(false);
               }
               setPreviewNode(n);
             }}
             onClose={() => {
               setPreviewNode(null);
               setPreviewMode('view');
+              setPreviewExifOpen(false);
+            }}
+          />
+        )}
+
+        {archivePreviewNode && (
+          <ArchivePreviewModal
+            node={archivePreviewNode}
+            onOpenChange={(o) => {
+              if (!o) setArchivePreviewNode(null);
+            }}
+          />
+        )}
+
+        {rulesFolder && (
+          <FolderRulesModal
+            folder={rulesFolder}
+            onOpenChange={(o) => {
+              if (!o) setRulesFolder(null);
             }}
           />
         )}

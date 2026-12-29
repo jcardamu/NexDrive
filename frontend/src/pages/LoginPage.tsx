@@ -27,9 +27,10 @@ import { completeAccountSwitch, getInitials } from '@/components/auth/accountSwi
 import { ForgotPasswordModal } from '@/components/auth/ForgotPasswordModal';
 import { Mandatory2FASetup } from '@/components/auth/Mandatory2FASetup';
 import { OAuthButtons } from '@/components/auth/OAuthButtons';
+import { OtpCodeInput } from '@/components/auth/OtpCodeInput';
 import { QrLoginPanel } from '@/components/auth/QrLoginPanel';
-import { TwoFactorChallenge } from '@/components/auth/TwoFactorChallenge';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
+import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { evaluatePasswordStrength, formatLockoutCountdown } from '@/lib/passwordPolicy';
 import { getApiBaseUrl, isNativeApp } from '@/lib/platform';
 import {
@@ -53,6 +54,27 @@ const OAUTH_ERROR_LABELS: Record<string, string> = {
     'Esta cuenta externa no está autorizada para acceder a este servidor privado.',
   provider_disabled: 'Este proveedor de inicio de sesión no está habilitado.',
 };
+
+function base64UrlToArrayBuffer(value: string): ArrayBuffer {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  const binary = window.atob(padded + '='.repeat(padLen));
+  const buf = new ArrayBuffer(binary.length);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return buf;
+}
+
+function arrayBufferToBase64Url(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
 
 function formatSlotExpiry(secs: number): string {
   if (secs <= 0) return 'Expirada';
@@ -92,6 +114,20 @@ export const LoginPage: React.FC = () => {
   // 2FA challenge state
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
   const [challengeAccountHint, setChallengeAccountHint] = useState<string | null>(null);
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [trustDevice, setTrustDevice] = useState(true);
+  const [verifying2FA, setVerifying2FA] = useState(false);
+  const [twoFactorError, setTwoFactorError] = useState<string | null>(null);
+
+  // WebAuthn Passkey login state
+  const passkeySupported =
+    typeof window !== 'undefined' &&
+    typeof window.PublicKeyCredential !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.credentials?.get);
+  const [passkeySubmitting, setPasskeySubmitting] = useState(false);
 
   // Native biometric login state
   const [bioAvailable, setBioAvailable] = useState(false);
@@ -376,6 +412,134 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const handlePasskeyLogin = async () => {
+    if (!passkeySupported || passkeySubmitting || submitting || isLocked) return;
+    setError(null);
+    setSessionNotice(null);
+    setPasskeySubmitting(true);
+    try {
+      const beginResp = await api.beginPasskeyLogin(email.trim() || undefined);
+      const rawOptions = (
+        beginResp && typeof beginResp === 'object' && 'publicKey' in beginResp
+          ? (beginResp as { publicKey: Record<string, unknown> }).publicKey
+          : beginResp
+      ) as Record<string, unknown>;
+      const challengeRaw = rawOptions.challenge;
+      if (typeof challengeRaw !== 'string') {
+        throw new Error('Respuesta de desafío Passkey inválida.');
+      }
+      const allowCredsRaw = Array.isArray(rawOptions.allowCredentials)
+        ? rawOptions.allowCredentials
+        : undefined;
+      const publicKey: PublicKeyCredentialRequestOptions = {
+        ...(rawOptions as unknown as PublicKeyCredentialRequestOptions),
+        challenge: base64UrlToArrayBuffer(challengeRaw),
+        ...(allowCredsRaw
+          ? {
+              allowCredentials: allowCredsRaw
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .map((c) => ({
+                  type: 'public-key' as const,
+                  id:
+                    typeof c.id === 'string'
+                      ? base64UrlToArrayBuffer(c.id)
+                      : (c.id as BufferSource),
+                  ...(Array.isArray(c.transports)
+                    ? { transports: c.transports as AuthenticatorTransport[] }
+                    : {}),
+                })),
+            }
+          : {}),
+      };
+      const credential = (await navigator.credentials.get({
+        publicKey,
+      })) as PublicKeyCredential | null;
+      if (!credential) {
+        return;
+      }
+      const assertion = credential.response as AuthenticatorAssertionResponse;
+      const sessionId =
+        typeof (beginResp as Record<string, unknown>).session_id === 'string'
+          ? (beginResp as Record<string, unknown>).session_id
+          : undefined;
+      const payload: Record<string, unknown> = {
+        id: credential.id,
+        rawId: arrayBufferToBase64Url(credential.rawId),
+        type: credential.type,
+        response: {
+          authenticatorData: arrayBufferToBase64Url(assertion.authenticatorData),
+          clientDataJSON: arrayBufferToBase64Url(assertion.clientDataJSON),
+          signature: arrayBufferToBase64Url(assertion.signature),
+          ...(assertion.userHandle
+            ? { userHandle: arrayBufferToBase64Url(assertion.userHandle) }
+            : {}),
+        },
+        clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+        ...(credential.authenticatorAttachment
+          ? { authenticatorAttachment: credential.authenticatorAttachment }
+          : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
+      };
+      const auth = await api.finishPasskeyLogin(payload);
+      finishAuthenticated(auth);
+    } catch (err) {
+      if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'NotAllowedError')) {
+        return;
+      }
+      handleLockoutOrError(err, 'No se pudo iniciar sesión con llave de acceso (Passkey).');
+    } finally {
+      setPasskeySubmitting(false);
+    }
+  };
+
+  const submitTwoFactorVerification = async (overrideTotp?: string) => {
+    if (!challengeToken || verifying2FA || lockoutRemaining > 0) return;
+    const codeValue = (overrideTotp ?? totpCode).trim();
+    if (!useRecoveryCode && codeValue.length !== 6) return;
+    if (useRecoveryCode && recoveryCode.trim().length < 6) return;
+    setTwoFactorError(null);
+    setVerifying2FA(true);
+    try {
+      const trustPayload = {
+        trust_device: mfaTrustDays > 0 ? trustDevice : false,
+        device_name: getDeviceDisplayName(),
+      };
+      const auth = await api.post2FAVerify(
+        useRecoveryCode
+          ? {
+              challenge_token: challengeToken,
+              recovery_code: recoveryCode.trim(),
+              ...trustPayload,
+            }
+          : { challenge_token: challengeToken, code: codeValue, ...trustPayload }
+      );
+      finishAuthenticated(auth);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        const secs =
+          err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 60;
+        setLockoutRemaining(secs);
+        setTwoFactorError(null);
+        return;
+      }
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        (err.code === 'CHALLENGE_EXPIRED' || err.code === 'INVALID_CHALLENGE')
+      ) {
+        setChallengeToken(null);
+        setChallengeAccountHint(null);
+        setTotpCode('');
+        setRecoveryCode('');
+        setTwoFactorError('La verificación 2FA ha expirado. Inicia sesión de nuevo.');
+        return;
+      }
+      setTwoFactorError(err instanceof Error ? err.message : 'Código de verificación inválido');
+    } finally {
+      setVerifying2FA(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (lockoutRemaining > 0) return;
@@ -487,7 +651,7 @@ export const LoginPage: React.FC = () => {
                 <ul className="space-y-1.5 text-muted-foreground leading-relaxed">
                   <li>• Sesiones cifradas con caducidad automática diaria (24 h).</li>
                   <li>• Autenticación en dos pasos (TOTP) y códigos de recuperación.</li>
-                  <li>• El acceso QR exige un PIN de 6 dígitos verificado con Argon2id.</li>
+                  <li>• El acceso QR exige un PIN de 6 dígitos cifrado de forma segura.</li>
                   <li>• Las cuentas activas en este navegador se aíslan por completo.</li>
                 </ul>
               </Popover.Content>
@@ -617,20 +781,167 @@ export const LoginPage: React.FC = () => {
           </div>
         ) : challengeToken ? (
           <div className="px-6 sm:px-8 pb-8 pt-2 max-w-md mx-auto">
-            <TwoFactorChallenge
-              challengeToken={challengeToken}
-              accountHint={challengeAccountHint || email.trim() || undefined}
-              onSuccess={finishAuthenticated}
-              onBack={() => {
-                setChallengeToken(null);
-                setChallengeAccountHint(null);
-                setError(null);
-              }}
-              onExpired={() => {
-                setChallengeToken(null);
-                setChallengeAccountHint(null);
-              }}
-            />
+            <div className="space-y-5">
+              <div className="flex flex-col items-center text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shadow-lg">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <h2 className="text-xl font-bold tracking-tight">Verificación en dos pasos</h2>
+                <p className="text-xs text-muted-foreground">
+                  {challengeAccountHint || email.trim()
+                    ? `Introduce el código de seguridad para ${challengeAccountHint || email.trim()}.`
+                    : 'Introduce el código temporal de tu aplicación autenticadora.'}
+                </p>
+              </div>
+
+              {isLocked && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/25 text-xs text-destructive font-medium"
+                >
+                  <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Demasiados intentos fallidos. Inténtalo de nuevo en{' '}
+                    <strong className="font-mono tabular-nums">
+                      {formatLockoutCountdown(lockoutRemaining)}
+                    </strong>
+                    .
+                  </span>
+                </div>
+              )}
+
+              {twoFactorError && !isLocked && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive font-medium"
+                >
+                  {twoFactorError}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitTwoFactorVerification();
+                }}
+                className="space-y-4"
+              >
+                {!useRecoveryCode ? (
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="login-totp-code"
+                      className="block text-xs font-medium text-muted-foreground text-center"
+                    >
+                      Código de verificación (6 dígitos)
+                    </label>
+                    <OtpCodeInput
+                      id="login-totp-code"
+                      value={totpCode}
+                      onChange={setTotpCode}
+                      onComplete={(code) => void submitTwoFactorVerification(code)}
+                      disabled={verifying2FA || isLocked}
+                      autoFocus
+                      data-testid="login-totp-otp"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label
+                      htmlFor="recovery-code-input"
+                      className="block text-xs font-medium text-muted-foreground mb-1.5"
+                    >
+                      Código de recuperación de un solo uso
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="recovery-code-input"
+                        type="text"
+                        required
+                        autoFocus
+                        minLength={6}
+                        maxLength={32}
+                        value={recoveryCode}
+                        onChange={(e) => setRecoveryCode(e.target.value)}
+                        placeholder="ABCD-EFGH-JKLM"
+                        className="w-full rounded-xl border bg-background pl-10 pr-4 py-2.5 font-mono text-sm uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-primary"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {mfaTrustDays > 0 && (
+                  <div className="flex items-start justify-between gap-3 p-3 rounded-xl border bg-muted/30 text-xs">
+                    <span className="space-y-0.5">
+                      <span className="font-medium text-foreground block">
+                        Confiar en este dispositivo durante {mfaTrustDays}{' '}
+                        {mfaTrustDays === 1 ? 'día' : 'días'}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground block">
+                        No te volveremos a pedir Google Authenticator en este dispositivo durante
+                        este periodo.
+                      </span>
+                    </span>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={trustDevice}
+                      onCheckedChange={setTrustDevice}
+                      aria-label="Confiar en este dispositivo"
+                      className="mt-0.5"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={
+                    verifying2FA ||
+                    isLocked ||
+                    (!useRecoveryCode && totpCode.length !== 6) ||
+                    (useRecoveryCode && recoveryCode.trim().length < 6)
+                  }
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-semibold shadow-md hover:opacity-95 disabled:opacity-50"
+                >
+                  {verifying2FA ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  Verificar y entrar
+                </button>
+
+                <div className="flex items-center justify-between text-xs pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChallengeToken(null);
+                      setChallengeAccountHint(null);
+                      setTotpCode('');
+                      setRecoveryCode('');
+                      setUseRecoveryCode(false);
+                      setTwoFactorError(null);
+                      setError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Volver
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseRecoveryCode((v) => !v);
+                      setTwoFactorError(null);
+                    }}
+                    className="text-primary font-medium hover:underline"
+                  >
+                    {useRecoveryCode
+                      ? 'Usar código TOTP de 6 dígitos'
+                      : 'Usar código de recuperación'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         ) : (
           <div className="px-6 sm:px-8 pb-8 pt-1">
@@ -942,6 +1253,23 @@ export const LoginPage: React.FC = () => {
                     {isLocked ? 'Acceso bloqueado temporalmente' : 'Entrar'}
                   </button>
                 </form>
+
+                {passkeySupported && (
+                  <button
+                    type="button"
+                    data-testid="passkey-login-button"
+                    disabled={passkeySubmitting || submitting || isLocked}
+                    onClick={() => void handlePasskeyLogin()}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border bg-background hover:bg-accent text-foreground text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    {passkeySubmitting ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                    ) : (
+                      <KeyRound className="w-4 h-4 text-primary" />
+                    )}
+                    Entrar con Passkey (llave de acceso)
+                  </button>
+                )}
 
                 {/* Dynamic OAuth buttons */}
                 <OAuthButtons disabled={submitting || isLocked} />

@@ -1,20 +1,31 @@
 package handlers
 
 import (
+	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nexdrive/backend/internal/auth"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/security"
 )
+
+var serverStartTime = time.Now().UTC()
 
 func (h *Handler) GetAdminSecuritySummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -112,6 +123,8 @@ func (h *Handler) ListAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	h.enrichAuditLogs(r.Context(), items)
 
 	models.WriteJSON(w, http.StatusOK, map[string]any{
 		"items": items,
@@ -418,5 +431,754 @@ func sanitizeCSVCell(v string) string {
 		return "'" + v
 	default:
 		return v
+	}
+}
+
+// resolveGeoLocation classifies an IP address as local/private network or public network.
+func resolveGeoLocation(rawIP string) string {
+	s := strings.TrimSpace(rawIP)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.Trim(s, "[]")
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return ""
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return "Red local"
+	}
+	return "Red pública"
+}
+
+func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAuditLog) {
+	if len(items) == 0 {
+		return
+	}
+
+	userIDSet := make(map[uuid.UUID]struct{})
+	nodeIDSet := make(map[uuid.UUID]struct{})
+	linkIDSet := make(map[uuid.UUID]struct{})
+
+	for i := range items {
+		items[i].GeoLocation = resolveGeoLocation(items[i].IPAddress)
+		tr := strings.TrimSpace(items[i].TargetResource)
+		switch {
+		case strings.HasPrefix(tr, "user:"):
+			rest := strings.TrimPrefix(tr, "user:")
+			if uid, err := uuid.Parse(rest); err == nil {
+				userIDSet[uid] = struct{}{}
+			} else if strings.Contains(rest, "@") {
+				items[i].TargetLabel = rest
+			}
+		case strings.HasPrefix(tr, "node:"):
+			if nid, err := uuid.Parse(strings.TrimPrefix(tr, "node:")); err == nil {
+				nodeIDSet[nid] = struct{}{}
+			}
+		case strings.HasPrefix(tr, "public_link:"):
+			if lid, err := uuid.Parse(strings.TrimPrefix(tr, "public_link:")); err == nil {
+				linkIDSet[lid] = struct{}{}
+			}
+		}
+	}
+
+	if h.Pool == nil {
+		return
+	}
+
+	userLabels := make(map[uuid.UUID]string, len(userIDSet))
+	if len(userIDSet) > 0 {
+		ids := make([]uuid.UUID, 0, len(userIDSet))
+		for id := range userIDSet {
+			ids = append(ids, id)
+		}
+		if rows, err := h.Pool.Query(ctx, `SELECT id, email FROM users WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id uuid.UUID
+				var email string
+				if err := rows.Scan(&id, &email); err == nil {
+					userLabels[id] = email
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	nodeLabels := make(map[uuid.UUID]string, len(nodeIDSet))
+	if len(nodeIDSet) > 0 {
+		ids := make([]uuid.UUID, 0, len(nodeIDSet))
+		for id := range nodeIDSet {
+			ids = append(ids, id)
+		}
+		if rows, err := h.Pool.Query(ctx, `SELECT id, name FROM nodes WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id uuid.UUID
+				var name string
+				if err := rows.Scan(&id, &name); err == nil {
+					nodeLabels[id] = name
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	linkLabels := make(map[uuid.UUID]string, len(linkIDSet))
+	if len(linkIDSet) > 0 {
+		ids := make([]uuid.UUID, 0, len(linkIDSet))
+		for id := range linkIDSet {
+			ids = append(ids, id)
+		}
+		if rows, err := h.Pool.Query(ctx, `
+			SELECT pl.id, n.name
+			FROM public_links pl
+			JOIN nodes n ON n.id = pl.node_id
+			WHERE pl.id = ANY($1)
+		`, ids); err == nil {
+			for rows.Next() {
+				var id uuid.UUID
+				var name string
+				if err := rows.Scan(&id, &name); err == nil {
+					linkLabels[id] = name
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	for i := range items {
+		if items[i].TargetLabel != "" {
+			continue
+		}
+		tr := strings.TrimSpace(items[i].TargetResource)
+		switch {
+		case strings.HasPrefix(tr, "user:"):
+			if uid, err := uuid.Parse(strings.TrimPrefix(tr, "user:")); err == nil {
+				items[i].TargetLabel = userLabels[uid]
+			}
+		case strings.HasPrefix(tr, "node:"):
+			if nid, err := uuid.Parse(strings.TrimPrefix(tr, "node:")); err == nil {
+				items[i].TargetLabel = nodeLabels[nid]
+			}
+		case strings.HasPrefix(tr, "public_link:"):
+			if lid, err := uuid.Parse(strings.TrimPrefix(tr, "public_link:")); err == nil {
+				items[i].TargetLabel = linkLabels[lid]
+			}
+		}
+	}
+}
+
+// ListAdminJobs handles GET /api/v1/admin/jobs (filterable by status and type, paginated).
+func (h *Handler) ListAdminJobs(w http.ResponseWriter, r *http.Request) {
+	limit, offset := parsePagination(r, 50, 200)
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	typeFilter := strings.TrimSpace(r.URL.Query().Get("type"))
+
+	var total int64
+	if err := h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*)
+		FROM background_jobs
+		WHERE ($1 = '' OR status = $1)
+		  AND ($2 = '' OR type = $2)
+	`, statusFilter, typeFilter).Scan(&total); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count jobs")
+		return
+	}
+
+	rows, err := h.Pool.Query(r.Context(), `
+		SELECT id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, result_json, error, created_at, updated_at
+		FROM background_jobs
+		WHERE ($1 = '' OR status = $1)
+		  AND ($2 = '' OR type = $2)
+		ORDER BY created_at DESC
+		LIMIT $3 OFFSET $4
+	`, statusFilter, typeFilter, limit, offset)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to list jobs")
+		return
+	}
+	defer rows.Close()
+
+	items := make([]models.BackgroundJob, 0)
+	for rows.Next() {
+		j, err := scanJobRow(rows)
+		if err != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan job")
+			return
+		}
+		items = append(items, j)
+	}
+	if err := rows.Err(); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate jobs")
+		return
+	}
+
+	models.WriteJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"pagination": models.PaginationMeta{
+			Total:  total,
+			Limit:  limit,
+			Offset: offset,
+		},
+	})
+}
+
+// RetryAdminJob handles POST /api/v1/admin/jobs/{id}/retry.
+func (h *Handler) RetryAdminJob(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	jobID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	var status string
+	err := h.Pool.QueryRow(r.Context(), `SELECT status FROM background_jobs WHERE id = $1`, jobID).Scan(&status)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Job not found")
+			return
+		}
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load job")
+		return
+	}
+	if status != "failed" && status != "cancelled" {
+		models.WriteError(w, http.StatusConflict, "JOB_NOT_RETRYABLE", "Only failed or cancelled jobs can be retried")
+		return
+	}
+
+	row := h.Pool.QueryRow(r.Context(), `
+		UPDATE background_jobs
+		SET status = 'queued', progress = 0, error = NULL, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, user_id, type, status, progress, input_node_id, output_node_id, payload_json, result_json, error, created_at, updated_at
+	`, jobID)
+	j, err := scanJobRow(row)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to reset job status")
+		return
+	}
+
+	if h.Jobs != nil {
+		if err := h.Jobs.EnqueueProcessorJob(r.Context(), jobID); err != nil {
+			_, _ = h.Pool.Exec(r.Context(), `UPDATE background_jobs SET status = 'failed', error = $2, updated_at = NOW() WHERE id = $1`, jobID, err.Error())
+			models.WriteError(w, http.StatusInternalServerError, "QUEUE_ERROR", "Failed to re-enqueue job")
+			return
+		}
+	}
+
+	h.auditLog(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "job:"+jobID.String(), map[string]any{
+		"action":   "retry_job",
+		"job_type": j.Type,
+	})
+	models.WriteJSON(w, http.StatusOK, j)
+}
+
+// GetAdminSystemMetrics handles GET /api/v1/admin/system-metrics.
+func (h *Handler) GetAdminSystemMetrics(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+
+	metrics := models.AdminSystemMetrics{
+		UptimeSeconds:    int64(time.Since(serverStartTime).Seconds()),
+		GoVersion:        runtime.Version(),
+		NumGoroutine:     runtime.NumGoroutine(),
+		MemoryAllocBytes: ms.Alloc,
+		MemorySysBytes:   ms.Sys,
+		DBStatus:         "error",
+		RedisStatus:      "error",
+		ClamAVStatus:     "disabled",
+		GotenbergStatus:  "disabled",
+		OCRStatus:        "disabled",
+		CollectedAt:      time.Now().UTC(),
+	}
+
+	if h.Cfg != nil {
+		if h.Cfg.EnableAntivirus {
+			metrics.ClamAVStatus = "configured"
+		}
+		if strings.TrimSpace(h.Cfg.GotenbergURL) != "" {
+			metrics.GotenbergStatus = "configured"
+		}
+		if h.Cfg.EnableOCR {
+			metrics.OCRStatus = "enabled"
+		}
+		if dir := strings.TrimSpace(h.Cfg.StorageDir); dir != "" {
+			var fs syscall.Statfs_t
+			if err := syscall.Statfs(dir, &fs); err == nil {
+				total := fs.Blocks * uint64(fs.Bsize)
+				free := fs.Bavail * uint64(fs.Bsize)
+				metrics.DiskTotalBytes = total
+				metrics.DiskFreeBytes = free
+				if total >= free {
+					metrics.DiskUsedBytes = total - free
+				}
+			}
+		}
+	}
+
+	if h.Pool != nil {
+		stat := h.Pool.Stat()
+		metrics.DBConnections = int(stat.TotalConns())
+		if err := h.Pool.Ping(ctx); err == nil {
+			metrics.DBStatus = "ok"
+		}
+		_ = h.Pool.QueryRow(ctx, `
+			SELECT
+				COUNT(*) FILTER (WHERE status = 'queued'),
+				COUNT(*) FILTER (WHERE status = 'running'),
+				COUNT(*) FILTER (WHERE status = 'failed')
+			FROM background_jobs
+		`).Scan(&metrics.JobsPending, &metrics.JobsRunning, &metrics.JobsFailed)
+	}
+
+	if h.RDB != nil {
+		if err := h.RDB.Ping(ctx).Err(); err == nil {
+			metrics.RedisStatus = "ok"
+			if info, iErr := h.RDB.Info(ctx, "memory").Result(); iErr == nil {
+				for _, line := range strings.Split(info, "\n") {
+					line = strings.TrimSpace(line)
+					if strings.HasPrefix(line, "used_memory:") {
+						if val, pErr := strconv.ParseInt(strings.TrimPrefix(line, "used_memory:"), 10, 64); pErr == nil {
+							metrics.RedisMemoryBytes = val
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	models.WriteJSON(w, http.StatusOK, metrics)
+}
+
+// PostAdminBackup handles POST /api/v1/admin/backup (Sudo Mode required).
+// Streams a structured JSON metadata snapshot of non-secret tables.
+func (h *Handler) PostAdminBackup(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	sudoOK, err := h.requireSudoMode(r.Context(), actor.SessionID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to verify sudo state")
+		return
+	}
+	if !sudoOK {
+		models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Recent password or 2FA verification (Sudo Mode) is required")
+		return
+	}
+
+	ctx := r.Context()
+	snapshot := map[string]any{
+		"generated_at": time.Now().UTC().Format(time.RFC3339),
+		"version":      "nexdrive-backup-v1",
+	}
+
+	queryRowsAsMaps := func(sql string) ([]map[string]any, error) {
+		rows, err := h.Pool.Query(ctx, sql)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		descs := rows.FieldDescriptions()
+		out := make([]map[string]any, 0)
+		for rows.Next() {
+			vals, err := rows.Values()
+			if err != nil {
+				return nil, err
+			}
+			m := make(map[string]any, len(descs))
+			for i, d := range descs {
+				m[string(d.Name)] = vals[i]
+			}
+			out = append(out, m)
+		}
+		return out, rows.Err()
+	}
+
+	tables := []struct {
+		key string
+		sql string
+	}{
+		{
+			key: "users",
+			sql: `SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at FROM users ORDER BY created_at ASC`,
+		},
+		{
+			key: "spaces",
+			sql: `SELECT id, name, slug, type, owner_id, storage_quota_bytes, storage_used_bytes, created_at, updated_at FROM spaces ORDER BY created_at ASC`,
+		},
+		{
+			key: "nodes",
+			sql: `SELECT id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, current_version_id, thumbnail_status, scan_status, is_vault, created_by, trashed_at, trashed_by, original_parent_id, original_path, created_at, updated_at FROM nodes ORDER BY created_at ASC`,
+		},
+		{
+			key: "tags",
+			sql: `SELECT id, user_id, name, color, created_at FROM tags ORDER BY created_at ASC`,
+		},
+		{
+			key: "node_tags",
+			sql: `SELECT node_id, tag_id, created_at FROM node_tags ORDER BY created_at ASC`,
+		},
+		{
+			key: "node_shares",
+			sql: `SELECT id, node_id, shared_by, shared_with_user_id, permission, created_at FROM node_shares ORDER BY created_at ASC`,
+		},
+		{
+			key: "system_settings",
+			sql: `SELECT id, registration_open, default_quota_bytes, max_upload_chunk_mb, trash_retention_days, require_2fa_for_admins, require_2fa_for_all, public_link_max_ttl_days, public_link_require_password, webhook_url, webhook_format, webhook_chat_id, updated_at FROM system_settings ORDER BY id ASC`,
+		},
+	}
+
+	for _, t := range tables {
+		rows, qErr := queryRowsAsMaps(t.sql)
+		if qErr != nil {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", fmt.Sprintf("Failed to snapshot %s", t.key))
+			return
+		}
+		snapshot[t.key] = rows
+	}
+
+	h.auditLog(ctx, r, security.SeverityHigh, security.EventAdminAction, &actor.ID, "system:backup", map[string]any{
+		"action": "metadata_backup_export",
+	})
+
+	filename := fmt.Sprintf("nexdrive-backup-%s.json", time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(snapshot)
+}
+
+func (h *Handler) loadEffectiveWebhookConfig(ctx context.Context) (settings models.AdminWebhookSettings, plainToken string, err error) {
+	var dbURL, dbFmt, dbTokEnc, dbChat *string
+	qErr := h.Pool.QueryRow(ctx, `
+		SELECT webhook_url, webhook_format, webhook_token_enc, webhook_chat_id
+		FROM system_settings WHERE id = 1
+	`).Scan(&dbURL, &dbFmt, &dbTokEnc, &dbChat)
+	if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
+		return settings, "", qErr
+	}
+
+	settings.Format = "generic"
+	settings.Source = "none"
+
+	if dbURL != nil && strings.TrimSpace(*dbURL) != "" {
+		settings.WebhookURL = strings.TrimSpace(*dbURL)
+		settings.Source = "db"
+		if dbFmt != nil && strings.TrimSpace(*dbFmt) != "" {
+			settings.Format = strings.ToLower(strings.TrimSpace(*dbFmt))
+		}
+		if dbChat != nil {
+			settings.ChatID = strings.TrimSpace(*dbChat)
+		}
+		if dbTokEnc != nil && strings.TrimSpace(*dbTokEnc) != "" {
+			settings.HasToken = true
+			if h.Crypto != nil {
+				if dec, dErr := h.Crypto.DecryptAESGCM(strings.TrimSpace(*dbTokEnc)); dErr == nil {
+					plainToken = string(dec)
+				}
+			}
+		}
+		settings.Configured = true
+		return settings, plainToken, nil
+	}
+
+	if h.Cfg != nil && strings.TrimSpace(h.Cfg.SecurityWebhookURL) != "" {
+		settings.WebhookURL = strings.TrimSpace(h.Cfg.SecurityWebhookURL)
+		if f := strings.ToLower(strings.TrimSpace(h.Cfg.SecurityWebhookFormat)); f != "" {
+			settings.Format = f
+		}
+		settings.ChatID = strings.TrimSpace(h.Cfg.SecurityWebhookChatID)
+		plainToken = strings.TrimSpace(h.Cfg.SecurityWebhookToken)
+		settings.HasToken = plainToken != ""
+		settings.Source = "env"
+		settings.Configured = true
+	}
+
+	return settings, plainToken, nil
+}
+
+// GetAdminWebhookSettings handles GET /api/v1/admin/security/webhook.
+func (h *Handler) GetAdminWebhookSettings(w http.ResponseWriter, r *http.Request) {
+	settings, _, err := h.loadEffectiveWebhookConfig(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load webhook settings")
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, settings)
+}
+
+// UpdateAdminWebhookSettings handles PUT /api/v1/admin/security/webhook (Sudo Mode required).
+func (h *Handler) UpdateAdminWebhookSettings(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	sudoOK, err := h.requireSudoMode(r.Context(), actor.SessionID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to verify sudo state")
+		return
+	}
+	if !sudoOK {
+		models.WriteError(w, http.StatusForbidden, "SUDO_REQUIRED", "Recent password or 2FA verification (Sudo Mode) is required")
+		return
+	}
+
+	var req models.UpdateAdminWebhookRequest
+	if err := models.DecodeJSON(w, r, &req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+
+	var curURL, curFmt, curTokEnc, curChat *string
+	if err := h.Pool.QueryRow(r.Context(), `
+		SELECT webhook_url, webhook_format, webhook_token_enc, webhook_chat_id
+		FROM system_settings WHERE id = 1
+	`).Scan(&curURL, &curFmt, &curTokEnc, &curChat); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to read current webhook settings")
+		return
+	}
+
+	if req.WebhookURL != nil {
+		trimmed := strings.TrimSpace(*req.WebhookURL)
+		if trimmed == "" {
+			curURL = nil
+		} else {
+			if err := validateExternalWebhookURL(trimmed); err != nil {
+				models.WriteError(w, http.StatusBadRequest, "INVALID_WEBHOOK_URL", err.Error())
+				return
+			}
+			curURL = &trimmed
+		}
+	}
+
+	if req.Format != nil {
+		f := strings.ToLower(strings.TrimSpace(*req.Format))
+		switch f {
+		case "", "generic", "discord", "ntfy", "telegram":
+			if f == "" {
+				f = "generic"
+			}
+			curFmt = &f
+		default:
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "format must be generic, discord, ntfy, or telegram")
+			return
+		}
+	}
+
+	if req.ClearToken {
+		curTokEnc = nil
+	} else if req.Token != nil {
+		tok := strings.TrimSpace(*req.Token)
+		if tok != "" {
+			if h.Crypto == nil {
+				models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Encryption service not configured")
+				return
+			}
+			enc, encErr := h.Crypto.EncryptAESGCM([]byte(tok))
+			if encErr != nil {
+				models.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to encrypt webhook token")
+				return
+			}
+			curTokEnc = &enc
+		}
+	}
+
+	if req.ChatID != nil {
+		c := strings.TrimSpace(*req.ChatID)
+		if c == "" {
+			curChat = nil
+		} else {
+			curChat = &c
+		}
+	}
+
+	if _, err := h.Pool.Exec(r.Context(), `
+		UPDATE system_settings
+		SET webhook_url = $1,
+		    webhook_format = $2,
+		    webhook_token_enc = $3,
+		    webhook_chat_id = $4,
+		    updated_at = NOW()
+		WHERE id = 1
+	`, curURL, curFmt, curTokEnc, curChat); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save webhook settings")
+		return
+	}
+
+	h.auditLog(r.Context(), r, security.SeverityHigh, security.EventAdminAction, &actor.ID, "system_settings:webhook", map[string]any{
+		"action":     "update_webhook_settings",
+		"configured": curURL != nil && *curURL != "",
+	})
+
+	out, _, err := h.loadEffectiveWebhookConfig(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to reload webhook settings")
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, out)
+}
+
+// TestAdminWebhook handles POST /api/v1/admin/security/webhook/test.
+func (h *Handler) TestAdminWebhook(w http.ResponseWriter, r *http.Request) {
+	settings, plainToken, err := h.loadEffectiveWebhookConfig(r.Context())
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load webhook settings")
+		return
+	}
+	if !settings.Configured || settings.WebhookURL == "" {
+		models.WriteError(w, http.StatusBadRequest, "WEBHOOK_NOT_CONFIGURED", "Security webhook URL is not configured")
+		return
+	}
+	if err := validateExternalWebhookURL(settings.WebhookURL); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_WEBHOOK_URL", err.Error())
+		return
+	}
+
+	targetURL := settings.WebhookURL
+	var body []byte
+	contentType := "application/json"
+	headers := map[string]string{}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	switch settings.Format {
+	case "discord":
+		body, _ = json.Marshal(map[string]any{
+			"embeds": []map[string]any{
+				{
+					"title":       "[TEST] NexDrive Security Webhook",
+					"description": "Test notification dispatched from NexDrive Admin Security panel.",
+					"color":       3447003,
+					"timestamp":   nowStr,
+				},
+			},
+		})
+	case "ntfy":
+		contentType = "text/plain; charset=utf-8"
+		body = []byte("NexDrive Security Webhook test notification at " + nowStr)
+		headers["Title"] = "NexDrive Security Test"
+		if plainToken != "" {
+			headers["Authorization"] = "Bearer " + plainToken
+		}
+	case "telegram":
+		if plainToken != "" && !strings.Contains(targetURL, "/bot") && !strings.HasSuffix(targetURL, "/sendMessage") {
+			targetURL = strings.TrimRight(targetURL, "/") + "/bot" + plainToken + "/sendMessage"
+		}
+		body, _ = json.Marshal(map[string]any{
+			"chat_id": settings.ChatID,
+			"text":    "[NexDrive TEST] Security webhook test notification (" + nowStr + ")",
+		})
+	default:
+		body, _ = json.Marshal(map[string]any{
+			"event_type": "WEBHOOK_TEST",
+			"severity":   "INFO",
+			"message":    "NexDrive security webhook test notification",
+			"timestamp":  nowStr,
+		})
+		if plainToken != "" {
+			headers["Authorization"] = "Bearer " + plainToken
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(body))
+	if err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_WEBHOOK_URL", err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", contentType)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	client := newSafeExternalHTTPClient(8 * time.Second)
+	resp, err := client.Do(req)
+	if err != nil {
+		models.WriteError(w, http.StatusBadGateway, "WEBHOOK_TEST_FAILED", "Failed to deliver test webhook: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		models.WriteError(w, http.StatusBadGateway, "WEBHOOK_TEST_FAILED", fmt.Sprintf("Webhook returned HTTP %d", resp.StatusCode))
+		return
+	}
+
+	models.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": fmt.Sprintf("Notificación de prueba enviada (HTTP %d)", resp.StatusCode),
+	})
+}
+
+func isDisallowedExternalIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified()
+}
+
+func validateExternalWebhookURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return errors.New("webhook URL must be a valid http or https URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return errors.New("webhook URL scheme must be http or https")
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return errors.New("webhook URL host is required")
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") || strings.HasSuffix(lowerHost, ".internal") {
+		return errors.New("webhook URL cannot target local or internal hosts")
+	}
+	if ip := net.ParseIP(host); ip != nil && isDisallowedExternalIP(ip) {
+		return errors.New("webhook URL cannot target private, loopback, or link-local IP addresses")
+	}
+	return nil
+}
+
+func newSafeExternalHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("failed to resolve host %q", host)
+			}
+			for _, ipAddr := range ips {
+				if isDisallowedExternalIP(ipAddr.IP) {
+					return nil, fmt.Errorf("refusing connection to disallowed IP %s", ipAddr.IP.String())
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
