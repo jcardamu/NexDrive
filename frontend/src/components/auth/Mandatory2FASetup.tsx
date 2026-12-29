@@ -19,6 +19,7 @@ import { getDeviceDisplayName } from '@/mobile/biometricLogin';
 import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { LocalQrCode } from './LocalQrCode';
+import { OtpCodeInput } from './OtpCodeInput';
 import type { AuthResponse, UserSummary } from '@/types/api';
 
 interface Mandatory2FASetupProps {
@@ -123,15 +124,15 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
     }
   };
 
-  const handleConfirm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!setupToken || code.length !== 6) return;
+  const submitConfirmCode = async (rawCode: string) => {
+    const trimmed = rawCode.trim();
+    if (!setupToken || trimmed.length !== 6 || submitting || remainingSecs === 0) return;
     setError(null);
     setSubmitting(true);
     try {
       const res = await api.post2FAConfirm(
         {
-          code: code.trim(),
+          code: trimmed,
           trust_device: mfaTrustDays > 0,
           device_name: getDeviceDisplayName(),
         },
@@ -154,6 +155,11 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitConfirmCode(code);
   };
 
   const handleCopyCodes = async () => {
@@ -343,23 +349,18 @@ export const Mandatory2FASetup: React.FC<Mandatory2FASetupProps> = ({
               <div>
                 <label
                   htmlFor="mandatory-2fa-code"
-                  className="block text-xs font-medium text-muted-foreground mb-1.5"
+                  className="block text-xs font-medium text-muted-foreground mb-2 text-center"
                 >
                   Código de 6 dígitos
                 </label>
-                <input
+                <OtpCodeInput
                   id="mandatory-2fa-code"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  required
-                  autoFocus
                   value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  className="w-full rounded-xl border bg-background px-3.5 py-3 text-center text-xl font-mono tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-primary"
+                  onChange={setCode}
+                  onComplete={(completed) => void submitConfirmCode(completed)}
+                  disabled={submitting || remainingSecs === 0}
+                  autoFocus
+                  data-testid="mandatory-2fa-otp"
                 />
               </div>
 

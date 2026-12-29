@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  BellRing,
   ChevronLeft,
   ChevronRight,
   FileJson,
@@ -9,8 +10,10 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MapPin,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Unlock,
@@ -22,6 +25,7 @@ import { formatDateTime } from '@/lib/format';
 import { formatLockoutCountdown } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/stores/authStore';
 import { SudoModal } from '@/components/security/SudoModal';
+import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import type { LockoutRecord, SecurityAuditLog } from '@/types/api';
 
 const SEVERITY_OPTIONS: Array<SecurityAuditLog['severity']> = [
@@ -98,6 +102,15 @@ export const AdminSecurityTab: React.FC = () => {
   // Unlock state
   const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
 
+  // External webhook alerts state
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookFormat, setWebhookFormat] = useState('generic');
+  const [webhookToken, setWebhookToken] = useState('');
+  const [webhookChatId, setWebhookChatId] = useState('');
+  const [webhookClearToken, setWebhookClearToken] = useState(false);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+
   // Audit Log filters
   const [eventTypeFilter, setEventTypeFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'' | SecurityAuditLog['severity']>('');
@@ -118,6 +131,21 @@ export const AdminSecurityTab: React.FC = () => {
     queryKey: ['admin', 'settings'],
     queryFn: () => api.getAdminSettings(),
   });
+
+  const webhookQuery = useQuery({
+    queryKey: ['admin', 'security', 'webhook'],
+    queryFn: () => api.getAdminSecurityWebhook(),
+  });
+
+  useEffect(() => {
+    if (webhookQuery.data) {
+      setWebhookUrl(webhookQuery.data.webhook_url || '');
+      setWebhookFormat(webhookQuery.data.format || 'generic');
+      setWebhookChatId(webhookQuery.data.chat_id || '');
+      setWebhookToken('');
+      setWebhookClearToken(false);
+    }
+  }, [webhookQuery.data]);
 
   const lockoutsQuery = useQuery({
     queryKey: ['admin', 'security', 'lockouts'],
@@ -238,6 +266,40 @@ export const AdminSecurityTab: React.FC = () => {
     }
   };
 
+  const handleSaveWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWebhook(true);
+    try {
+      const updated = await api.updateAdminSecurityWebhook({
+        webhook_url: webhookUrl.trim() || null,
+        format: webhookFormat,
+        ...(webhookToken.trim() ? { token: webhookToken.trim() } : {}),
+        ...(webhookClearToken ? { clear_token: true } : {}),
+        chat_id: webhookChatId.trim() || null,
+      });
+      queryClient.setQueryData(['admin', 'security', 'webhook'], updated);
+      setWebhookToken('');
+      setWebhookClearToken(false);
+      toast.success('Configuración de alertas externas guardada');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al guardar el webhook');
+    } finally {
+      setSavingWebhook(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    try {
+      const res = await api.testAdminSecurityWebhook();
+      toast.success(res.message || 'Alerta de prueba enviada correctamente');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo enviar la alerta de prueba');
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
   const handleExport = async (format: 'csv' | 'json') => {
     setExporting(format);
     try {
@@ -326,50 +388,50 @@ export const AdminSecurityTab: React.FC = () => {
           </div>
 
           <form onSubmit={handleSavePolicySubmit} className="space-y-3.5 text-xs">
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20">
               <div>
                 <p className="font-medium text-sm">Exigir 2FA para admins</p>
                 <p className="text-muted-foreground">
                   Requiere 2FA a todos los administradores.
                 </p>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                size="sm"
                 checked={require2FAAdmins}
-                onChange={(e) => setRequire2FAAdmins(e.target.checked)}
-                className="w-4 h-4 accent-primary"
+                onCheckedChange={setRequire2FAAdmins}
+                aria-label="Exigir 2FA para admins"
               />
-            </label>
+            </div>
 
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20">
               <div>
                 <p className="font-medium text-sm">Exigir 2FA para todos</p>
                 <p className="text-muted-foreground">
                   Solicita configurar 2FA a todos los usuarios.
                 </p>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                size="sm"
                 checked={require2FAAll}
-                onChange={(e) => setRequire2FAAll(e.target.checked)}
-                className="w-4 h-4 accent-primary"
+                onCheckedChange={setRequire2FAAll}
+                aria-label="Exigir 2FA para todos"
               />
-            </label>
+            </div>
 
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20">
               <div>
                 <p className="font-medium text-sm">Contraseña obligatoria en enlaces públicos</p>
                 <p className="text-muted-foreground">
                   Impide crear enlaces compartidos sin contraseña.
                 </p>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                size="sm"
                 checked={publicLinkRequirePw}
-                onChange={(e) => setPublicLinkRequirePw(e.target.checked)}
-                className="w-4 h-4 accent-primary"
+                onCheckedChange={setPublicLinkRequirePw}
+                aria-label="Contraseña obligatoria en enlaces públicos"
               />
-            </label>
+            </div>
 
             <div>
               <label className="block font-medium text-muted-foreground mb-1">
@@ -492,6 +554,147 @@ export const AdminSecurityTab: React.FC = () => {
         </section>
       </div>
 
+      {/* External Webhook Alerts */}
+      <section className="rounded-2xl border bg-card p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="font-semibold text-base flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-primary" />
+              Alertas externas (Webhook: Telegram / Discord / ntfy)
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Recibe avisos inmediatos ante bloqueos por fuerza bruta, accesos sospechosos o
+              eventos de seguridad críticos.
+            </p>
+          </div>
+          {webhookQuery.data && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                webhookQuery.data.configured
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-muted text-muted-foreground'
+              }`}
+            >
+              {webhookQuery.data.configured ? 'Configurado' : 'Sin configurar'}
+            </span>
+          )}
+        </div>
+
+        <form onSubmit={handleSaveWebhook} className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label className="block font-medium text-muted-foreground mb-1">
+              Formato de alerta
+            </label>
+            <select
+              value={webhookFormat}
+              onChange={(e) => setWebhookFormat(e.target.value)}
+              className="w-full rounded-xl border bg-background px-3 py-2 text-sm"
+            >
+              <option value="generic">Genérico (JSON Webhook)</option>
+              <option value="telegram">Telegram Bot</option>
+              <option value="discord">Discord Webhook</option>
+              <option value="ntfy">ntfy</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-medium text-muted-foreground mb-1">
+              URL del webhook o servidor ntfy
+            </label>
+            <input
+              type="url"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder={
+                webhookFormat === 'discord'
+                  ? 'https://discord.com/api/webhooks/...'
+                  : webhookFormat === 'ntfy'
+                    ? 'https://ntfy.sh/tu-canal-privado'
+                    : webhookFormat === 'telegram'
+                      ? 'https://api.telegram.org (opcional)'
+                      : 'https://tu-endpoint.com/webhook'
+              }
+              className="w-full rounded-xl border bg-background px-3 py-2 text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="font-medium text-muted-foreground">
+                Token / Secreto Bearer (opcional)
+              </label>
+              {webhookQuery.data?.has_token && !webhookClearToken && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWebhookClearToken(true);
+                    setWebhookToken('');
+                  }}
+                  className="text-[11px] text-destructive hover:underline"
+                >
+                  Borrar token
+                </button>
+              )}
+            </div>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={webhookToken}
+              onChange={(e) => {
+                setWebhookToken(e.target.value);
+                setWebhookClearToken(false);
+              }}
+              placeholder={
+                webhookClearToken
+                  ? 'Se eliminará al guardar'
+                  : webhookQuery.data?.has_token
+                    ? '•••••••• (guardado — déjalo vacío para mantener)'
+                    : 'Token de bot o cabecera Authorization'
+              }
+              className="w-full rounded-xl border bg-background px-3 py-2 text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium text-muted-foreground mb-1">
+              Chat ID (solo Telegram)
+            </label>
+            <input
+              type="text"
+              value={webhookChatId}
+              onChange={(e) => setWebhookChatId(e.target.value)}
+              placeholder="-1001234567890"
+              className="w-full rounded-xl border bg-background px-3 py-2 text-sm font-mono"
+            />
+          </div>
+
+          <div className="md:col-span-2 flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              data-testid="webhook-test-button"
+              onClick={() => void handleTestWebhook()}
+              disabled={testingWebhook || !webhookQuery.data?.configured}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold hover:bg-accent disabled:opacity-50"
+            >
+              {testingWebhook ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              Probar alerta
+            </button>
+            <button
+              type="submit"
+              disabled={savingWebhook}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+            >
+              {savingWebhook && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Guardar webhook
+            </button>
+          </div>
+        </form>
+      </section>
+
       {/* Audit Log Table */}
       <section className="rounded-2xl border bg-card overflow-hidden">
         <div className="p-4 border-b space-y-3">
@@ -609,7 +812,7 @@ export const AdminSecurityTab: React.FC = () => {
                 <th className="text-left px-4 py-2.5 font-medium">Severidad</th>
                 <th className="text-left px-4 py-2.5 font-medium">Evento</th>
                 <th className="text-left px-4 py-2.5 font-medium">Actor</th>
-                <th className="text-left px-4 py-2.5 font-medium">Recurso / IP</th>
+                <th className="text-left px-4 py-2.5 font-medium">Recurso / Ubicación e IP</th>
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -646,13 +849,28 @@ export const AdminSecurityTab: React.FC = () => {
                         <span className="text-muted-foreground">Sistema / Anónimo</span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5">
-                      <p className="font-mono truncate max-w-[260px]" title={log.target_resource}>
-                        {log.target_resource || '—'}
+                    <td className="px-4 py-2.5 space-y-0.5">
+                      <p
+                        className="font-medium text-foreground truncate max-w-[280px]"
+                        title={
+                          log.target_label && log.target_resource
+                            ? `${log.target_label} (${log.target_resource})`
+                            : log.target_resource || log.target_label
+                        }
+                      >
+                        {log.target_label || log.target_resource || '—'}
                       </p>
-                      <p className="text-[11px] text-muted-foreground font-mono">
-                        {log.ip_address}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                        <span className="text-foreground/80 font-mono">
+                          {log.ip_address || '—'}
+                        </span>
+                        {log.geo_location && (
+                          <span className="inline-flex items-center gap-1 text-muted-foreground">
+                            <MapPin className="w-3 h-3 shrink-0" />
+                            {log.geo_location}
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))

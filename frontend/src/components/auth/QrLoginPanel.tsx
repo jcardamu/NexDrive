@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Loader2,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -169,18 +170,17 @@ export const QrLoginPanel: React.FC<QrLoginPanelProps> = ({ onAuthenticated }) =
     };
   }, [closeStream]);
 
-  // Kick off QR challenge once capabilities are known and enabled
+  // Only disable automatically if capabilities explicitly say QR login is off;
+  // never fire POST /auth/qr/init on initial mount (on-demand generation).
   useEffect(() => {
     if (!capabilitiesLoaded) return;
     if (!qrLoginEnabled) {
       closeStream();
       setStatus('disabled');
-      return;
+    } else if (status === 'disabled') {
+      setStatus('idle');
     }
-    if (status === 'idle') {
-      void startChallenge();
-    }
-  }, [capabilitiesLoaded, qrLoginEnabled, status, startChallenge, closeStream]);
+  }, [capabilitiesLoaded, qrLoginEnabled, status, closeStream]);
 
   // Countdown timer synced to challenge expiration
   useEffect(() => {
@@ -223,6 +223,35 @@ export const QrLoginPanel: React.FC<QrLoginPanelProps> = ({ onAuthenticated }) =
             El administrador ha deshabilitado el inicio de sesión mediante código QR en este
             servidor.
           </p>
+        </div>
+      ) : status === 'idle' ? (
+        <div className="w-full max-w-[272px] rounded-3xl border bg-muted/25 p-6 space-y-4">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-primary/10 text-primary flex items-center justify-center shadow-inner">
+            <QrCode className="w-8 h-8" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-foreground">
+              Escanea un código desde tu móvil
+            </p>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Genera un código QR seguro de un solo uso válido durante 2 minutos y apruébalo con tu
+              PIN desde la app de NexDrive.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="qr-show-button"
+            onClick={() => void startChallenge()}
+            disabled={!capabilitiesLoaded}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold shadow-sm hover:opacity-95 disabled:opacity-50"
+          >
+            {capabilitiesLoaded ? (
+              <QrCode className="w-4 h-4" />
+            ) : (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            )}
+            Mostrar código QR
+          </button>
         </div>
       ) : status === 'error' ? (
         <div className="w-full max-w-[260px] rounded-2xl border border-destructive/25 bg-destructive/5 p-6 space-y-3">
@@ -354,6 +383,19 @@ export const QrLoginPanel: React.FC<QrLoginPanelProps> = ({ onAuthenticated }) =
                 >
                   {formatQrVerificationCode(challengeId)}
                 </code>
+              </div>
+            )}
+
+            {(status === 'pending' || status === 'scanned') && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => void startChallenge()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Generar nuevo código
+                </button>
               </div>
             )}
           </div>

@@ -2,35 +2,65 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Ban,
+  CheckCircle2,
   Cpu,
   Database,
+  Download,
   FileCode2,
   Files,
   FileText,
   Folder,
+  HardDrive,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
+  Server,
   Settings,
   Shield,
   ShieldCheck,
   Trash2,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
-import { formatBytes } from '@/lib/format';
+import { formatBytes, formatRelativeDate } from '@/lib/format';
+import { getJobTypeLabel } from '@/lib/jobHelpers';
 import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { AppShell } from '@/components/layout/AppShell';
 import { Dialog } from '@/components/ui/Dialog';
+import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { AdminSecurityTab } from '@/components/admin/AdminSecurityTab';
 import { AdminOAuthSection } from '@/components/admin/AdminOAuthSection';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
 import type { User } from '@/types/api';
+
+function formatUptime(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m ${s % 60}s`;
+}
+
+function statusPillClass(status: string | undefined): string {
+  const s = (status || '').toLowerCase();
+  if (s === 'ok' || s === 'ready' || s === 'healthy' || s === 'online' || s === 'connected') {
+    return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400';
+  }
+  if (s === 'disabled' || s === 'none' || s === 'sleeping' || s === 'off') {
+    return 'bg-muted text-muted-foreground';
+  }
+  return 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+}
 
 export const AdminPage: React.FC = () => {
   const queryClient = useQueryClient();
@@ -38,7 +68,10 @@ export const AdminPage: React.FC = () => {
   const setSystemStatus = useAuthStore((s) => s.setSystemStatus);
   const systemStatus = useAuthStore((s) => s.systemStatus);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'security'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'security' | 'system'>('overview');
+  const [jobStatusFilter, setJobStatusFilter] = useState('');
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -95,6 +128,24 @@ export const AdminPage: React.FC = () => {
     queryKey: ['admin', 'settings'],
     queryFn: () => api.getAdminSettings(),
     enabled: isAdmin,
+  });
+
+  const systemMetricsQuery = useQuery({
+    queryKey: ['admin', 'system-metrics'],
+    queryFn: () => api.getAdminSystemMetrics(),
+    enabled: isAdmin && activeTab === 'system',
+    refetchInterval: activeTab === 'system' ? 10_000 : false,
+  });
+
+  const adminJobsQuery = useQuery({
+    queryKey: ['admin', 'jobs', jobStatusFilter],
+    queryFn: () =>
+      api.listAdminJobs({
+        status: jobStatusFilter || undefined,
+        limit: 50,
+      }),
+    enabled: isAdmin && activeTab === 'system',
+    refetchInterval: activeTab === 'system' ? 10_000 : false,
   });
 
   useEffect(() => {
@@ -263,9 +314,45 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleRetryJob = async (jobId: string) => {
+    setRetryingJobId(jobId);
+    try {
+      await api.retryAdminJob(jobId);
+      toast.success('Trabajo reencolado para reintento');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin', 'jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'system-metrics'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo reintentar el trabajo');
+    } finally {
+      setRetryingJobId(null);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      await api.downloadAdminBackup();
+      toast.success('Copia de seguridad de la base de datos descargada');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo descargar la copia de seguridad'
+      );
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
   const stats = statsQuery.data;
   const officeStatus = officeStatusQuery.data;
   const users = usersQuery.data?.items ?? [];
+  const metrics = systemMetricsQuery.data;
+  const adminJobs = adminJobsQuery.data?.items ?? [];
+  const diskPct =
+    metrics && metrics.disk_total_bytes > 0
+      ? Math.min(100, Math.round((metrics.disk_used_bytes / metrics.disk_total_bytes) * 100))
+      : 0;
 
   const officeBadge = (() => {
     const st = officeStatus?.status ?? (capabilities.officeEnabled ? (capabilities.officeReady ? 'ready' : 'starting') : 'disabled');
@@ -316,9 +403,10 @@ export const AdminPage: React.FC = () => {
               </p>
             </div>
 
-            <div className="inline-flex rounded-xl border p-1 bg-muted/40 text-xs">
+            <div className="inline-flex flex-wrap rounded-xl border p-1 bg-muted/40 text-xs">
               <button
                 type="button"
+                data-testid="admin-tab-overview"
                 onClick={() => setActiveTab('overview')}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-medium transition-colors ${
                   activeTab === 'overview'
@@ -331,6 +419,7 @@ export const AdminPage: React.FC = () => {
               </button>
               <button
                 type="button"
+                data-testid="admin-tab-security"
                 onClick={() => setActiveTab('security')}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-medium transition-colors ${
                   activeTab === 'security'
@@ -341,11 +430,298 @@ export const AdminPage: React.FC = () => {
                 <ShieldCheck className="w-3.5 h-3.5" />
                 Seguridad y Auditoría
               </button>
+              <button
+                type="button"
+                data-testid="admin-tab-system"
+                onClick={() => setActiveTab('system')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-medium transition-colors ${
+                  activeTab === 'system'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Server className="w-3.5 h-3.5" />
+                Cola de tareas y Sistema
+              </button>
             </div>
           </div>
 
           {activeTab === 'security' ? (
             <AdminSecurityTab />
+          ) : activeTab === 'system' ? (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-muted-foreground">
+                  Supervisión en vivo de recursos del servidor, estado de servicios y cola de tareas
+                  en segundo plano.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void systemMetricsQuery.refetch();
+                      void adminJobsQuery.refetch();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium hover:bg-accent"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        systemMetricsQuery.isFetching || adminJobsQuery.isFetching
+                          ? 'animate-spin'
+                          : ''
+                      }`}
+                    />
+                    Actualizar
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="admin-download-backup"
+                    disabled={downloadingBackup}
+                    onClick={() => void handleDownloadBackup()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                  >
+                    {downloadingBackup ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    Descargar copia de seguridad BD
+                  </button>
+                </div>
+              </div>
+
+              {/* System Metrics Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+                <div className="rounded-2xl border bg-card p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Memoria Go</span>
+                    <Cpu className="w-4 h-4 text-primary" />
+                  </div>
+                  <p className="text-xl font-bold">
+                    {metrics ? formatBytes(metrics.memory_alloc_bytes) : '—'}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Sistema: {metrics ? formatBytes(metrics.memory_sys_bytes) : '—'}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border bg-card p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Goroutines</span>
+                    <Activity className="w-4 h-4 text-sky-500" />
+                  </div>
+                  <p className="text-2xl font-bold">{metrics?.num_goroutine ?? '—'}</p>
+                  <p className="text-[11px] text-muted-foreground truncate">
+                    {metrics?.go_version || '—'} ·{' '}
+                    {metrics ? formatUptime(metrics.uptime_seconds) : '—'}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border bg-card p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Base de datos</span>
+                    <Database className="w-4 h-4 text-indigo-500" />
+                  </div>
+                  <p className="text-lg font-bold capitalize">
+                    {metrics?.db_status || '—'}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {metrics ? `${metrics.db_connections} conexiones activas` : '—'}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border bg-card p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Redis</span>
+                    <Server className="w-4 h-4 text-emerald-500" />
+                  </div>
+                  <p className="text-lg font-bold capitalize">
+                    {metrics?.redis_status || '—'}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {metrics && metrics.redis_memory_bytes > 0
+                      ? formatBytes(metrics.redis_memory_bytes)
+                      : 'Caché / cola'}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border bg-card p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Disco libre / total</span>
+                    <HardDrive className="w-4 h-4 text-amber-500" />
+                  </div>
+                  <p className="text-sm font-bold leading-snug">
+                    {metrics ? formatBytes(metrics.disk_free_bytes) : '—'}{' '}
+                    <span className="text-xs font-normal text-muted-foreground">
+                      / {metrics ? formatBytes(metrics.disk_total_bytes) : '—'}
+                    </span>
+                  </p>
+                  <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        diskPct > 90 ? 'bg-destructive' : 'bg-primary'
+                      }`}
+                      style={{ width: `${diskPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border bg-card p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Trabajos activos</span>
+                    <Activity className="w-4 h-4 text-rose-500" />
+                  </div>
+                  <p className="text-2xl font-bold">
+                    {metrics ? metrics.jobs_running + metrics.jobs_pending : '—'}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {metrics
+                      ? `${metrics.jobs_pending} en cola · ${metrics.jobs_failed} fallidos`
+                      : '—'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Auxiliary Services Status */}
+              {metrics && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-muted-foreground font-medium mr-1">Servicios:</span>
+                  {[
+                    { label: 'PostgreSQL', status: metrics.db_status },
+                    { label: 'Redis', status: metrics.redis_status },
+                    { label: 'ClamAV', status: metrics.clamav_status },
+                    { label: 'Gotenberg', status: metrics.gotenberg_status },
+                    { label: 'OCR', status: metrics.ocr_status },
+                  ].map((svc) => (
+                    <span
+                      key={svc.label}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${statusPillClass(
+                        svc.status
+                      )}`}
+                    >
+                      <span>{svc.label}:</span>
+                      <span className="capitalize">{svc.status || 'desconocido'}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Admin Jobs Queue Table */}
+              <section className="rounded-2xl border bg-card overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-b">
+                  <h2 className="font-semibold text-base flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-primary" /> Cola de tareas
+                  </h2>
+                  <select
+                    value={jobStatusFilter}
+                    onChange={(e) => setJobStatusFilter(e.target.value)}
+                    aria-label="Filtrar trabajos por estado"
+                    className="px-3 py-1.5 rounded-xl border bg-background text-xs"
+                  >
+                    <option value="">Todos los estados</option>
+                    <option value="queued">En cola</option>
+                    <option value="running">Ejecutándose</option>
+                    <option value="completed">Completados</option>
+                    <option value="failed">Fallidos</option>
+                    <option value="cancelled">Cancelados</option>
+                  </select>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/40 text-muted-foreground border-b">
+                      <tr>
+                        <th className="text-left px-4 py-2.5 font-medium">Tipo</th>
+                        <th className="text-left px-4 py-2.5 font-medium">Estado</th>
+                        <th className="text-left px-4 py-2.5 font-medium">Progreso</th>
+                        <th className="text-left px-4 py-2.5 font-medium">Actualizado</th>
+                        <th className="text-left px-4 py-2.5 font-medium">Detalle</th>
+                        <th className="text-right px-4 py-2.5 font-medium">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {adminJobsQuery.isLoading ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-muted-foreground">
+                            Cargando cola de tareas...
+                          </td>
+                        </tr>
+                      ) : adminJobs.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-muted-foreground">
+                            No hay tareas registradas para este filtro.
+                          </td>
+                        </tr>
+                      ) : (
+                        adminJobs.map((job) => (
+                          <tr key={job.id} className="hover:bg-accent/30">
+                            <td className="px-4 py-3 font-medium">
+                              {getJobTypeLabel(job.type)}
+                              <p className="font-mono text-[10px] text-muted-foreground">
+                                {job.id.slice(0, 8)}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                  job.status === 'completed'
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : job.status === 'failed'
+                                      ? 'bg-destructive/15 text-destructive'
+                                      : job.status === 'running'
+                                        ? 'bg-primary/15 text-primary'
+                                        : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {job.status === 'completed' && <CheckCircle2 className="w-3 h-3" />}
+                                {job.status === 'failed' && <XCircle className="w-3 h-3" />}
+                                {job.status === 'running' && (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                )}
+                                {job.status === 'cancelled' && <Ban className="w-3 h-3" />}
+                                {job.status}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 tabular-nums">{job.progress ?? 0}%</td>
+                            <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                              {formatRelativeDate(job.updated_at)}
+                            </td>
+                            <td className="px-4 py-3 max-w-[260px]">
+                              {job.error ? (
+                                <p className="text-destructive truncate" title={job.error}>
+                                  {job.error}
+                                </p>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              {job.status === 'failed' ? (
+                                <button
+                                  type="button"
+                                  disabled={retryingJobId === job.id}
+                                  onClick={() => void handleRetryJob(job.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors disabled:opacity-50"
+                                >
+                                  {retryingJobId === job.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <RotateCw className="w-3 h-3" />
+                                  )}
+                                  Reintentar
+                                </button>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
           ) : (
             <div className="space-y-8">
 
@@ -614,6 +990,8 @@ export const AdminPage: React.FC = () => {
                     <tr>
                       <th className="text-left px-4 py-2.5 font-medium">Usuario</th>
                       <th className="text-left px-4 py-2.5 font-medium">Rol</th>
+                      <th className="text-left px-4 py-2.5 font-medium">2FA</th>
+                      <th className="text-left px-4 py-2.5 font-medium">Último acceso</th>
                       <th className="text-left px-4 py-2.5 font-medium">Uso / Cuota</th>
                       <th className="text-left px-4 py-2.5 font-medium">Estado</th>
                       <th className="text-right px-4 py-2.5 font-medium">Acciones</th>
@@ -622,7 +1000,7 @@ export const AdminPage: React.FC = () => {
                   <tbody className="divide-y">
                     {usersQuery.isLoading ? (
                       <tr>
-                        <td colSpan={5} className="py-8 text-center text-muted-foreground">
+                        <td colSpan={7} className="py-8 text-center text-muted-foreground">
                           Cargando usuarios...
                         </td>
                       </tr>
@@ -643,6 +1021,20 @@ export const AdminPage: React.FC = () => {
                             >
                               {u.role}
                             </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                u.totp_enabled
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {u.totp_enabled ? 'Activo' : 'Pendiente'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                            {u.last_login_at ? formatRelativeDate(u.last_login_at) : 'Nunca'}
                           </td>
                           <td className="px-4 py-3">
                             {formatBytes(u.storage_used_bytes)} /{' '}
@@ -695,20 +1087,20 @@ export const AdminPage: React.FC = () => {
                 <Settings className="w-4 h-4 text-primary" /> Ajustes globales
               </h2>
               <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20 cursor-pointer">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20">
                   <div>
                     <p className="font-medium text-sm">Registro abierto</p>
                     <p className="text-muted-foreground">
                       Permite que nuevos usuarios se registren libremente.
                     </p>
                   </div>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    size="sm"
                     checked={regOpen}
-                    onChange={(e) => setRegOpen(e.target.checked)}
-                    className="w-4 h-4 accent-primary"
+                    onCheckedChange={setRegOpen}
+                    aria-label="Registro abierto"
                   />
-                </label>
+                </div>
 
                 <div>
                   <label className="block font-medium text-muted-foreground mb-1">
@@ -924,15 +1316,15 @@ export const AdminPage: React.FC = () => {
                   />
                 )}
               </div>
-              <label className="flex items-center gap-2 pt-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editActive}
-                  onChange={(e) => setEditActive(e.target.checked)}
-                  className="w-4 h-4 accent-primary"
-                />
+              <div className="flex items-center justify-between gap-3 pt-1">
                 <span className="text-sm font-medium">Cuenta activa</span>
-              </label>
+                <ToggleSwitch
+                  size="sm"
+                  checked={editActive}
+                  onCheckedChange={setEditActive}
+                  aria-label="Cuenta activa"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
