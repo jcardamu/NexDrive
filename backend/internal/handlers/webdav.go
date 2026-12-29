@@ -537,10 +537,10 @@ func (h *Handler) davPut(w http.ResponseWriter, r *http.Request, user models.Use
 		}
 	}
 
-	delta := sizeBytes - oldSize
-	if delta != 0 {
-		_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, spaceID, delta)
-		_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, user.ID, delta)
+	_ = oldSize
+	if sizeBytes > 0 {
+		_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, spaceID, sizeBytes)
+		_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, user.ID, sizeBytes)
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {

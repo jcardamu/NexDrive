@@ -1727,12 +1727,11 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 		return empty, uuid.Nil, 0, http.StatusConflict, "VERSION_CONFLICT", "Document has been modified by another session"
 	}
 
-	delta := newSize - prevSize
-	if delta > 0 {
-		if uQuota != nil && *uQuota > 0 && uUsed+delta > *uQuota {
+	if newSize > 0 {
+		if uQuota != nil && *uQuota > 0 && uUsed+newSize > *uQuota {
 			return empty, uuid.Nil, 0, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "User storage quota exceeded"
 		}
-		if sQuota != nil && *sQuota > 0 && sUsed+delta > *sQuota {
+		if sQuota != nil && *sQuota > 0 && sUsed+newSize > *sQuota {
 			return empty, uuid.Nil, 0, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "Space storage quota exceeded"
 		}
 	}
@@ -1824,9 +1823,9 @@ func (h *Handler) saveNewVersionFromTempFile(ctx context.Context, actorID uuid.U
 		return empty, uuid.Nil, 0, http.StatusInternalServerError, "DB_ERROR", "Failed to update node metadata"
 	}
 
-	if delta != 0 {
-		_, _ = tx2.Exec(ctx, `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, actorID, delta)
-		_, _ = tx2.Exec(ctx, `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, node.SpaceID, delta)
+	if written > 0 {
+		_, _ = tx2.Exec(ctx, `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, actorID, written)
+		_, _ = tx2.Exec(ctx, `UPDATE spaces SET storage_used_bytes = GREATEST(0, storage_used_bytes + $2) WHERE id = $1`, node.SpaceID, written)
 	}
 
 	if err := tx2.Commit(ctx); err != nil {

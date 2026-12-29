@@ -51,8 +51,8 @@ export const SudoModal: React.FC<SudoModalProps> = ({
       );
       setSudoExpiresAt(res.sudo_expires_at);
       toast.success('Identidad confirmada (Modo Sudo activo 10 min)');
-      onOpenChange(false);
       onVerified();
+      onOpenChange(false);
     } catch (err) {
       setError(
         err instanceof Error
