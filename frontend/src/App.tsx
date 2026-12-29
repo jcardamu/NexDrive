@@ -303,6 +303,7 @@ const AuthenticatedGlobalAudio: React.FC = () => {
 
 export const App: React.FC = () => {
   const themeMode = useThemeStore((s) => s.mode);
+  const [studioOpenCount, setStudioOpenCount] = useState(0);
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => {
     if (themeMode === 'dark') return 'dark';
     if (themeMode === 'light') return 'light';
@@ -327,6 +328,15 @@ export const App: React.FC = () => {
     mql.addEventListener('change', update);
     return () => mql.removeEventListener('change', update);
   }, [themeMode]);
+
+  useEffect(() => {
+    const handleStudioOverlay = (ev: Event) => {
+      const open = Boolean((ev as CustomEvent<{ open?: boolean }>).detail?.open);
+      setStudioOpenCount((count) => (open ? count + 1 : Math.max(0, count - 1)));
+    };
+    window.addEventListener('nexdrive:studio-overlay', handleStudioOverlay);
+    return () => window.removeEventListener('nexdrive:studio-overlay', handleStudioOverlay);
+  }, []);
 
   return (
     <AppErrorBoundary>
@@ -478,7 +488,11 @@ export const App: React.FC = () => {
             </BootstrapGate>
           </AppShell>
         </BrowserRouter>
-        <Toaster theme={resolvedTheme} richColors position="bottom-right" />
+        <Toaster
+          theme={resolvedTheme}
+          richColors
+          position={studioOpenCount > 0 ? 'bottom-left' : 'bottom-right'}
+        />
       </QueryClientProvider>
     </AppErrorBoundary>
   );

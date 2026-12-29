@@ -37,6 +37,59 @@ interface DetailsPanelProps {
 
 type PanelTab = 'details' | 'versions' | 'comments' | 'activity';
 
+function translatePermission(permission?: string | null): string {
+  switch ((permission || '').toLowerCase()) {
+    case 'manager':
+      return 'Propietario';
+    case 'editor':
+      return 'Editor';
+    case 'viewer':
+      return 'Lector';
+    default:
+      return permission || '';
+  }
+}
+
+function renderCommentBody(body: string): React.ReactNode {
+  const nodes: React.ReactNode[] = [];
+  const regex = /@[A-Za-z0-9._-]+/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = regex.exec(body)) !== null) {
+    const start = match.index;
+    const prevChar = start > 0 ? body[start - 1] : '';
+    if (/[A-Za-z0-9._-]/.test(prevChar)) {
+      continue;
+    }
+    if (start > lastIndex) {
+      nodes.push(
+        <React.Fragment key={`t-${key++}`}>
+          {body.slice(lastIndex, start)}
+        </React.Fragment>
+      );
+    }
+    nodes.push(
+      <span
+        key={`m-${key++}`}
+        className="inline-block rounded bg-primary/15 px-1 text-primary font-medium"
+      >
+        {match[0]}
+      </span>
+    );
+    lastIndex = start + match[0].length;
+  }
+
+  if (lastIndex < body.length) {
+    nodes.push(
+      <React.Fragment key={`t-${key++}`}>{body.slice(lastIndex)}</React.Fragment>
+    );
+  }
+
+  return nodes.length > 0 ? nodes : body;
+}
+
 export const DetailsPanel: React.FC<DetailsPanelProps> = ({
   node,
   onClose,
@@ -330,7 +383,9 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
                   {node.effective_permission && (
                     <div className="flex justify-between gap-3">
                       <dt className="text-muted-foreground">Tu permiso</dt>
-                      <dd className="font-medium capitalize">{node.effective_permission}</dd>
+                      <dd className="font-medium">
+                        {translatePermission(node.effective_permission)}
+                      </dd>
                     </div>
                   )}
                 </dl>
@@ -584,7 +639,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
                           </div>
                         </div>
                         <p className="text-foreground whitespace-pre-wrap break-words leading-relaxed">
-                          {c.body}
+                          {renderCommentBody(c.body)}
                         </p>
                       </div>
                     );

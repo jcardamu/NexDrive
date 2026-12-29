@@ -700,6 +700,10 @@ func (h *Handler) insertNotificationBestEffort(ctx context.Context, userID uuid.
 // 5. Storage Analytics (GET /storage/analytics)
 // ---------------------------------------------------------------------------
 
+func reconcileStorageTotalBytes(activeFilesBytes, versionsBytes, trashBytes, vaultBytes int64) int64 {
+	return activeFilesBytes + versionsBytes + trashBytes + vaultBytes
+}
+
 func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
 
@@ -773,7 +777,7 @@ func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 		  AND nv.id <> COALESCE(n.current_version_id, '00000000-0000-0000-0000-000000000000'::uuid)
 	`, spaceIDs).Scan(&resp.VersionsBytes)
 
-	resp.TotalUsedBytes = resp.ActiveFilesBytes + resp.VersionsBytes + resp.TrashBytes + resp.VaultBytes
+	resp.TotalUsedBytes = reconcileStorageTotalBytes(resp.ActiveFilesBytes, resp.VersionsBytes, resp.TrashBytes, resp.VaultBytes)
 
 	// Category breakdown
 	catRows, err := h.Pool.Query(r.Context(), `

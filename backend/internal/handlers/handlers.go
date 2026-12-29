@@ -45,6 +45,7 @@ type Handler struct {
 	Events      *events.Publisher
 	Hub         *events.Hub
 	Jobs        *jobs.Client
+	Thumbs      *jobs.ThumbnailGenerator
 	Registry    *jobs.ProcessorRegistry
 	Crypto      *security.Crypto
 	Lockout     *security.LockoutService
@@ -244,6 +245,7 @@ func (h *Handler) Router() http.Handler {
 				r.Get("/jobs", h.ListAdminJobs)
 				r.Delete("/jobs/completed", h.ClearCompletedAdminJobs)
 				r.Post("/jobs/{id}/retry", h.RetryAdminJob)
+				r.Delete("/jobs/{id}", h.DeleteAdminJob)
 				r.Get("/system-metrics", h.GetAdminSystemMetrics)
 				r.Post("/backup", h.PostAdminBackup)
 

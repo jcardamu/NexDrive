@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -130,6 +130,14 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
     () => elements.find((el) => el.id === selectedId) ?? null,
     [elements, selectedId]
   );
+
+  useEffect(() => {
+    if (!open) return;
+    window.dispatchEvent(new CustomEvent('nexdrive:studio-overlay', { detail: { open: true } }));
+    return () => {
+      window.dispatchEvent(new CustomEvent('nexdrive:studio-overlay', { detail: { open: false } }));
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -462,6 +470,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
             onClick={onClose}
             className="p-2 rounded-xl hover:bg-accent text-muted-foreground"
             title="Cerrar"
+            aria-label="Cerrar"
           >
             <X className="w-5 h-5" />
           </button>

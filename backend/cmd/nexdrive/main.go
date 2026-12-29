@@ -235,6 +235,7 @@ func main() {
 			Events:      evtPub,
 			Hub:         hub,
 			Jobs:        jobClient,
+			Thumbs:      thumbGen,
 			Registry:    registry,
 			Crypto:      cryptoSvc,
 			Lockout:     lockoutSvc,
