@@ -748,18 +748,22 @@ type PublicVerifyResponse struct {
 }
 
 type BackgroundJob struct {
-	ID           uuid.UUID      `json:"id"`
-	UserID       *uuid.UUID     `json:"user_id"`
-	Type         string         `json:"type"`
-	Status       string         `json:"status"`
-	Progress     int            `json:"progress"`
-	InputNodeID  *uuid.UUID     `json:"input_node_id"`
-	OutputNodeID *uuid.UUID     `json:"output_node_id"`
-	PayloadJSON  map[string]any `json:"payload_json"`
-	ResultJSON   map[string]any `json:"result_json"`
-	Error        *string        `json:"error"`
-	CreatedAt    time.Time      `json:"created_at"`
-	UpdatedAt    time.Time      `json:"updated_at"`
+	ID             uuid.UUID      `json:"id"`
+	UserID         *uuid.UUID     `json:"user_id"`
+	Type           string         `json:"type"`
+	Status         string         `json:"status"`
+	Progress       int            `json:"progress"`
+	InputNodeID    *uuid.UUID     `json:"input_node_id"`
+	OutputNodeID   *uuid.UUID     `json:"output_node_id"`
+	InputNodeName  string         `json:"input_node_name,omitempty"`
+	OutputNodeName string         `json:"output_node_name,omitempty"`
+	TargetFormat   string         `json:"target_format,omitempty"`
+	DetailSummary  string         `json:"detail_summary,omitempty"`
+	PayloadJSON    map[string]any `json:"payload_json"`
+	ResultJSON     map[string]any `json:"result_json"`
+	Error          *string        `json:"error"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 type CreateJobRequest struct {
@@ -1029,15 +1033,18 @@ type DuplicateGroup struct {
 }
 
 type StorageAnalyticsResponse struct {
-	TotalUsedBytes  int64                 `json:"total_used_bytes"`
-	QuotaBytes      *int64                `json:"quota_bytes"`
-	TrashBytes      int64                 `json:"trash_bytes"`
-	FileCount       int64                 `json:"file_count"`
-	FolderCount     int64                 `json:"folder_count"`
-	Categories      []StorageCategoryStat `json:"categories"`
-	LargestFiles    []Node                `json:"largest_files"`
-	DuplicateGroups []DuplicateGroup      `json:"duplicate_groups"`
-	DuplicateWasted int64                 `json:"duplicate_wasted_bytes"`
+	TotalUsedBytes   int64                 `json:"total_used_bytes"`
+	ActiveFilesBytes int64                 `json:"active_files_bytes"`
+	VersionsBytes    int64                 `json:"versions_bytes"`
+	VaultBytes       int64                 `json:"vault_bytes"`
+	QuotaBytes       *int64                `json:"quota_bytes"`
+	TrashBytes       int64                 `json:"trash_bytes"`
+	FileCount        int64                 `json:"file_count"`
+	FolderCount      int64                 `json:"folder_count"`
+	Categories       []StorageCategoryStat `json:"categories"`
+	LargestFiles     []Node                `json:"largest_files"`
+	DuplicateGroups  []DuplicateGroup      `json:"duplicate_groups"`
+	DuplicateWasted  int64                 `json:"duplicate_wasted_bytes"`
 }
 
 type ArchiveEntry struct {

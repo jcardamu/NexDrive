@@ -246,7 +246,38 @@ func (w *Worker) handleThumbnail(ctx context.Context, task *asynq.Task) error {
 	if err := json.Unmarshal(task.Payload(), &p); err != nil {
 		return fmt.Errorf("unmarshal thumbnail payload: %w: %w", err, asynq.SkipRetry)
 	}
-	return w.thumbs.ProcessNode(ctx, p.NodeID, p.VersionID)
+	if err := w.thumbs.ProcessNode(ctx, p.NodeID, p.VersionID); err != nil {
+		return err
+	}
+	if w.events != nil && w.pool != nil {
+		var spaceID uuid.UUID
+		var parentID *uuid.UUID
+		var name string
+		var isFolder bool
+		var thumbStatus string
+		if qErr := w.pool.QueryRow(ctx, `
+			SELECT space_id, parent_id, name, is_folder, thumbnail_status
+			FROM nodes
+			WHERE id = $1 AND current_version_id = $2
+		`, p.NodeID, p.VersionID).Scan(&spaceID, &parentID, &name, &isFolder, &thumbStatus); qErr == nil && thumbStatus == "ready" {
+			var parentStr *string
+			if parentID != nil {
+				s := parentID.String()
+				parentStr = &s
+			}
+			w.events.PublishToSpace(ctx, spaceID, events.Envelope{
+				Event:     "node.updated",
+				SpaceID:   spaceID.String(),
+				NodeID:    p.NodeID.String(),
+				ParentID:  parentStr,
+				VersionID: p.VersionID.String(),
+				IsFolder:  &isFolder,
+				Name:      name,
+				ThumbStat: "ready",
+			})
+		}
+	}
+	return nil
 }
 
 func (w *Worker) handleTrashPurge(ctx context.Context, _ *asynq.Task) error {

@@ -1,9 +1,13 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,6 +57,13 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 		items = append(items, j)
 	}
 
+	if err := rows.Err(); err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to iterate jobs")
+		return
+	}
+
+	h.enrichJobs(r.Context(), items)
+
 	models.WriteJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"pagination": models.PaginationMeta{
@@ -61,6 +72,20 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 			Offset: offset,
 		},
 	})
+}
+
+// ClearCompletedUserJobs handles DELETE /api/v1/jobs/completed.
+func (h *Handler) ClearCompletedUserJobs(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	tag, err := h.Pool.Exec(r.Context(), `
+		DELETE FROM background_jobs
+		WHERE user_id = $1 AND status IN ('completed', 'cancelled')
+	`, u.ID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to clear completed jobs")
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, map[string]any{"deleted": tag.RowsAffected()})
 }
 
 func (h *Handler) CreateJob(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +261,140 @@ func scanJobRow(row scannable) (models.BackgroundJob, error) {
 	j.PayloadJSON = decodePayloadMap(payloadRaw)
 	j.ResultJSON = decodePayloadMap(resultRaw)
 	return j, nil
+}
+
+func (h *Handler) enrichJobs(ctx context.Context, items []models.BackgroundJob) {
+	if len(items) == 0 {
+		return
+	}
+
+	nodeIDSet := make(map[uuid.UUID]struct{})
+	for i := range items {
+		if items[i].InputNodeID != nil {
+			nodeIDSet[*items[i].InputNodeID] = struct{}{}
+		}
+		if items[i].OutputNodeID != nil {
+			nodeIDSet[*items[i].OutputNodeID] = struct{}{}
+		}
+	}
+
+	nodeNames := make(map[uuid.UUID]string, len(nodeIDSet))
+	if h.Pool != nil && len(nodeIDSet) > 0 {
+		ids := make([]uuid.UUID, 0, len(nodeIDSet))
+		for id := range nodeIDSet {
+			ids = append(ids, id)
+		}
+		if rows, err := h.Pool.Query(ctx, `SELECT id, name FROM nodes WHERE id = ANY($1)`, ids); err == nil {
+			for rows.Next() {
+				var id uuid.UUID
+				var name string
+				if err := rows.Scan(&id, &name); err == nil {
+					nodeNames[id] = name
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	populateJobDerivedFields(items, nodeNames)
+}
+
+func populateJobDerivedFields(items []models.BackgroundJob, nodeNames map[uuid.UUID]string) {
+	for i := range items {
+		j := &items[i]
+		if j.InputNodeID != nil {
+			j.InputNodeName = nodeNames[*j.InputNodeID]
+		}
+		if j.OutputNodeID != nil {
+			j.OutputNodeName = nodeNames[*j.OutputNodeID]
+		}
+		if j.OutputNodeName == "" {
+			if outName := extractStringField(j.ResultJSON, "output_name"); outName != "" {
+				j.OutputNodeName = outName
+			} else if outName := extractStringField(j.PayloadJSON, "output_name"); outName != "" {
+				j.OutputNodeName = outName
+			}
+		}
+
+		if tf := extractStringField(j.PayloadJSON, "target_format"); tf != "" {
+			j.TargetFormat = tf
+		} else if tf := extractStringField(j.PayloadJSON, "format"); tf != "" {
+			j.TargetFormat = tf
+		}
+
+		sizeBytes := extractInt64Field(j.ResultJSON, "size_bytes")
+		if sizeBytes <= 0 {
+			sizeBytes = extractInt64Field(j.ResultJSON, "output_size_bytes")
+		}
+
+		switch {
+		case j.OutputNodeName != "" && sizeBytes > 0:
+			j.DetailSummary = fmt.Sprintf("Creado: %s (%s)", j.OutputNodeName, formatHumanBytes(sizeBytes))
+		case j.OutputNodeName != "":
+			j.DetailSummary = fmt.Sprintf("Creado: %s", j.OutputNodeName)
+		case j.InputNodeName != "" && j.TargetFormat != "":
+			j.DetailSummary = fmt.Sprintf("%s → %s", j.InputNodeName, strings.ToUpper(j.TargetFormat))
+		case j.InputNodeName != "":
+			j.DetailSummary = j.InputNodeName
+		}
+	}
+}
+
+func extractStringField(m map[string]any, key string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractInt64Field(m map[string]any, key string) int64 {
+	if len(m) == 0 {
+		return 0
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil {
+			return parsed
+		}
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func formatHumanBytes(b int64) string {
+	if b < 1024 {
+		return fmt.Sprintf("%d B", b)
+	}
+	units := []string{"KB", "MB", "GB", "TB"}
+	val := float64(b)
+	for _, u := range units {
+		val /= 1024.0
+		if val < 1024.0 || u == "TB" {
+			return fmt.Sprintf("%.1f %s", val, u)
+		}
+	}
+	return fmt.Sprintf("%d B", b)
 }
 
 func decodePayloadMap(raw []byte) map[string]any {

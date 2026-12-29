@@ -434,7 +434,8 @@ func sanitizeCSVCell(v string) string {
 	}
 }
 
-// resolveGeoLocation classifies an IP address as local/private network or public network.
+// resolveGeoLocation classifies an IP address as local/private network.
+// Public IPs return empty string when no GeoIP database is configured.
 func resolveGeoLocation(rawIP string) string {
 	s := strings.TrimSpace(rawIP)
 	if s == "" {
@@ -451,7 +452,24 @@ func resolveGeoLocation(rawIP string) string {
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
 		return "Red local"
 	}
-	return "Red pública"
+	return ""
+}
+
+func formatAuditTargetLabel(tr string) string {
+	switch {
+	case tr == "auth_settings":
+		return "Ajustes de autenticación"
+	case tr == "config:google":
+		return "Configuración OAuth (Google)"
+	case tr == "config:github":
+		return "Configuración OAuth (GitHub)"
+	case tr == "webhook_config":
+		return "Configuración de alertas Webhook"
+	case strings.HasPrefix(tr, "qr:"):
+		return "Sesión QR móvil"
+	default:
+		return ""
+	}
 }
 
 func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAuditLog) {
@@ -466,6 +484,10 @@ func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAu
 	for i := range items {
 		items[i].GeoLocation = resolveGeoLocation(items[i].IPAddress)
 		tr := strings.TrimSpace(items[i].TargetResource)
+		if label := formatAuditTargetLabel(tr); label != "" {
+			items[i].TargetLabel = label
+			continue
+		}
 		switch {
 		case strings.HasPrefix(tr, "user:"):
 			rest := strings.TrimPrefix(tr, "user:")
@@ -615,6 +637,8 @@ func (h *Handler) ListAdminJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.enrichJobs(r.Context(), items)
+
 	models.WriteJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"pagination": models.PaginationMeta{
@@ -623,6 +647,27 @@ func (h *Handler) ListAdminJobs(w http.ResponseWriter, r *http.Request) {
 			Offset: offset,
 		},
 	})
+}
+
+// ClearCompletedAdminJobs handles DELETE /api/v1/admin/jobs/completed.
+func (h *Handler) ClearCompletedAdminJobs(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	tag, err := h.Pool.Exec(r.Context(), `
+		DELETE FROM background_jobs
+		WHERE status IN ('completed', 'cancelled')
+	`)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to clear completed jobs")
+		return
+	}
+	deleted := tag.RowsAffected()
+	if deleted > 0 {
+		h.auditLog(r.Context(), r, security.SeverityLow, security.EventAdminAction, &actor.ID, "jobs:completed", map[string]any{
+			"action":  "clear_completed_jobs",
+			"deleted": deleted,
+		})
+	}
+	models.WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
 // RetryAdminJob handles POST /api/v1/admin/jobs/{id}/retry.

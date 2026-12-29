@@ -1,13 +1,16 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"log/slog"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -542,8 +545,16 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Optionally re-encode PNGs losslessly (e.g. HTML canvas exports) if strictly smaller.
+	finalSize := sess.TotalSize
+	if uploadPath, pErr := h.Storage.UploadPath(sess.ID); pErr == nil {
+		if optSize, optimized := maybeOptimizePNGFile(uploadPath, sess.MimeType, sess.TotalSize); optimized {
+			finalSize = optSize
+		}
+	}
+
 	// Finalize physical blob (verifies exact byte size, computes SHA-256, moves atomically).
-	shaHex, err := h.Storage.FinalizeUploadToKey(sess.ID, storageKey, sess.TotalSize)
+	shaHex, err := h.Storage.FinalizeUploadToKey(sess.ID, storageKey, finalSize)
 	if err != nil {
 		revertArchived()
 		models.WriteError(w, http.StatusBadRequest, "FINALIZE_FAILED", err.Error())
@@ -568,7 +579,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
-		`, nodeID, sess.SpaceID, targetParentID, finalName, sess.MimeType, sess.TotalSize, shaHex, thumbStatus, scanStatus, sess.UserID).Scan(
+		`, nodeID, sess.SpaceID, targetParentID, finalName, sess.MimeType, finalSize, shaHex, thumbStatus, scanStatus, sess.UserID).Scan(
 			&committed.ID, &committed.SpaceID, &committed.ParentID, &committed.Name, &committed.IsFolder, &committed.MimeType, &committed.SizeBytes,
 			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.ScanStatus, &committed.QuarantinedAt, &committed.CreatedBy,
 			&committed.TrashedAt, &committed.TrashedBy, &committed.OriginalParentID, &committed.OriginalPath,
@@ -583,7 +594,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
-		`, nodeID, sess.MimeType, sess.TotalSize, shaHex, thumbStatus, scanStatus).Scan(
+		`, nodeID, sess.MimeType, finalSize, shaHex, thumbStatus, scanStatus).Scan(
 			&committed.ID, &committed.SpaceID, &committed.ParentID, &committed.Name, &committed.IsFolder, &committed.MimeType, &committed.SizeBytes,
 			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.ScanStatus, &committed.QuarantinedAt, &committed.CreatedBy,
 			&committed.TrashedAt, &committed.TrashedBy, &committed.OriginalParentID, &committed.OriginalPath,
@@ -600,7 +611,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO node_versions (id, node_id, version_number, size_bytes, sha256, storage_key, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, versionID, nodeID, versionNumber, sess.TotalSize, shaHex, storageKey, sess.UserID); err != nil {
+	`, versionID, nodeID, versionNumber, finalSize, shaHex, storageKey, sess.UserID); err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
 		revertArchived()
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to insert file version")
@@ -622,9 +633,9 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if sess.TotalSize > 0 {
-		_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`, quotaUserID, sess.TotalSize)
-		_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`, sess.SpaceID, sess.TotalSize)
+	if finalSize > 0 {
+		_, _ = tx.Exec(r.Context(), `UPDATE users SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`, quotaUserID, finalSize)
+		_, _ = tx.Exec(r.Context(), `UPDATE spaces SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`, sess.SpaceID, finalSize)
 	}
 
 	actionName := "file.uploaded"
@@ -633,7 +644,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		actionName = "file.version_uploaded"
 		eventName = "node.updated"
 	}
-	h.logActivity(r.Context(), tx, &sess.SpaceID, &nodeID, sess.UserID, actionName, map[string]any{"name": finalName, "size_bytes": sess.TotalSize})
+	h.logActivity(r.Context(), tx, &sess.SpaceID, &nodeID, sess.UserID, actionName, map[string]any{"name": finalName, "size_bytes": finalSize})
 
 	if err := tx.Commit(r.Context()); err != nil {
 		_ = h.Storage.DeleteBlob(storageKey)
@@ -814,6 +825,53 @@ func decodeChunksJSON(raw []byte) []int {
 		chunks = make([]int, 0)
 	}
 	return chunks
+}
+
+const maxLosslessPNGBytes = 10 * 1024 * 1024
+
+// reencodeLosslessPNG re-encodes PNG bytes with BestCompression and returns the
+// new slice only when strictly smaller (preserving pixels and alpha channel).
+func reencodeLosslessPNG(raw []byte) ([]byte, bool) {
+	if len(raw) == 0 || len(raw) > maxLosslessPNGBytes {
+		return nil, false
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, false
+	}
+	if buf.Len() >= len(raw) {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+func maybeOptimizePNGFile(diskPath, mimeType string, sizeBytes int64) (int64, bool) {
+	baseMime := strings.ToLower(strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0]))
+	if baseMime != "image/png" || sizeBytes <= 0 || sizeBytes > maxLosslessPNGBytes {
+		return sizeBytes, false
+	}
+	raw, err := os.ReadFile(diskPath)
+	if err != nil || int64(len(raw)) > maxLosslessPNGBytes {
+		return sizeBytes, false
+	}
+	opt, ok := reencodeLosslessPNG(raw)
+	if !ok {
+		return sizeBytes, false
+	}
+	tmpPath := diskPath + ".pngopt"
+	if err := os.WriteFile(tmpPath, opt, 0o644); err != nil {
+		return sizeBytes, false
+	}
+	if err := os.Rename(tmpPath, diskPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return sizeBytes, false
+	}
+	return int64(len(opt)), true
 }
 
 func addChunkIndex(chunks []int, idx int) []int {
