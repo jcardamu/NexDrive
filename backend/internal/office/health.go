@@ -103,7 +103,7 @@ func (hc *HealthCache) Status(ctx context.Context) StatusResponse {
 			Sleeping:            false,
 			AutoSleepEnabled:    false,
 			Status:              "disabled",
-			Message:             "Office suite is disabled (ENABLE_OFFICE_SUITE=false)",
+			Message:             "La suite ofimática está desactivada (ENABLE_OFFICE_SUITE=false)",
 			CheckedAt:           nil,
 			SupportedExtensions: []string{},
 		}
@@ -164,7 +164,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 					IdleShutdownMinutes: idleMins,
 					SecondsUntilSleep:   nil,
 					Status:              "sleeping",
-					Message:             "Collabora Online is sleeping (0 MB RAM) and will wake automatically when you open a document",
+					Message:             "Collabora Online suspendida (0 MB RAM). Se iniciará automáticamente al abrir un documento",
 					CheckedAt:           &checkedStr,
 					SupportedExtensions: exts,
 				}
@@ -184,7 +184,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "starting",
-			Message:             "Collabora Online internal URL is not configured",
+			Message:             "La URL interna de Collabora Online no está configurada",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
@@ -205,7 +205,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "unavailable",
-			Message:             "Failed to construct healthcheck request",
+			Message:             "No se pudo crear la comprobación de estado",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
@@ -223,7 +223,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "starting",
-			Message:             "Collabora Online is starting or unreachable",
+			Message:             "Collabora Online se está iniciando o no está disponible",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
@@ -244,7 +244,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 			IdleShutdownMinutes: idleMins,
 			SecondsUntilSleep:   secsUntilSleep,
 			Status:              "ready",
-			Message:             "Collabora Online is ready",
+			Message:             "Collabora Online lista",
 			CheckedAt:           &checkedStr,
 			SupportedExtensions: exts,
 		}
@@ -260,7 +260,7 @@ func (hc *HealthCache) probe(ctx context.Context, now time.Time, autoSleep *Auto
 		IdleShutdownMinutes: idleMins,
 		SecondsUntilSleep:   secsUntilSleep,
 		Status:              "starting",
-		Message:             "Collabora Online is still initializing",
+		Message:             "Collabora Online se está inicializando",
 		CheckedAt:           &checkedStr,
 		SupportedExtensions: exts,
 	}

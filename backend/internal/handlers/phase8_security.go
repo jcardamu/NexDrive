@@ -436,6 +436,16 @@ func (h *Handler) ListVaultNodes(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func checkToggleVaultAllowed(reqIsVault, currentlyVault, hasVaultPIN, vaultUnlocked bool) (status int, code string, msg string) {
+	if reqIsVault && !hasVaultPIN {
+		return http.StatusBadRequest, "VAULT_NOT_CONFIGURED", "Debes configurar primero un PIN en la Caja Fuerte antes de mover archivos."
+	}
+	if (!reqIsVault || currentlyVault) && !vaultUnlocked {
+		return http.StatusForbidden, "VAULT_LOCKED", "Unlock your Vault (X-Vault-Token) to remove files from the Vault"
+	}
+	return 0, "", ""
+}
+
 // ToggleNodeVault handles POST /api/v1/nodes/{id}/vault.
 func (h *Handler) ToggleNodeVault(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
@@ -466,12 +476,26 @@ func (h *Handler) ToggleNodeVault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Moving out of the Vault (or modifying an already-vaulted node) requires an unlocked Vault token.
-	if !req.IsVault || currentlyVault {
-		if _, _, valid := h.validateVaultRequest(r.Context(), r, u.ID); !valid {
-			models.WriteError(w, http.StatusForbidden, "VAULT_LOCKED", "Unlock your Vault (X-Vault-Token) to remove files from the Vault")
+	hasVaultPIN := false
+	if req.IsVault {
+		var autoLock int
+		cfgErr := h.Pool.QueryRow(r.Context(), `SELECT auto_lock_minutes FROM vault_configs WHERE user_id = $1`, u.ID).Scan(&autoLock)
+		if cfgErr == nil {
+			hasVaultPIN = true
+		} else if !errors.Is(cfgErr, pgx.ErrNoRows) {
+			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load vault configuration")
 			return
 		}
+	}
+
+	vaultUnlocked := false
+	if !req.IsVault || currentlyVault {
+		_, _, vaultUnlocked = h.validateVaultRequest(r.Context(), r, u.ID)
+	}
+
+	if status, code, msg := checkToggleVaultAllowed(req.IsVault, currentlyVault, hasVaultPIN, vaultUnlocked); status != 0 {
+		models.WriteError(w, status, code, msg)
+		return
 	}
 
 	if _, err := h.Pool.Exec(r.Context(), `

@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nexdrive/backend/internal/auth"
+	"github.com/nexdrive/backend/internal/events"
 	"github.com/nexdrive/backend/internal/jobs"
 	"github.com/nexdrive/backend/internal/models"
 	"github.com/nexdrive/backend/internal/permissions"
@@ -653,8 +654,25 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if thumbStatus == "pending" && h.Jobs != nil {
-		_ = h.Jobs.EnqueueThumbnail(r.Context(), nodeID, versionID)
+	thumbSyncReady := false
+	if thumbStatus == "pending" {
+		if h.Thumbs != nil && strings.HasPrefix(strings.ToLower(sess.MimeType), "image/") && finalSize <= maxSyncThumbnailBytes {
+			thumbCtx, thumbCancel := context.WithTimeout(r.Context(), 3*time.Second)
+			tErr := h.Thumbs.ProcessNode(thumbCtx, nodeID, versionID)
+			thumbCancel()
+			if tErr == nil {
+				var curThumbStatus string
+				if qErr := h.Pool.QueryRow(r.Context(), `
+					SELECT thumbnail_status FROM nodes WHERE id = $1 AND current_version_id = $2
+				`, nodeID, versionID).Scan(&curThumbStatus); qErr == nil && curThumbStatus == "ready" {
+					committed.ThumbnailStatus = "ready"
+					thumbSyncReady = true
+				}
+			}
+		}
+		if !thumbSyncReady && h.Jobs != nil {
+			_ = h.Jobs.EnqueueThumbnail(r.Context(), nodeID, versionID)
+		}
 	}
 	if scanStatus == "pending" && h.Jobs != nil {
 		_ = h.Jobs.EnqueueClamAVScan(r.Context(), nodeID, versionID)
@@ -673,7 +691,28 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	}
 
 	isFolder := false
-	h.publishNodeEvent(r.Context(), eventName, committed.SpaceID, committed.ID, committed.ParentID, &isFolder, committed.Name, nil)
+	if thumbSyncReady && h.Events != nil {
+		if !replacing {
+			h.publishNodeEvent(r.Context(), eventName, committed.SpaceID, committed.ID, committed.ParentID, &isFolder, committed.Name, nil)
+		}
+		var pStr *string
+		if committed.ParentID != nil {
+			s := committed.ParentID.String()
+			pStr = &s
+		}
+		h.Events.PublishToSpace(r.Context(), committed.SpaceID, events.Envelope{
+			Event:     "node.updated",
+			SpaceID:   committed.SpaceID.String(),
+			NodeID:    committed.ID.String(),
+			ParentID:  pStr,
+			VersionID: versionID.String(),
+			IsFolder:  &isFolder,
+			Name:      committed.Name,
+			ThumbStat: "ready",
+		})
+	} else {
+		h.publishNodeEvent(r.Context(), eventName, committed.SpaceID, committed.ID, committed.ParentID, &isFolder, committed.Name, nil)
+	}
 
 	effPerm := "editor"
 	if sess.UserID != nil {
@@ -827,7 +866,10 @@ func decodeChunksJSON(raw []byte) []int {
 	return chunks
 }
 
-const maxLosslessPNGBytes = 10 * 1024 * 1024
+const (
+	maxLosslessPNGBytes   = 10 * 1024 * 1024
+	maxSyncThumbnailBytes = 15 * 1024 * 1024
+)
 
 // reencodeLosslessPNG re-encodes PNG bytes with BestCompression and returns the
 // new slice only when strictly smaller (preserving pixels and alpha channel).

@@ -720,6 +720,56 @@ func (h *Handler) RetryAdminJob(w http.ResponseWriter, r *http.Request) {
 	models.WriteJSON(w, http.StatusOK, j)
 }
 
+func isAdminJobDeletable(status string) bool {
+	return status != "running"
+}
+
+// DeleteAdminJob handles DELETE /api/v1/admin/jobs/{id}.
+func (h *Handler) DeleteAdminJob(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFromContext(r.Context())
+	jobID, ok := parseUUIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	var status, jobType string
+	err := h.Pool.QueryRow(r.Context(), `SELECT status, type FROM background_jobs WHERE id = $1`, jobID).Scan(&status, &jobType)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Job not found")
+			return
+		}
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load job")
+		return
+	}
+	if !isAdminJobDeletable(status) {
+		models.WriteError(w, http.StatusConflict, "JOB_RUNNING", "No se puede eliminar una tarea en ejecución")
+		return
+	}
+
+	tag, err := h.Pool.Exec(r.Context(), `DELETE FROM background_jobs WHERE id = $1 AND status <> 'running'`, jobID)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to delete job")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		var curStatus string
+		if qErr := h.Pool.QueryRow(r.Context(), `SELECT status FROM background_jobs WHERE id = $1`, jobID).Scan(&curStatus); qErr == nil && !isAdminJobDeletable(curStatus) {
+			models.WriteError(w, http.StatusConflict, "JOB_RUNNING", "No se puede eliminar una tarea en ejecución")
+			return
+		}
+		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Job not found")
+		return
+	}
+
+	h.auditLog(r.Context(), r, security.SeverityLow, security.EventAdminAction, &actor.ID, "job:"+jobID.String(), map[string]any{
+		"action":   "delete_job",
+		"job_type": jobType,
+		"status":   status,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // GetAdminSystemMetrics handles GET /api/v1/admin/system-metrics.
 func (h *Handler) GetAdminSystemMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
