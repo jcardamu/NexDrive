@@ -74,7 +74,15 @@ import {
 import { TemplateGalleryModal } from '@/components/modals/TemplateGalleryModal';
 import { UploadManager } from '@/components/upload/UploadManager';
 import { LightboxModal } from '@/components/explorer/LightboxModal';
-import type { DriveNode } from '@/types/api';
+import type { BackgroundJob, DriveNode } from '@/types/api';
+
+const JOB_STATUS_LABELS: Record<BackgroundJob['status'], string> = {
+  completed: 'Completada',
+  failed: 'Fallida',
+  running: 'En curso',
+  queued: 'En cola',
+  cancelled: 'Cancelada',
+};
 
 interface AppShellProps {
   children: (ctx: {
@@ -131,6 +139,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [centerOpen, setCenterOpen] = useState(false);
   const [centerTab, setCenterTab] = useState<'notifications' | 'jobs'>('notifications');
   const [cancellingJobIds, setCancellingJobIds] = useState<Set<string>>(new Set());
+  const [clearingCompletedJobs, setClearingCompletedJobs] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -258,6 +267,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       : 0;
 
   const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
+  const hasCompletedJobs = jobs.some((j) => j.status === 'completed' || j.status === 'cancelled');
   const notifications = notificationsQuery.data?.items ?? [];
   const notifUnreadCount = notificationsQuery.data?.unread_count ?? 0;
   const totalBadgeCount = activeJobs.length + notifUnreadCount;
@@ -325,6 +335,22 @@ export const AppShell: React.FC<AppShellProps> = ({
       setJobPreviewNode(node);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'No se pudo abrir el archivo');
+    }
+  };
+
+  const handleClearCompletedJobs = async () => {
+    setClearingCompletedJobs(true);
+    try {
+      await api.clearCompletedJobs();
+      useJobStore.getState().clearCompletedJobs();
+      await queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      toast.success('Tareas completadas eliminadas');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudieron eliminar las tareas completadas'
+      );
+    } finally {
+      setClearingCompletedJobs(false);
     }
   };
 
@@ -932,121 +958,144 @@ export const AppShell: React.FC<AppShellProps> = ({
                           <p>Las conversiones, descargas URL y tareas PDF aparecerán aquí.</p>
                         </div>
                       ) : (
-                        jobs.map((job) => {
-                          const isActiveJob = job.status === 'queued' || job.status === 'running';
-                          const pct = Math.max(0, Math.min(100, job.progress ?? 0));
-                          const result = parseJobResult(job.result_json);
-                          const outputNodeId = getJobOutputNodeId(job);
-                          const folderUrl = getJobFolderUrl(result);
-                          const outputName =
-                            typeof result.output_name === 'string'
-                              ? result.output_name
-                              : undefined;
-                          const isCancelling = cancellingJobIds.has(job.id);
+                        <>
+                          {hasCompletedJobs && (
+                            <div className="px-3.5 py-2 bg-muted/20 flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-muted-foreground">
+                                Historial de tareas
+                              </span>
+                              <button
+                                type="button"
+                                data-testid="clear-completed-jobs-button"
+                                disabled={clearingCompletedJobs}
+                                onClick={() => void handleClearCompletedJobs()}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border bg-background hover:bg-accent text-[11px] font-medium disabled:opacity-50"
+                              >
+                                {clearingCompletedJobs ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                                Limpiar completadas
+                              </button>
+                            </div>
+                          )}
+                          {jobs.map((job) => {
+                            const isActiveJob = job.status === 'queued' || job.status === 'running';
+                            const pct = Math.max(0, Math.min(100, job.progress ?? 0));
+                            const result = parseJobResult(job.result_json);
+                            const outputNodeId = getJobOutputNodeId(job);
+                            const folderUrl = getJobFolderUrl(result);
+                            const outputName =
+                              job.output_node_name ||
+                              (typeof result.output_name === 'string'
+                                ? result.output_name
+                                : undefined);
+                            const jobTitle = job.input_node_name
+                              ? `${job.input_node_name}${job.target_format ? ` → ${job.target_format.toUpperCase()}` : ''}`
+                              : getJobTypeLabel(job.type);
+                            const statusLabel = JOB_STATUS_LABELS[job.status] ?? job.status;
+                            const isCancelling = cancellingJobIds.has(job.id);
 
-                          return (
-                            <div key={job.id} className="p-3.5 space-y-2 text-xs">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  {isActiveJob ? (
-                                    <Loader2 className="w-4 h-4 text-primary animate-spin shrink-0" />
-                                  ) : job.status === 'completed' ? (
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                                  ) : job.status === 'failed' ? (
-                                    <XCircle className="w-4 h-4 text-destructive shrink-0" />
-                                  ) : (
-                                    <Ban className="w-4 h-4 text-muted-foreground shrink-0" />
-                                  )}
-                                  <div className="min-w-0">
-                                    <p className="font-semibold truncate">
-                                      {getJobTypeLabel(job.type)}
-                                    </p>
-                                    {outputName ? (
-                                      <p className="text-[11px] text-muted-foreground truncate">
-                                        {outputName}
-                                      </p>
+                            return (
+                              <div key={job.id} className="p-3.5 space-y-2 text-xs">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {isActiveJob ? (
+                                      <Loader2 className="w-4 h-4 text-primary animate-spin shrink-0" />
+                                    ) : job.status === 'completed' ? (
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                                    ) : job.status === 'failed' ? (
+                                      <XCircle className="w-4 h-4 text-destructive shrink-0" />
                                     ) : (
-                                      <p className="text-[11px] text-muted-foreground">
-                                        {job.status === 'queued'
-                                          ? 'En cola'
-                                          : job.status === 'running'
-                                            ? 'Procesando'
-                                            : formatRelativeDate(job.updated_at)}
+                                      <Ban className="w-4 h-4 text-muted-foreground shrink-0" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="font-semibold truncate" title={jobTitle}>
+                                        {jobTitle}
                                       </p>
+                                      <p className="text-[11px] text-muted-foreground truncate">
+                                        {statusLabel}
+                                        {job.input_node_name
+                                          ? ` · ${getJobTypeLabel(job.type)}`
+                                          : outputName
+                                            ? ` · ${outputName}`
+                                            : ''}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {isActiveJob ? (
+                                    <span className="text-xs font-bold text-primary tabular-nums shrink-0">
+                                      {pct}%
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-muted-foreground shrink-0">
+                                      {formatRelativeDate(job.updated_at)}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {isActiveJob && (
+                                  <>
+                                    <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                                      <div
+                                        className="h-full bg-primary rounded-full transition-all duration-300"
+                                        style={{ width: `${Math.max(4, pct)}%` }}
+                                      />
+                                    </div>
+                                    <div className="flex justify-end">
+                                      <button
+                                        type="button"
+                                        disabled={isCancelling}
+                                        onClick={() => void handleCancelJob(job.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                                      >
+                                        {isCancelling ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <Ban className="w-3 h-3" />
+                                        )}
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
+
+                                {job.error && (
+                                  <p className="text-[11px] text-destructive pl-6 line-clamp-2">
+                                    {job.error}
+                                  </p>
+                                )}
+
+                                {job.status === 'completed' && (outputNodeId || folderUrl) && (
+                                  <div className="flex items-center gap-2 pl-6">
+                                    {outputNodeId && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleOpenJobOutput(outputNodeId)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent text-[11px] font-medium"
+                                      >
+                                        <ExternalLink className="w-3 h-3" /> Abrir
+                                      </button>
+                                    )}
+                                    {folderUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCenterOpen(false);
+                                          navigate(folderUrl);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent text-[11px] font-medium"
+                                      >
+                                        <FolderOpen className="w-3 h-3" /> Carpeta
+                                      </button>
                                     )}
                                   </div>
-                                </div>
-                                {isActiveJob ? (
-                                  <span className="text-xs font-bold text-primary tabular-nums shrink-0">
-                                    {pct}%
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] text-muted-foreground shrink-0">
-                                    {formatRelativeDate(job.updated_at)}
-                                  </span>
                                 )}
                               </div>
-
-                              {isActiveJob && (
-                                <>
-                                  <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-                                    <div
-                                      className="h-full bg-primary rounded-full transition-all duration-300"
-                                      style={{ width: `${Math.max(4, pct)}%` }}
-                                    />
-                                  </div>
-                                  <div className="flex justify-end">
-                                    <button
-                                      type="button"
-                                      disabled={isCancelling}
-                                      onClick={() => void handleCancelJob(job.id)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                                    >
-                                      {isCancelling ? (
-                                        <Loader2 className="w-3 h-3 animate-spin" />
-                                      ) : (
-                                        <Ban className="w-3 h-3" />
-                                      )}
-                                      Cancelar
-                                    </button>
-                                  </div>
-                                </>
-                              )}
-
-                              {job.error && (
-                                <p className="text-[11px] text-destructive pl-6 line-clamp-2">
-                                  {job.error}
-                                </p>
-                              )}
-
-                              {job.status === 'completed' && (outputNodeId || folderUrl) && (
-                                <div className="flex items-center gap-2 pl-6">
-                                  {outputNodeId && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleOpenJobOutput(outputNodeId)}
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent text-[11px] font-medium"
-                                    >
-                                      <ExternalLink className="w-3 h-3" /> Abrir
-                                    </button>
-                                  )}
-                                  {folderUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setCenterOpen(false);
-                                        navigate(folderUrl);
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-background hover:bg-accent text-[11px] font-medium"
-                                    >
-                                      <FolderOpen className="w-3 h-3" /> Carpeta
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })
+                            );
+                          })}
+                        </>
                       )}
                     </div>
                   </Popover.Content>

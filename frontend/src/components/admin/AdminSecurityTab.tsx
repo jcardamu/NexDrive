@@ -618,7 +618,7 @@ export const AdminSecurityTab: React.FC = () => {
             />
           </div>
 
-          <div>
+          <div className={webhookFormat === 'telegram' ? '' : 'md:col-span-2'}>
             <div className="flex items-center justify-between mb-1">
               <label className="font-medium text-muted-foreground">
                 Token / Secreto Bearer (opcional)
@@ -655,18 +655,20 @@ export const AdminSecurityTab: React.FC = () => {
             />
           </div>
 
-          <div>
-            <label className="block font-medium text-muted-foreground mb-1">
-              Chat ID (solo Telegram)
-            </label>
-            <input
-              type="text"
-              value={webhookChatId}
-              onChange={(e) => setWebhookChatId(e.target.value)}
-              placeholder="-1001234567890"
-              className="w-full rounded-xl border bg-background px-3 py-2 text-sm font-mono"
-            />
-          </div>
+          {webhookFormat === 'telegram' && (
+            <div>
+              <label className="block font-medium text-muted-foreground mb-1">
+                Chat ID (solo Telegram)
+              </label>
+              <input
+                type="text"
+                value={webhookChatId}
+                onChange={(e) => setWebhookChatId(e.target.value)}
+                placeholder="-1001234567890"
+                className="w-full rounded-xl border bg-background px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          )}
 
           <div className="md:col-span-2 flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
@@ -864,12 +866,14 @@ export const AdminSecurityTab: React.FC = () => {
                         <span className="text-foreground/80 font-mono">
                           {log.ip_address || '—'}
                         </span>
-                        {log.geo_location && (
-                          <span className="inline-flex items-center gap-1 text-muted-foreground">
-                            <MapPin className="w-3 h-3 shrink-0" />
-                            {log.geo_location}
-                          </span>
-                        )}
+                        {log.geo_location &&
+                          log.geo_location.trim() !== '' &&
+                          log.geo_location.trim() !== 'Red pública' && (
+                            <span className="inline-flex items-center gap-1 text-muted-foreground">
+                              <MapPin className="w-3 h-3 shrink-0" />
+                              {log.geo_location}
+                            </span>
+                          )}
                       </div>
                     </td>
                   </tr>

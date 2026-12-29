@@ -1242,6 +1242,8 @@ export const api = {
   getJob: (id: string) => apiRequest<BackgroundJob>(`/jobs/${encodeURIComponent(id)}`),
   cancelJob: (id: string) =>
     apiRequest<void>(`/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearCompletedJobs: () =>
+    apiRequest<{ deleted: number }>('/jobs/completed', { method: 'DELETE' }),
 
   // Signatures (Phase 2)
   listSignatures: () => apiRequest<{ items: UserSignature[] }>('/signatures'),
@@ -1597,6 +1599,10 @@ export const api = {
   retryAdminJob: (id: string) =>
     apiRequest<BackgroundJob>(`/admin/jobs/${encodeURIComponent(id)}/retry`, {
       method: 'POST',
+    }),
+  clearAdminCompletedJobs: () =>
+    apiRequest<{ deleted: number }>('/admin/jobs/completed', {
+      method: 'DELETE',
     }),
   getAdminSystemMetrics: () =>
     apiRequest<AdminSystemMetrics>('/admin/system-metrics'),

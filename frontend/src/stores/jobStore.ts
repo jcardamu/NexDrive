@@ -8,6 +8,7 @@ interface JobState {
   setJobs: (jobs: BackgroundJob[]) => void;
   upsertFromEvent: (ev: SseJobEvent) => void;
   markRead: () => void;
+  clearCompletedJobs: () => void;
   setPreviewNode: (node: DriveNode | null) => void;
 }
 
@@ -57,5 +58,16 @@ export const useJobStore = create<JobState>((set) => ({
       };
     }),
   markRead: () => set({ unreadCount: 0 }),
+  clearCompletedJobs: () =>
+    set((state) => {
+      const nextJobs = state.jobs.filter(
+        (j) => j.status !== 'completed' && j.status !== 'cancelled'
+      );
+      const removedCount = state.jobs.length - nextJobs.length;
+      return {
+        jobs: nextJobs,
+        unreadCount: Math.max(0, state.unreadCount - removedCount),
+      };
+    }),
   setPreviewNode: (node) => set({ previewNode: node }),
 }));
