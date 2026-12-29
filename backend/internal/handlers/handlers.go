@@ -81,6 +81,10 @@ func (h *Handler) Router() http.Handler {
 		}
 	}
 
+	// RFC 4918 WebDAV endpoint (OUTSIDE /api/v1 — uses HTTP Basic Auth with App Passwords, no CSRF)
+	r.HandleFunc("/webdav", h.HandleWebDAV)
+	r.HandleFunc("/webdav/*", h.HandleWebDAV)
+
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(security.SecurityHeadersMiddleware)
 		r.Use(security.CORSMiddleware(security.CORSConfig{
@@ -105,6 +109,8 @@ func (h *Handler) Router() http.Handler {
 		r.With(h.rateLimit("auth_register", 10, 15*time.Minute, ipRateLimitKey)).Post("/auth/register", h.PostAuthRegister)
 		r.With(h.rateLimit("auth_login", 15, 1*time.Minute, ipRateLimitKey)).Post("/auth/login", h.PostAuthLogin)
 		r.With(h.rateLimit("auth_biometric_login", 15, 1*time.Minute, ipRateLimitKey)).Post("/auth/biometric/login", h.PostBiometricLogin)
+		r.With(h.rateLimit("auth_passkey_begin", 20, 1*time.Minute, ipRateLimitKey)).Post("/auth/passkeys/login/begin", h.BeginPasskeyLogin)
+		r.With(h.rateLimit("auth_passkey_finish", 20, 1*time.Minute, ipRateLimitKey)).Post("/auth/passkeys/login/finish", h.FinishPasskeyLogin)
 		r.With(h.rateLimit("auth_2fa", 10, 1*time.Minute, ipRateLimitKey)).Post("/auth/2fa/verify", h.PostAuth2FAVerify)
 		r.With(h.rateLimit("auth_refresh", 30, 1*time.Minute, ipRateLimitKey)).Post("/auth/refresh", h.PostAuthRefresh)
 		r.Get("/auth/csrf", h.GetAuthCSRF)
@@ -205,6 +211,23 @@ func (h *Handler) Router() http.Handler {
 			r.Delete("/auth/biometric/{id}", h.RevokeBiometricCredential)
 			r.Delete("/auth/biometric", h.RevokeAllBiometricCredentials)
 
+			// Phase 8: Takeout ZIP, App Passwords (WebDAV), WebAuthn Passkeys, Vault
+			r.Get("/auth/takeout", h.DownloadUserTakeout)
+			r.Get("/auth/app-passwords", h.ListAppPasswords)
+			r.Post("/auth/app-passwords", h.CreateAppPassword)
+			r.Delete("/auth/app-passwords/{id}", h.DeleteAppPassword)
+			r.Get("/auth/passkeys", h.ListPasskeys)
+			r.Delete("/auth/passkeys/{id}", h.DeletePasskey)
+			r.Post("/auth/passkeys/register/begin", h.BeginPasskeyRegister)
+			r.Post("/auth/passkeys/register/finish", h.FinishPasskeyRegister)
+
+			r.Get("/vault/status", h.GetVaultStatus)
+			r.Post("/vault/setup", h.SetupVaultPIN)
+			r.Post("/vault/unlock", h.UnlockVault)
+			r.Post("/vault/lock", h.LockVault)
+			r.Get("/vault/nodes", h.ListVaultNodes)
+			r.Post("/nodes/{id}/vault", h.ToggleNodeVault)
+
 			// Admin
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(auth.RequireAdmin)
@@ -218,11 +241,19 @@ func (h *Handler) Router() http.Handler {
 				r.Put("/oauth", h.UpdateAdminOAuthSettings)
 				r.Get("/stats", h.GetAdminStats)
 
+				r.Get("/jobs", h.ListAdminJobs)
+				r.Post("/jobs/{id}/retry", h.RetryAdminJob)
+				r.Get("/system-metrics", h.GetAdminSystemMetrics)
+				r.Post("/backup", h.PostAdminBackup)
+
 				r.Get("/security/summary", h.GetAdminSecuritySummary)
 				r.Get("/security/audit-logs", h.ListAdminAuditLogs)
 				r.Get("/security/audit-logs/export", h.ExportAdminAuditLogs)
 				r.Get("/security/lockouts", h.ListAdminLockouts)
 				r.Post("/security/unlock", h.PostAdminUnlock)
+				r.Get("/security/webhook", h.GetAdminWebhookSettings)
+				r.Put("/security/webhook", h.UpdateAdminWebhookSettings)
+				r.Post("/security/webhook/test", h.TestAdminWebhook)
 			})
 
 			// Spaces
@@ -250,6 +281,34 @@ func (h *Handler) Router() http.Handler {
 			r.Get("/nodes/{id}/versions", h.ListNodeVersions)
 			r.Post("/nodes/{id}/versions/{version_id}/restore", h.RestoreNodeVersion)
 			r.Put("/nodes/{id}/content", h.PutNodeContent)
+
+			// Phase 8: Productivity, Storage, Tags, Archive Preview, Remote Fetch, Comments, EXIF, Rules, Notifications
+			r.Get("/storage/analytics", h.GetStorageAnalytics)
+
+			r.Get("/tags", h.ListTags)
+			r.Post("/tags", h.CreateTag)
+			r.Delete("/tags/{id}", h.DeleteTag)
+			r.Post("/nodes/{id}/tags/{tag_id}", h.AttachNodeTag)
+			r.Delete("/nodes/{id}/tags/{tag_id}", h.DetachNodeTag)
+
+			r.Get("/nodes/{id}/archive-contents", h.GetArchiveContents)
+			r.Post("/nodes/remote-fetch", h.PostRemoteFetch)
+
+			r.Get("/nodes/{id}/comments", h.ListNodeComments)
+			r.Post("/nodes/{id}/comments", h.CreateNodeComment)
+			r.Delete("/nodes/{id}/comments/{comment_id}", h.DeleteNodeComment)
+			r.Get("/nodes/{id}/activity", h.ListNodeActivity)
+
+			r.Get("/nodes/{id}/exif", h.GetNodeExif)
+			r.Post("/nodes/{id}/exif/strip", h.PostStripExif)
+
+			r.Get("/nodes/{id}/rules", h.ListFolderRules)
+			r.Post("/nodes/{id}/rules", h.CreateFolderRule)
+			r.Delete("/nodes/{id}/rules/{rule_id}", h.DeleteFolderRule)
+
+			r.Get("/notifications", h.ListNotifications)
+			r.Post("/notifications/{id}/read", h.MarkNotificationRead)
+			r.Post("/notifications/read-all", h.MarkAllNotificationsRead)
 
 			r.Post("/trash/{id}/restore", h.RestoreTrashedNode)
 			r.Delete("/trash", h.EmptyTrash)

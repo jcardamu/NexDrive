@@ -34,7 +34,7 @@ const PdfStudioEditor: React.FC<PluginEditorProps> = ({
 
 export const pdfStudioPlugin: FilePlugin = {
   id: 'pdf-studio',
-  name: 'PDF Studio',
+  name: 'Editor de PDF',
   version: '2.0.0',
   icon: 'FilePenLine',
   kind: 'editor',

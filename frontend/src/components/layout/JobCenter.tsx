@@ -44,7 +44,10 @@ export function showJobCompletedToast(params: {
   const folderUrl = getJobFolderUrl(result);
   const toastId = `job-done-${jobId}`;
 
-  toast.success(`${label} completado${savings}`, {
+  const doneWord = /ción|sión|Conversión|Compresión|Extracción|Protección|Marca|Numeración|Optimización/i.test(label)
+    ? 'completada'
+    : 'completado';
+  toast.success(`${label} ${doneWord}${savings}`, {
     id: toastId,
     duration: 8000,
     description: (

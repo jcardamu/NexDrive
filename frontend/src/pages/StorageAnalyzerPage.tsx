@@ -16,13 +16,19 @@ import type { DuplicateGroup } from '@/types/api';
 
 const CATEGORY_META: Record<string, { label: string; color: string }> = {
   image: { label: 'Imágenes', color: 'bg-rose-500' },
+  images: { label: 'Imágenes', color: 'bg-rose-500' },
   video: { label: 'Vídeos', color: 'bg-purple-500' },
+  videos: { label: 'Vídeos', color: 'bg-purple-500' },
   audio: { label: 'Audio', color: 'bg-emerald-500' },
   document: { label: 'Documentos', color: 'bg-blue-500' },
+  documents: { label: 'Documentos', color: 'bg-blue-500' },
   pdf: { label: 'PDFs', color: 'bg-red-500' },
+  pdfs: { label: 'PDFs', color: 'bg-red-500' },
   archive: { label: 'Comprimidos', color: 'bg-orange-500' },
+  archives: { label: 'Comprimidos', color: 'bg-orange-500' },
   code: { label: 'Código y texto', color: 'bg-sky-500' },
   other: { label: 'Otros', color: 'bg-slate-400' },
+  others: { label: 'Otros', color: 'bg-slate-400' },
 };
 
 export const StorageAnalyzerPage: React.FC = () => {
