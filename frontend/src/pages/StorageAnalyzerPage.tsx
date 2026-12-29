@@ -12,7 +12,18 @@ import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { AppShell } from '@/components/layout/AppShell';
 import { formatBytes, formatRelativeDate } from '@/lib/format';
-import type { DuplicateGroup } from '@/types/api';
+import type { DuplicateGroup, StorageAnalyticsResponse } from '@/types/api';
+
+type ExtendedStorageAnalytics = StorageAnalyticsResponse & {
+  active_files_bytes?: number;
+  versions_bytes?: number;
+  vault_bytes?: number;
+};
+
+function formatParentPath(path?: string | null): string {
+  if (!path) return '';
+  return path.replace(/^My Drive(?=\/|$)/, 'Mi Unidad');
+}
 
 const CATEGORY_META: Record<string, { label: string; color: string }> = {
   image: { label: 'Imágenes', color: 'bg-rose-500' },
@@ -72,12 +83,20 @@ export const StorageAnalyzerPage: React.FC = () => {
     }
   };
 
-  const data = analyticsQuery.data;
+  const data = analyticsQuery.data as ExtendedStorageAnalytics | undefined;
   const totalBytes = Math.max(1, data?.total_used_bytes ?? 0);
   const quotaPct =
     data?.quota_bytes && data.quota_bytes > 0
       ? Math.min(100, Math.round((data.total_used_bytes / data.quota_bytes) * 100))
       : null;
+  const breakdownChips = data
+    ? [
+        { label: 'Activos', bytes: data.active_files_bytes ?? 0 },
+        { label: 'Versiones ant.', bytes: data.versions_bytes ?? 0 },
+        { label: 'Papelera', bytes: data.trash_bytes ?? 0 },
+        { label: 'Caja Fuerte', bytes: data.vault_bytes ?? 0 },
+      ].filter((item) => item.bytes > 0)
+    : [];
 
   return (
     <AppShell>
@@ -116,40 +135,55 @@ export const StorageAnalyzerPage: React.FC = () => {
           ) : (
             <>
               {/* Overview KPIs */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="rounded-2xl border bg-card p-4 space-y-1">
-                  <p className="text-xs text-muted-foreground">Espacio usado</p>
-                  <p className="text-lg font-bold tabular-nums">
-                    {formatBytes(data.total_used_bytes)}
-                  </p>
-                  {data.quota_bytes ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      de {formatBytes(data.quota_bytes)} ({quotaPct}%)
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border bg-card p-4 space-y-1">
+                    <p className="text-xs text-muted-foreground">Espacio usado</p>
+                    <p className="text-lg font-bold tabular-nums">
+                      {formatBytes(data.total_used_bytes)}
                     </p>
-                  ) : null}
+                    {data.quota_bytes ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        de {formatBytes(data.quota_bytes)} ({quotaPct}%)
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="rounded-2xl border bg-card p-4 space-y-1">
+                    <p className="text-xs text-muted-foreground">Archivos / Carpetas</p>
+                    <p className="text-lg font-bold tabular-nums">{data.file_count}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {data.folder_count} carpetas
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border bg-card p-4 space-y-1">
+                    <p className="text-xs text-muted-foreground">En papelera</p>
+                    <p className="text-lg font-bold tabular-nums">
+                      {formatBytes(data.trash_bytes)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border bg-card p-4 space-y-1">
+                    <p className="text-xs text-muted-foreground">Espacio recuperable</p>
+                    <p className="text-lg font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                      {formatBytes(data.duplicate_wasted_bytes)}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {data.duplicate_groups.length} grupo(s) duplicados
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded-2xl border bg-card p-4 space-y-1">
-                  <p className="text-xs text-muted-foreground">Archivos / Carpetas</p>
-                  <p className="text-lg font-bold tabular-nums">{data.file_count}</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    {data.folder_count} carpetas
-                  </p>
-                </div>
-                <div className="rounded-2xl border bg-card p-4 space-y-1">
-                  <p className="text-xs text-muted-foreground">En papelera</p>
-                  <p className="text-lg font-bold tabular-nums">
-                    {formatBytes(data.trash_bytes)}
-                  </p>
-                </div>
-                <div className="rounded-2xl border bg-card p-4 space-y-1">
-                  <p className="text-xs text-muted-foreground">Espacio recuperable</p>
-                  <p className="text-lg font-bold tabular-nums text-amber-600 dark:text-amber-400">
-                    {formatBytes(data.duplicate_wasted_bytes)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">
-                    {data.duplicate_groups.length} grupo(s) duplicados
-                  </p>
-                </div>
+                {breakdownChips.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {breakdownChips.map((chip) => (
+                      <span
+                        key={chip.label}
+                        className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1 text-muted-foreground tabular-nums"
+                      >
+                        <span className="font-medium text-foreground">{chip.label}:</span>
+                        {formatBytes(chip.bytes)}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Stacked Category Bar & Cards */}
@@ -258,7 +292,7 @@ export const StorageAnalyzerPage: React.FC = () => {
                                 </p>
                                 {n.parent_path && (
                                   <p className="text-[11px] text-muted-foreground truncate">
-                                    {n.parent_path}
+                                    {formatParentPath(n.parent_path)}
                                   </p>
                                 )}
                               </div>
@@ -288,7 +322,7 @@ export const StorageAnalyzerPage: React.FC = () => {
                           <p className="font-medium truncate">{f.name}</p>
                           {f.parent_path && (
                             <p className="text-[11px] text-muted-foreground truncate">
-                              {f.parent_path}
+                              {formatParentPath(f.parent_path)}
                             </p>
                           )}
                         </div>

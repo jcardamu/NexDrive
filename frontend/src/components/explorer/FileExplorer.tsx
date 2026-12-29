@@ -134,6 +134,11 @@ function localizeToolLabel(label: string): string {
     .replace(/Quick Image Studio/gi, 'Estudio de imagen');
 }
 
+function formatParentPath(path?: string | null): string {
+  if (!path) return '';
+  return path.replace(/^My Drive(?=\/|$)/, 'Mi Unidad');
+}
+
 const SEARCH_OPERATORS = [
   { key: 'tipo:pdf', label: 'tipo:pdf' },
   { key: 'tipo:imagen', label: 'tipo:imagen' },
@@ -391,7 +396,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     const el = contextMenuRef.current;
     const rect = el?.getBoundingClientRect();
     const width = rect?.width || 240;
-    const height = Math.min(rect?.height || 420, window.innerHeight * 0.7);
+    const height = Math.min(rect?.height || 420, window.innerHeight * 0.75);
     const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - width - 12));
     // Dynamic upward flip if menu would clip past bottom edge
     const fitsBelow = contextMenu.y + height + 12 <= window.innerHeight;
@@ -649,8 +654,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       }
 
       if (e.key === 'Escape') {
-        setContextMenu(null);
-        setSelectedIds(new Set());
+        if (contextMenu) {
+          setContextMenu(null);
+        } else {
+          setSelectedIds(new Set());
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         setSelectedIds(new Set(items.map((n) => n.id)));
@@ -691,6 +699,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     shareNode,
     createFolderOpen,
     destModal.open,
+    contextMenu,
     handleTrashNodes,
     handlePermanentDelete,
     handleOpenNode,
@@ -820,13 +829,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       ) {
         return;
       }
-      if (!selectedIds.has(node.id)) {
-        setSelectedIds(new Set([node.id]));
-        setLastSelectedIdx(idx);
-      }
+      setSelectedIds(new Set([node.id]));
+      setLastSelectedIdx(idx);
       setContextMenu({ x: e.clientX, y: e.clientY, node });
     },
-    [selectedIds]
+    []
   );
 
   const handlePostLongPressClickCapture = useCallback((e: React.MouseEvent) => {
@@ -1632,9 +1639,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         {showParentPath && node.parent_path && (
                           <p
                             className="inline-block max-w-full truncate px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground"
-                            title={node.parent_path}
+                            title={formatParentPath(node.parent_path)}
                           >
-                            {node.parent_path}
+                            {formatParentPath(node.parent_path)}
                           </p>
                         )}
                         {(node.tags ?? []).length > 0 && (
@@ -1657,6 +1664,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           e.stopPropagation();
                           const r = e.currentTarget.getBoundingClientRect();
                           setSelectedIds(new Set([node.id]));
+                          setLastSelectedIdx(idx);
                           setContextMenu({ x: r.left, y: r.bottom + 4, node });
                         }}
                         className="p-1 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent text-muted-foreground shrink-0"
@@ -1699,7 +1707,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                         {showParentPath && node.parent_path && (
                           <span className="text-[10px] text-white/80 truncate max-w-full">
-                            {node.parent_path}
+                            {formatParentPath(node.parent_path)}
                           </span>
                         )}
                         {(node.tags ?? []).slice(0, 2).map((tag) => (
@@ -1722,6 +1730,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         e.stopPropagation();
                         const r = e.currentTarget.getBoundingClientRect();
                         setSelectedIds(new Set([node.id]));
+                        setLastSelectedIdx(idx);
                         setContextMenu({ x: r.left, y: r.bottom + 4, node });
                       }}
                       className="absolute top-2 left-2 p-1 rounded-lg bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity"
@@ -1868,7 +1877,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           </div>
                           {showParentPath && node.parent_path && (
                             <span className="text-[10px] text-muted-foreground truncate">
-                              {node.parent_path}
+                              {formatParentPath(node.parent_path)}
                             </span>
                           )}
                         </div>
@@ -1886,6 +1895,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                             e.stopPropagation();
                             const r = e.currentTarget.getBoundingClientRect();
                             setSelectedIds(new Set([node.id]));
+                            setLastSelectedIdx(idx);
                             setContextMenu({ x: r.left - 140, y: r.bottom + 4, node });
                           }}
                           className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground"
@@ -1943,7 +1953,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               Math.max(8, Math.min(contextMenu.y, window.innerHeight - 400)),
           }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 max-h-[min(70vh,calc(100vh-24px))] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
+          className="fixed z-50 w-60 max-h-[min(75vh,calc(100vh-24px))] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
         >
           {contextMenu.node ? (
             (() => {
@@ -1996,6 +2006,79 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
               return (
                 <>
+                  {/* Compact 5-icon universal action bar */}
+                  <div className="px-2 pb-1.5 mb-1 border-b flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleDownloadNodes([target]);
+                      }}
+                      title="Descargar"
+                      aria-label="Descargar"
+                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent text-foreground transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canWrite}
+                      onClick={() => {
+                        setContextMenu(null);
+                        setShareNode(target);
+                      }}
+                      title="Compartir"
+                      aria-label="Compartir"
+                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent text-foreground transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                    >
+                      <Share2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canWrite}
+                      onClick={() => {
+                        setContextMenu(null);
+                        setRenameNode(target);
+                      }}
+                      title="Renombrar (F2)"
+                      aria-label="Renombrar"
+                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent text-foreground transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleToggleStar([target], !target.is_starred);
+                      }}
+                      title={target.is_starred ? 'Quitar destacado' : 'Destacar'}
+                      aria-label={target.is_starred ? 'Quitar destacado' : 'Destacar'}
+                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent transition-colors"
+                    >
+                      <Star
+                        className={`w-4 h-4 ${
+                          target.is_starred
+                            ? 'text-amber-400 fill-amber-400'
+                            : 'text-foreground'
+                        }`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canWrite}
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleTrashNodes([target]);
+                      }}
+                      title="Eliminar"
+                      aria-label="Eliminar"
+                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-destructive/15 text-destructive transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -2184,17 +2267,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     type="button"
                     onClick={() => {
                       setContextMenu(null);
-                      void handleDownloadNodes([target]);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Descargar
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContextMenu(null);
                       setCompressNodes([target]);
                     }}
                     className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
@@ -2207,49 +2279,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       type="button"
                       onClick={() => {
                         setContextMenu(null);
-                        setShareNode(target);
+                        setDestModal({ open: true, mode: 'move', nodeIds: [target.id] });
                       }}
                       className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
                     >
-                      <Share2 className="w-3.5 h-3.5" /> Compartir
+                      <FolderInput className="w-3.5 h-3.5" /> Mover a...
                     </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContextMenu(null);
-                      void handleToggleStar([target], !target.is_starred);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
-                  >
-                    <Star className="w-3.5 h-3.5" />
-                    {target.is_starred ? 'Quitar de destacados' : 'Destacar'}
-                  </button>
-
-                  {canWrite && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContextMenu(null);
-                          setDestModal({ open: true, mode: 'move', nodeIds: [target.id] });
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
-                      >
-                        <FolderInput className="w-3.5 h-3.5" /> Mover a...
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContextMenu(null);
-                          setRenameNode(target);
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
-                      >
-                        <Pencil className="w-3.5 h-3.5" /> Renombrar (F2)
-                      </button>
-                    </>
                   )}
 
                   <button
@@ -2398,22 +2433,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     >
                       <ShieldCheck className="w-3.5 h-3.5 text-amber-500" /> Mover a Caja Fuerte
                     </button>
-                  )}
-
-                  {canWrite && (
-                    <>
-                      <div className="border-t my-1" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContextMenu(null);
-                          void handleTrashNodes([target]);
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-destructive text-left"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Eliminar
-                      </button>
-                    </>
                   )}
                 </>
               );

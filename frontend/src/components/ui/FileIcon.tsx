@@ -67,12 +67,36 @@ export const NodeThumbnail: React.FC<NodeThumbnailProps> = ({
 
   useEffect(() => {
     setImgFailed(false);
-  }, [thumbnailUrl, node.thumbnail_status]);
+  }, [thumbnailUrl, node.thumbnail_status, node.current_version_id, node.updated_at]);
 
-  const canAttemptThumb = !node.is_folder && node.thumbnail_status === 'ready' && Boolean(thumbnailUrl) && !imgFailed;
+  const isPendingImage =
+    !node.is_folder &&
+    node.thumbnail_status === 'pending' &&
+    Boolean(node.mime_type) &&
+    node.mime_type.startsWith('image/');
+
+  const canAttemptThumb =
+    !node.is_folder &&
+    node.thumbnail_status === 'ready' &&
+    Boolean(thumbnailUrl) &&
+    !imgFailed;
   const { src: resolvedSrc, error: thumbError } = useAuthenticatedBlobUrl(
     canAttemptThumb ? thumbnailUrl : null
   );
+
+  if (isPendingImage) {
+    return (
+      <div
+        className={cn(
+          'w-full h-full flex items-center justify-center bg-muted/60 animate-pulse',
+          className
+        )}
+        aria-label="Generando miniatura"
+      >
+        <FileImage className="w-9 h-9 text-slate-400 dark:text-slate-500" />
+      </div>
+    );
+  }
 
   if (canAttemptThumb && resolvedSrc && !thumbError) {
     return (

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import Cropper, { type Area, type Point } from 'react-easy-crop';
 import {
   Check,
@@ -157,6 +158,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   canEdit,
   onClose,
 }) => {
+  const queryClient = useQueryClient();
   const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
   const [transformedUrl, setTransformedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -556,6 +558,12 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             updated_at: new Date().toISOString(),
           });
         }
+        void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+        void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+        void queryClient.invalidateQueries({ queryKey: ['storage-analytics'] });
+        window.setTimeout(() => {
+          void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+        }, 1200);
         ctx.toast('Nueva versión de imagen guardada', 'success');
       } else {
         const finalName = copyFilename.trim() || buildCopyFilename(node.name, targetMime);
@@ -751,13 +759,13 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
         </div>
 
         {/* Right Tool Sidebar (bottom pane on <md, right sidebar on md+) */}
-        <aside className="w-full md:w-80 border-t md:border-t-0 md:border-l bg-card flex flex-col max-h-[46dvh] md:max-h-full shrink-0">
+        <aside className="w-full md:w-[348px] border-t md:border-t-0 md:border-l bg-card flex flex-col max-h-[46dvh] md:max-h-full shrink-0">
           {/* Tabs */}
-          <div className="grid grid-cols-3 border-b text-xs font-medium shrink-0">
+          <div className="flex flex-nowrap border-b text-[11px] font-medium shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('crop')}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 whitespace-nowrap ${
+              className={`px-3 py-2.5 shrink-0 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap ${
                 activeTab === 'crop'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -768,7 +776,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('adjust')}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 whitespace-nowrap ${
+              className={`px-3 py-2.5 shrink-0 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap ${
                 activeTab === 'adjust'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -779,7 +787,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('resize')}
-              className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 whitespace-nowrap ${
+              className={`px-2 py-2.5 flex-1 min-w-0 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap ${
                 activeTab === 'resize'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -790,7 +798,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+          <div className="flex-1 overflow-y-auto p-4 pb-24 space-y-5 text-xs">
             {/* Transform bar (always accessible) */}
             <div className="space-y-2">
               <span className="font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">

@@ -21,6 +21,7 @@ import { formatDateTime } from '@/lib/format';
 import { getApiBaseUrl } from '@/lib/platform';
 import { useAuthStore } from '@/stores/authStore';
 import { Dialog } from '@/components/ui/Dialog';
+import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import type { DriveNode, PublicLink, UserSummary } from '@/types/api';
 
 function isLocalhostUrl(raw: string): boolean {
@@ -464,24 +465,28 @@ export const ShareModal: React.FC<ShareModalProps> = ({ node, onOpenChange }) =>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-4 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
+                <div className="inline-flex items-center gap-2">
+                  <ToggleSwitch
+                    id="share-no-download"
+                    size="sm"
                     checked={!allowDownload}
-                    onChange={(e) => setAllowDownload(!e.target.checked)}
-                    className="rounded border"
+                    onCheckedChange={(checked) => setAllowDownload(!checked)}
                   />
-                  <span>Solo lectura sin descarga</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <label htmlFor="share-no-download" className="cursor-pointer select-none">
+                    Solo lectura sin descarga
+                  </label>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <ToggleSwitch
+                    id="share-notify-on-access"
+                    size="sm"
                     checked={notifyOnAccess}
-                    onChange={(e) => setNotifyOnAccess(e.target.checked)}
-                    className="rounded border"
+                    onCheckedChange={setNotifyOnAccess}
                   />
-                  <span>Notificarme al abrir</span>
-                </label>
+                  <label htmlFor="share-notify-on-access" className="cursor-pointer select-none">
+                    Notificarme al abrir
+                  </label>
+                </div>
               </div>
               <button
                 type="submit"

@@ -38,6 +38,7 @@ interface DiagramElement {
   w: number;
   h: number;
   color: string;
+  strokeWidth?: number;
   text?: string;
   points?: Array<{ x: number; y: number }>;
 }
@@ -47,33 +48,49 @@ interface DiagramStudioModalProps {
   onClose: () => void;
   spaceId?: string | null;
   parentId?: string | null;
+  folderLabel?: string | null;
 }
 
-const COLORS = ['#2563eb', '#16a34a', '#e11d48', '#d97706', '#7c3aed', '#0f172a', '#64748b'];
+const COLORS: Array<{ hex: string; name: string }> = [
+  { hex: '#2563eb', name: 'Azul' },
+  { hex: '#16a34a', name: 'Verde' },
+  { hex: '#e11d48', name: 'Rojo' },
+  { hex: '#d97706', name: 'Naranja' },
+  { hex: '#7c3aed', name: 'Morado' },
+  { hex: '#0f172a', name: 'Negro' },
+  { hex: '#64748b', name: 'Gris pizarra' },
+];
+
+const STROKE_WIDTHS: Array<{ value: number; label: string }> = [
+  { value: 2, label: 'Fino' },
+  { value: 4, label: 'Medio' },
+  { value: 6, label: 'Grueso' },
+];
 
 function renderElementSvgString(el: DiagramElement): string {
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const cx = el.x + el.w / 2;
   const cy = el.y + el.h / 2;
+  const sw = el.strokeWidth ?? 2;
 
   switch (el.type) {
     case 'rect':
-      return `<rect x="${el.x}" y="${el.y}" width="${Math.abs(el.w)}" height="${Math.abs(el.h)}" rx="8" fill="${el.color}22" stroke="${el.color}" stroke-width="2.5" />${
+      return `<rect x="${el.x}" y="${el.y}" width="${Math.abs(el.w)}" height="${Math.abs(el.h)}" rx="8" fill="${el.color}22" stroke="${el.color}" stroke-width="${sw}" />${
         el.text ? `<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="#0f172a" font-family="sans-serif" font-size="14">${esc(el.text)}</text>` : ''
       }`;
     case 'ellipse':
-      return `<ellipse cx="${cx}" cy="${cy}" rx="${Math.abs(el.w) / 2}" ry="${Math.abs(el.h) / 2}" fill="${el.color}22" stroke="${el.color}" stroke-width="2.5" />${
+      return `<ellipse cx="${cx}" cy="${cy}" rx="${Math.abs(el.w) / 2}" ry="${Math.abs(el.h) / 2}" fill="${el.color}22" stroke="${el.color}" stroke-width="${sw}" />${
         el.text ? `<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="#0f172a" font-family="sans-serif" font-size="14">${esc(el.text)}</text>` : ''
       }`;
     case 'diamond': {
       const pts = `${cx},${el.y} ${el.x + el.w},${cy} ${cx},${el.y + el.h} ${el.x},${cy}`;
-      return `<polygon points="${pts}" fill="${el.color}22" stroke="${el.color}" stroke-width="2.5" />${
+      return `<polygon points="${pts}" fill="${el.color}22" stroke="${el.color}" stroke-width="${sw}" />${
         el.text ? `<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="#0f172a" font-family="sans-serif" font-size="14">${esc(el.text)}</text>` : ''
       }`;
     }
     case 'arrow':
-      return `<line x1="${el.x}" y1="${el.y}" x2="${el.x + el.w}" y2="${el.y + el.h}" stroke="${el.color}" stroke-width="2.5" marker-end="url(#nd-arrow)" />`;
+      return `<line x1="${el.x}" y1="${el.y}" x2="${el.x + el.w}" y2="${el.y + el.h}" stroke="${el.color}" stroke-width="${sw}" marker-end="url(#nd-arrow)" />`;
     case 'note':
       return `<rect x="${el.x}" y="${el.y}" width="${Math.max(120, Math.abs(el.w))}" height="${Math.max(80, Math.abs(el.h))}" rx="6" fill="#fef08a" stroke="#eab308" stroke-width="2" />` +
         `<text x="${el.x + 12}" y="${el.y + 26}" fill="#422006" font-family="sans-serif" font-size="13">${esc(el.text || 'Nota')}</text>`;
@@ -83,7 +100,7 @@ function renderElementSvgString(el: DiagramElement): string {
       const d = (el.points ?? [])
         .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
         .join(' ');
-      return d ? `<path d="${d}" fill="none" stroke="${el.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />` : '';
+      return d ? `<path d="${d}" fill="none" stroke="${el.color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" />` : '';
     }
   }
 }
@@ -93,14 +110,17 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
   onClose,
   spaceId,
   parentId = null,
+  folderLabel = null,
 }) => {
   const queryClient = useQueryClient();
   const systemStatus = useAuthStore((s) => s.systemStatus);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const targetFolderLabel = (folderLabel ?? '').trim() || 'Mi Unidad';
 
   const [name, setName] = useState('Diagrama');
   const [tool, setTool] = useState<DiagramTool>('rect');
-  const [color, setColor] = useState(COLORS[0]);
+  const [color, setColor] = useState(COLORS[0].hex);
+  const [strokeWidth, setStrokeWidth] = useState<number>(2);
   const [elements, setElements] = useState<DiagramElement[]>([]);
   const [draft, setDraft] = useState<DiagramElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -155,11 +175,11 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
     }
 
     if (tool === 'draw') {
-      setDraft({ id, type: 'draw', x: pt.x, y: pt.y, w: 0, h: 0, color, points: [pt] });
+      setDraft({ id, type: 'draw', x: pt.x, y: pt.y, w: 0, h: 0, color, strokeWidth, points: [pt] });
       return;
     }
 
-    setDraft({ id, type: tool, x: pt.x, y: pt.y, w: 1, h: 1, color });
+    setDraft({ id, type: tool, x: pt.x, y: pt.y, w: 1, h: 1, color, strokeWidth });
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -276,8 +296,9 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
         await api.uploadChunk(session.id, i, blob.slice(s, Math.min(blob.size, s + session.chunk_size)));
       }
       await api.completeUploadSession(session.id);
-      toast.success(`Diagrama "${filename}" guardado en Drive`);
+      toast.success(`Diagrama "${filename}" guardado en ${targetFolderLabel}`);
       void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
       onClose();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Error al guardar diagrama');
@@ -301,6 +322,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
     const isSel = el.id === selectedId;
     const cx = el.x + el.w / 2;
     const cy = el.y + el.h / 2;
+    const sw = (el.strokeWidth ?? 2) + (isSel ? 1 : 0);
     const common = {
       onClick: (ev: React.MouseEvent) => {
         ev.stopPropagation();
@@ -321,7 +343,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
               rx={8}
               fill={`${el.color}22`}
               stroke={el.color}
-              strokeWidth={isSel ? 3.5 : 2.5}
+              strokeWidth={sw}
             />
             {el.text && (
               <text x={cx} y={cy + 5} textAnchor="middle" fill="#0f172a" fontSize={14}>
@@ -340,7 +362,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
               ry={Math.abs(el.h) / 2}
               fill={`${el.color}22`}
               stroke={el.color}
-              strokeWidth={isSel ? 3.5 : 2.5}
+              strokeWidth={sw}
             />
             {el.text && (
               <text x={cx} y={cy + 5} textAnchor="middle" fill="#0f172a" fontSize={14}>
@@ -356,7 +378,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
               points={`${cx},${el.y} ${el.x + el.w},${cy} ${cx},${el.y + el.h} ${el.x},${cy}`}
               fill={`${el.color}22`}
               stroke={el.color}
-              strokeWidth={isSel ? 3.5 : 2.5}
+              strokeWidth={sw}
             />
             {el.text && (
               <text x={cx} y={cy + 5} textAnchor="middle" fill="#0f172a" fontSize={14}>
@@ -375,7 +397,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
             x2={el.x + el.w}
             y2={el.y + el.h}
             stroke={el.color}
-            strokeWidth={isSel ? 3.5 : 2.5}
+            strokeWidth={sw}
             markerEnd="url(#nd-diagram-arrow)"
           />
         );
@@ -422,7 +444,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
             d={d}
             fill="none"
             stroke={el.color}
-            strokeWidth={isSel ? 3.5 : 2.5}
+            strokeWidth={sw}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -447,10 +469,16 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="px-2.5 py-1 rounded-lg border bg-background text-sm font-semibold w-44 sm:w-56"
+            className="px-2.5 py-1 rounded-lg border bg-background text-sm font-semibold w-36 sm:w-52"
             placeholder="Nombre del diagrama"
           />
           <span className="hidden md:inline text-[11px] text-muted-foreground">.nexdraw.json</span>
+          <span
+            className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-muted text-[11px] text-muted-foreground truncate max-w-[180px]"
+            title={`Guardando en: ${targetFolderLabel}`}
+          >
+            Guardando en: {targetFolderLabel}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -472,10 +500,10 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
             type="button"
             disabled={saving}
             onClick={() => void handleSaveToDrive()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 disabled:opacity-50 whitespace-nowrap"
           >
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            Guardar en Drive
+            Guardar en {targetFolderLabel}
           </button>
         </div>
       </header>
@@ -503,25 +531,62 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
 
         <div className="h-5 w-px bg-border" />
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {COLORS.map((c) => (
             <button
-              key={c}
+              key={c.hex}
               type="button"
               onClick={() => {
-                setColor(c);
+                setColor(c.hex);
                 if (selectedId) {
                   setElements((prev) =>
-                    prev.map((el) => (el.id === selectedId ? { ...el, color: c } : el))
+                    prev.map((el) => (el.id === selectedId ? { ...el, color: c.hex } : el))
                   );
                 }
               }}
-              className={`w-6 h-6 rounded-full border-2 ${
-                color === c ? 'border-foreground scale-110' : 'border-transparent'
+              className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                color === c.hex
+                  ? 'border-foreground ring-2 ring-primary/40 scale-110'
+                  : 'border-border/80 ring-1 ring-black/15 dark:ring-white/25 hover:scale-105'
               }`}
-              style={{ backgroundColor: c }}
-              aria-label={`Color ${c}`}
+              style={{ backgroundColor: c.hex }}
+              title={c.name}
+              aria-label={c.name}
             />
+          ))}
+        </div>
+
+        <div className="h-5 w-px bg-border" />
+
+        <div className="inline-flex items-center gap-1" role="group" aria-label="Grosor de trazo">
+          {STROKE_WIDTHS.map((swOpt) => (
+            <button
+              key={swOpt.value}
+              type="button"
+              onClick={() => {
+                setStrokeWidth(swOpt.value);
+                if (selectedId) {
+                  setElements((prev) =>
+                    prev.map((el) =>
+                      el.id === selectedId ? { ...el, strokeWidth: swOpt.value } : el
+                    )
+                  );
+                }
+              }}
+              title={`${swOpt.label} (${swOpt.value}px)`}
+              aria-label={`Grosor ${swOpt.label} (${swOpt.value}px)`}
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap ${
+                strokeWidth === swOpt.value
+                  ? 'bg-primary text-primary-foreground border-primary'
+                  : 'bg-background hover:bg-accent'
+              }`}
+            >
+              <span
+                className="inline-block w-3.5 rounded-full bg-current"
+                style={{ height: `${swOpt.value}px` }}
+              />
+              <span className="hidden xl:inline">{swOpt.label}</span>
+            </button>
           ))}
         </div>
 
