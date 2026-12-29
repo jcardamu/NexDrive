@@ -648,6 +648,19 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	if scanStatus == "pending" && h.Jobs != nil {
 		_ = h.Jobs.EnqueueClamAVScan(r.Context(), nodeID, versionID)
 	}
+
+	// Phase 8: best-effort full-text indexing & folder automation rules.
+	if diskPath, dErr := h.Storage.ResolveStorageKey(storageKey); dErr == nil {
+		h.indexNodeFileBestEffort(r.Context(), nodeID, diskPath, finalName, sess.MimeType)
+	}
+	if targetParentID != nil && h.Jobs != nil {
+		ruleActor := quotaUserID
+		if sess.UserID != nil {
+			ruleActor = *sess.UserID
+		}
+		h.triggerFolderRulesBestEffort(r.Context(), *targetParentID, nodeID, ruleActor, finalName, sess.MimeType)
+	}
+
 	isFolder := false
 	h.publishNodeEvent(r.Context(), eventName, committed.SpaceID, committed.ID, committed.ParentID, &isFolder, committed.Name, nil)
 

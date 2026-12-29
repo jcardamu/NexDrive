@@ -838,7 +838,7 @@ func (h *Handler) GetOfficeConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wopiSrc := fmt.Sprintf("%s/api/v1/wopi/files/%s", strings.TrimRight(h.Cfg.InternalBackendURL, "/"), node.ID.String())
-	actionURL, bErr := office.BuildActionURL(rawActionURL, wopiSrc, "es", canEdit)
+	actionURL, bErr := office.BuildActionURLWithTheme(rawActionURL, wopiSrc, "es", canEdit, uiTheme == "theme-dark")
 	if bErr != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DISCOVERY_ERROR", "Failed to build Collabora action URL")
 		return
@@ -1011,7 +1011,7 @@ func (h *Handler) GetPublicOfficeConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	wopiSrc := fmt.Sprintf("%s/api/v1/wopi/files/%s", strings.TrimRight(h.Cfg.InternalBackendURL, "/"), targetNode.ID.String())
-	actionURL, bErr := office.BuildActionURL(rawActionURL, wopiSrc, "es", false)
+	actionURL, bErr := office.BuildActionURLWithTheme(rawActionURL, wopiSrc, "es", false, uiTheme == "theme-dark")
 	if bErr != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DISCOVERY_ERROR", "Failed to build Collabora action URL")
 		return
@@ -1945,6 +1945,11 @@ func (h *Handler) PutNodeContent(w http.ResponseWriter, r *http.Request) {
 	if code != "" {
 		models.WriteError(w, status, code, msg)
 		return
+	}
+
+	// Phase 8: best-effort full-text indexing for text/markdown/json/yaml/xml/code saves.
+	if isTextIndexableFile(updated.Name, updated.MimeType) {
+		h.updateNodeSearchContent(r.Context(), updated.ID, contentBytes)
 	}
 
 	h.logActivity(r.Context(), h.Pool, &updated.SpaceID, &updated.ID, &u.ID, "node.content_saved", map[string]any{

@@ -338,7 +338,8 @@ func (h *Handler) ListNodePublicLinks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT id, node_id, token, created_by, permission, (password_hash IS NOT NULL), expires_at, download_count, created_at
+		SELECT id, node_id, token, created_by, permission, (password_hash IS NOT NULL), expires_at, download_count,
+		       allow_download, max_downloads, watermark_text, notify_on_access, created_at
 		FROM public_links
 		WHERE node_id = $1
 		ORDER BY created_at DESC
@@ -352,7 +353,8 @@ func (h *Handler) ListNodePublicLinks(w http.ResponseWriter, r *http.Request) {
 	items := make([]models.PublicLink, 0)
 	for rows.Next() {
 		var pl models.PublicLink
-		if err := rows.Scan(&pl.ID, &pl.NodeID, &pl.Token, &pl.CreatedBy, &pl.Permission, &pl.HasPassword, &pl.ExpiresAt, &pl.DownloadCount, &pl.CreatedAt); err != nil {
+		if err := rows.Scan(&pl.ID, &pl.NodeID, &pl.Token, &pl.CreatedBy, &pl.Permission, &pl.HasPassword, &pl.ExpiresAt, &pl.DownloadCount,
+			&pl.AllowDownload, &pl.MaxDownloads, &pl.WatermarkText, &pl.NotifyOnAccess, &pl.CreatedAt); err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan public link")
 			return
 		}
@@ -433,13 +435,46 @@ func (h *Handler) CreateNodePublicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	allowDownload := true
+	if req.AllowDownload != nil {
+		allowDownload = *req.AllowDownload
+	}
+	var maxDownloads *int
+	if req.MaxDownloads != nil {
+		if *req.MaxDownloads <= 0 {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "max_downloads must be greater than 0")
+			return
+		}
+		v := *req.MaxDownloads
+		maxDownloads = &v
+	}
+	var watermarkText *string
+	if req.WatermarkText != nil {
+		wt := strings.TrimSpace(*req.WatermarkText)
+		if len([]rune(wt)) > 200 {
+			models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "watermark_text cannot exceed 200 characters")
+			return
+		}
+		if wt != "" {
+			watermarkText = &wt
+		}
+	}
+	notifyOnAccess := false
+	if req.NotifyOnAccess != nil {
+		notifyOnAccess = *req.NotifyOnAccess
+	}
+
 	var pl models.PublicLink
 	err = h.Pool.QueryRow(r.Context(), `
-		INSERT INTO public_links (id, node_id, token, created_by, permission, password_hash, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, node_id, token, created_by, permission, (password_hash IS NOT NULL), expires_at, download_count, created_at
-	`, uuid.New(), nodeID, token, u.ID, req.Permission, passHash, req.ExpiresAt).Scan(
-		&pl.ID, &pl.NodeID, &pl.Token, &pl.CreatedBy, &pl.Permission, &pl.HasPassword, &pl.ExpiresAt, &pl.DownloadCount, &pl.CreatedAt,
+		INSERT INTO public_links (id, node_id, token, created_by, permission, password_hash, expires_at,
+		                          allow_download, max_downloads, watermark_text, notify_on_access)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING id, node_id, token, created_by, permission, (password_hash IS NOT NULL), expires_at, download_count,
+		          allow_download, max_downloads, watermark_text, notify_on_access, created_at
+	`, uuid.New(), nodeID, token, u.ID, req.Permission, passHash, req.ExpiresAt,
+		allowDownload, maxDownloads, watermarkText, notifyOnAccess).Scan(
+		&pl.ID, &pl.NodeID, &pl.Token, &pl.CreatedBy, &pl.Permission, &pl.HasPassword, &pl.ExpiresAt, &pl.DownloadCount,
+		&pl.AllowDownload, &pl.MaxDownloads, &pl.WatermarkText, &pl.NotifyOnAccess, &pl.CreatedAt,
 	)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create public link")
@@ -463,14 +498,19 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var cur permissions.PublicLinkRecord
+	var curAllowDownload, curNotifyOnAccess bool
+	var curMaxDownloads *int
+	var curWatermarkText *string
 	var isFolder bool
 	var nodeName string
 	err := h.Pool.QueryRow(r.Context(), `
-		SELECT l.id, l.node_id, l.token, l.created_by, l.permission, l.password_hash, l.expires_at, l.download_count, l.created_at, n.is_folder, n.name
+		SELECT l.id, l.node_id, l.token, l.created_by, l.permission, l.password_hash, l.expires_at, l.download_count,
+		       l.allow_download, l.max_downloads, l.watermark_text, l.notify_on_access, l.created_at, n.is_folder, n.name
 		FROM public_links l
 		JOIN nodes n ON n.id = l.node_id
 		WHERE l.id = $1
-	`, linkID).Scan(&cur.ID, &cur.NodeID, &cur.Token, &cur.CreatedBy, &cur.Permission, &cur.PasswordHash, &cur.ExpiresAt, &cur.DownloadCount, &cur.CreatedAt, &isFolder, &nodeName)
+	`, linkID).Scan(&cur.ID, &cur.NodeID, &cur.Token, &cur.CreatedBy, &cur.Permission, &cur.PasswordHash, &cur.ExpiresAt, &cur.DownloadCount,
+		&curAllowDownload, &curMaxDownloads, &curWatermarkText, &curNotifyOnAccess, &cur.CreatedAt, &isFolder, &nodeName)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Public link not found")
@@ -532,6 +572,41 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.AllowDownload != nil {
+		curAllowDownload = *req.AllowDownload
+	}
+	if req.MaxDownloads.Set {
+		if req.MaxDownloads.Valid {
+			if req.MaxDownloads.Value <= 0 {
+				models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "max_downloads must be greater than 0")
+				return
+			}
+			v := req.MaxDownloads.Value
+			curMaxDownloads = &v
+		} else {
+			curMaxDownloads = nil
+		}
+	}
+	if req.WatermarkText.Set {
+		if req.WatermarkText.Valid {
+			wt := strings.TrimSpace(req.WatermarkText.Value)
+			if len([]rune(wt)) > 200 {
+				models.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "watermark_text cannot exceed 200 characters")
+				return
+			}
+			if wt != "" {
+				curWatermarkText = &wt
+			} else {
+				curWatermarkText = nil
+			}
+		} else {
+			curWatermarkText = nil
+		}
+	}
+	if req.NotifyOnAccess != nil {
+		curNotifyOnAccess = *req.NotifyOnAccess
+	}
+
 	settings, sErr := h.getSystemSettings(r.Context())
 	if sErr != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load system settings")
@@ -552,11 +627,15 @@ func (h *Handler) UpdatePublicLink(w http.ResponseWriter, r *http.Request) {
 	var pl models.PublicLink
 	err = h.Pool.QueryRow(r.Context(), `
 		UPDATE public_links
-		SET permission = $2, password_hash = $3, expires_at = $4
+		SET permission = $2, password_hash = $3, expires_at = $4,
+		    allow_download = $5, max_downloads = $6, watermark_text = $7, notify_on_access = $8
 		WHERE id = $1
-		RETURNING id, node_id, token, created_by, permission, (password_hash IS NOT NULL), expires_at, download_count, created_at
-	`, linkID, cur.Permission, cur.PasswordHash, cur.ExpiresAt).Scan(
-		&pl.ID, &pl.NodeID, &pl.Token, &pl.CreatedBy, &pl.Permission, &pl.HasPassword, &pl.ExpiresAt, &pl.DownloadCount, &pl.CreatedAt,
+		RETURNING id, node_id, token, created_by, permission, (password_hash IS NOT NULL), expires_at, download_count,
+		          allow_download, max_downloads, watermark_text, notify_on_access, created_at
+	`, linkID, cur.Permission, cur.PasswordHash, cur.ExpiresAt,
+		curAllowDownload, curMaxDownloads, curWatermarkText, curNotifyOnAccess).Scan(
+		&pl.ID, &pl.NodeID, &pl.Token, &pl.CreatedBy, &pl.Permission, &pl.HasPassword, &pl.ExpiresAt, &pl.DownloadCount,
+		&pl.AllowDownload, &pl.MaxDownloads, &pl.WatermarkText, &pl.NotifyOnAccess, &pl.CreatedAt,
 	)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update public link")
@@ -618,12 +697,25 @@ func (h *Handler) GetPublicLinkInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	allowDownload := true
+	var maxDownloads *int
+	var watermarkText *string
+	notifyOnAccess := false
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT allow_download, max_downloads, watermark_text, notify_on_access
+		FROM public_links WHERE id = $1
+	`, link.ID).Scan(&allowDownload, &maxDownloads, &watermarkText, &notifyOnAccess)
+
 	info := models.PublicLinkInfo{
 		Token:            link.Token,
 		Permission:       link.Permission,
 		RequiresPassword: link.PasswordHash != nil,
 		IsUnlocked:       unlocked,
 		ExpiresAt:        link.ExpiresAt,
+		AllowDownload:    allowDownload,
+		MaxDownloads:     maxDownloads,
+		WatermarkText:    watermarkText,
+		NotifyOnAccess:   notifyOnAccess,
 	}
 
 	if !unlocked {
@@ -802,9 +894,66 @@ func (h *Handler) DownloadPublicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	allowDownload := true
+	var maxDownloads *int
+	var watermarkText *string
+	notifyOnAccess := false
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT allow_download, max_downloads, watermark_text, notify_on_access
+		FROM public_links WHERE id = $1
+	`, link.ID).Scan(&allowDownload, &maxDownloads, &watermarkText, &notifyOnAccess)
+
+	if maxDownloads != nil && *maxDownloads > 0 && link.DownloadCount >= int64(*maxDownloads) {
+		models.WriteError(w, http.StatusGone, "LINK_EXHAUSTED", "Maximum download limit reached for this link")
+		return
+	}
+
+	inline := strings.EqualFold(r.URL.Query().Get("inline"), "true") ||
+		r.URL.Query().Get("inline") == "1" ||
+		strings.EqualFold(r.URL.Query().Get("disposition"), "inline")
+	forceDownload := r.URL.Query().Get("download") == "1" || strings.EqualFold(r.URL.Query().Get("download"), "true")
+	if forceDownload {
+		inline = false
+	}
+
+	if !allowDownload && !inline {
+		models.WriteError(w, http.StatusForbidden, "DOWNLOAD_DISABLED", "Downloads are disabled for this public link")
+		return
+	}
+
+	if watermarkText != nil && *watermarkText != "" {
+		safeWM := strings.ReplaceAll(strings.ReplaceAll(*watermarkText, "\r", " "), "\n", " ")
+		w.Header().Set("X-NexDrive-Watermark", safeWM)
+	}
+
 	rangeHdr := r.Header.Get("Range")
-	if rangeHdr == "" || strings.HasPrefix(rangeHdr, "bytes=0-") {
+	isFullHit := rangeHdr == "" || strings.HasPrefix(rangeHdr, "bytes=0-")
+	if isFullHit && !inline {
+		var newCount int64
+		err := h.Pool.QueryRow(r.Context(), `
+			UPDATE public_links
+			SET download_count = download_count + 1
+			WHERE id = $1 AND (max_downloads IS NULL OR max_downloads <= 0 OR download_count < max_downloads)
+			RETURNING download_count
+		`, link.ID).Scan(&newCount)
+		if errors.Is(err, pgx.ErrNoRows) {
+			models.WriteError(w, http.StatusGone, "LINK_EXHAUSTED", "Maximum download limit reached for this link")
+			return
+		}
+	} else if isFullHit {
 		_, _ = h.Pool.Exec(r.Context(), `UPDATE public_links SET download_count = download_count + 1 WHERE id = $1`, link.ID)
+	}
+
+	if notifyOnAccess && isFullHit {
+		resID := target.ID.String()
+		actionWord := "visualizado"
+		if !inline {
+			actionWord = "descargado"
+		}
+		h.insertNotificationBestEffort(r.Context(), link.CreatedBy, "public_link_access",
+			"Acceso a enlace público",
+			"El archivo \""+target.Name+"\" fue "+actionWord+" desde un enlace público.",
+			&resID)
 	}
 
 	if target.IsFolder {
@@ -831,7 +980,6 @@ func (h *Handler) DownloadPublicLink(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Blob missing")
 		return
 	}
-	inline := strings.EqualFold(r.URL.Query().Get("inline"), "true") || r.URL.Query().Get("inline") == "1"
 	if err := storage.ServeFileContent(w, r, diskPath, target.Name, target.MimeType, target.UpdatedAt, inline); err != nil {
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "File missing on disk")
 	}

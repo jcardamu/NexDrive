@@ -148,6 +148,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				WHERE n.space_id = $1
 				  AND COALESCE(n.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($2::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
 				  AND n.trashed_at IS NULL
+				  AND n.is_vault = FALSE
 			`, targetSpaceID, parentFilter).Scan(&total); err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count nodes")
 				return
@@ -166,7 +167,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			FROM node_shares ns
 			JOIN nodes n ON n.id = ns.node_id
 			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
-			WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+			WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL AND n.is_vault = FALSE
 			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
 			ORDER BY %s
 			LIMIT $3 OFFSET $4
@@ -194,7 +195,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				SELECT COUNT(*)
 				FROM node_shares ns
 				JOIN nodes n ON n.id = ns.node_id
-				WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+				WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL AND n.is_vault = FALSE
 				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
 			`, u.ID, spaceFilter).Scan(&total); err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to count shared nodes")
@@ -221,7 +222,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			JOIN spaces s ON s.id = n.space_id
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
-			WHERE n.trashed_at IS NULL AND n.is_folder = FALSE
+			WHERE n.trashed_at IS NULL AND n.is_folder = FALSE AND n.is_vault = FALSE
 			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
 			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
 			ORDER BY n.updated_at DESC
@@ -251,7 +252,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				FROM nodes n
 				JOIN spaces s ON s.id = n.space_id
 				LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-				WHERE n.trashed_at IS NULL AND n.is_folder = FALSE
+				WHERE n.trashed_at IS NULL AND n.is_folder = FALSE AND n.is_vault = FALSE
 				  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
 				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
 			`, u.ID, spaceFilter).Scan(&total); err != nil {
@@ -295,7 +296,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				JOIN spaces s ON s.id = n.space_id
 				LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 				LEFT JOIN shared_best sb ON sb.id = n.id
-				WHERE us.user_id = $1 AND n.trashed_at IS NULL
+				WHERE us.user_id = $1 AND n.trashed_at IS NULL AND n.is_vault = FALSE
 				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
 				  AND (
 				    (s.type = 'personal' AND s.owner_id = $1)
@@ -327,6 +328,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			JOIN spaces s ON s.id = n.space_id
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 			WHERE n.trashed_at IS NOT NULL
+			  AND n.is_vault = FALSE
 			  AND (n.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.trashed_at IS NOT NULL))
 			  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
 			  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
@@ -358,6 +360,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				JOIN spaces s ON s.id = n.space_id
 				LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 				WHERE n.trashed_at IS NOT NULL
+				  AND n.is_vault = FALSE
 				  AND (n.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.trashed_at IS NOT NULL))
 				  AND ((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL))
 				  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
@@ -366,6 +369,10 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	if view == "files" || view == "recent" || view == "starred" || view == "shared_with_me" {
+		h.enrichNodesMetadata(r.Context(), u.ID, items)
 	}
 
 	writeJSONWithETag(w, r, models.NodeListResponse{
@@ -2421,14 +2428,21 @@ func (h *Handler) collectZipEntries(ctx context.Context, root permissions.NodeRe
 func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
 	q := r.URL.Query()
-	queryText := strings.TrimSpace(q.Get("q"))
+	rawQueryText := strings.TrimSpace(q.Get("q"))
+	parsed := parseSearchQuery(rawQueryText)
+	queryText := parsed.Text
+
 	typeFilter := strings.TrimSpace(q.Get("type"))
-	if typeFilter == "" {
-		typeFilter = "all"
+	if typeFilter == "" || typeFilter == "all" {
+		if parsed.TypeFilter != "" {
+			typeFilter = parsed.TypeFilter
+		} else {
+			typeFilter = "all"
+		}
 	}
 	limit, offset := parsePagination(r, 50, 200)
 
-	var spaceFilter, ownerFilter *uuid.UUID
+	var spaceFilter, ownerFilter, tagIDFilter *uuid.UUID
 	if raw := strings.TrimSpace(q.Get("space_id")); raw != "" {
 		id, err := uuid.Parse(raw)
 		if err != nil {
@@ -2445,7 +2459,15 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		ownerFilter = &id
 	}
-	var fromTime, toTime *time.Time
+	if raw := strings.TrimSpace(q.Get("tag_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid tag_id")
+			return
+		}
+		tagIDFilter = &id
+	}
+	fromTime := parsed.From
 	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
 		t, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
@@ -2454,6 +2476,7 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		fromTime = &t
 	}
+	toTime := parsed.To
 	if raw := strings.TrimSpace(q.Get("to")); raw != "" {
 		t, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
@@ -2470,7 +2493,14 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	escapedQuery := escapeLikePattern(queryText)
-	searchSQL, searchArgs := buildSearchNodesQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL, limit, offset)
+	hasExtFilters := tagIDFilter != nil || parsed.MinSize != nil || parsed.MaxSize != nil || parsed.Folder != "" || parsed.Tag != ""
+	var searchSQL string
+	var searchArgs []any
+	if hasExtFilters {
+		searchSQL, searchArgs = buildSearchNodesQueryEx(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, tagIDFilter, fromTime, toTime, parsed, typeSQL, limit, offset)
+	} else {
+		searchSQL, searchArgs = buildSearchNodesQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL, limit, offset)
+	}
 
 	var total int64
 	items := make([]models.Node, 0)
@@ -2509,7 +2539,13 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(items) == 0 && offset > 0 {
-			countSQL, countArgs := buildSearchNodesCountQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL)
+			var countSQL string
+			var countArgs []any
+			if hasExtFilters {
+				countSQL, countArgs = buildSearchNodesCountQueryEx(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, tagIDFilter, fromTime, toTime, parsed, typeSQL)
+			} else {
+				countSQL, countArgs = buildSearchNodesCountQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL)
+			}
 			if err := tx.QueryRow(r.Context(), countSQL, countArgs...).Scan(&total); err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
 				return
@@ -2538,13 +2574,21 @@ func (h *Handler) SearchNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(items) == 0 && offset > 0 {
-			countSQL, countArgs := buildSearchNodesCountQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL)
+			var countSQL string
+			var countArgs []any
+			if hasExtFilters {
+				countSQL, countArgs = buildSearchNodesCountQueryEx(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, tagIDFilter, fromTime, toTime, parsed, typeSQL)
+			} else {
+				countSQL, countArgs = buildSearchNodesCountQuery(u.ID, queryText, escapedQuery, spaceFilter, ownerFilter, fromTime, toTime, typeSQL)
+			}
 			if err := h.Pool.QueryRow(r.Context(), countSQL, countArgs...).Scan(&total); err != nil {
 				models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Search count failed")
 				return
 			}
 		}
 	}
+
+	h.enrichNodesMetadata(r.Context(), u.ID, items)
 
 	bcCache := make(map[uuid.UUID][]models.BreadcrumbItem)
 	for i := range items {
@@ -2573,12 +2617,12 @@ const sharedBestCTE = `
 		SELECT n.id, ns.permission, 0 AS depth
 		FROM node_shares ns
 		JOIN nodes n ON n.id = ns.node_id
-		WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL
+		WHERE ns.shared_with_user_id = $1 AND n.trashed_at IS NULL AND n.is_vault = FALSE
 		UNION ALL
 		SELECT c.id, st.permission, st.depth + 1
 		FROM nodes c
 		JOIN shared_tree st ON c.parent_id = st.id
-		WHERE c.trashed_at IS NULL
+		WHERE c.trashed_at IS NULL AND c.is_vault = FALSE
 	),
 	shared_best AS (
 		SELECT DISTINCT ON (id) id, permission
@@ -2600,6 +2644,7 @@ func buildListNodesFilesQuery(orderClause string) string {
 		WHERE n.space_id = $1
 		  AND COALESCE(n.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($2::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
 		  AND n.trashed_at IS NULL
+		  AND n.is_vault = FALSE
 		ORDER BY %s
 		LIMIT $4 OFFSET $5
 	`, orderClause)
@@ -2623,7 +2668,7 @@ func buildListStarredNodesQuery(orderClause string) string {
 		JOIN spaces s ON s.id = n.space_id
 		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 		LEFT JOIN shared_best sb ON sb.id = n.id
-		WHERE us.user_id = $1 AND n.trashed_at IS NULL
+		WHERE us.user_id = $1 AND n.trashed_at IS NULL AND n.is_vault = FALSE
 		  AND ($2::uuid IS NULL OR n.space_id = $2::uuid)
 		  AND (
 		    (s.type = 'personal' AND s.owner_id = $1)
@@ -2633,6 +2678,64 @@ func buildListStarredNodesQuery(orderClause string) string {
 		ORDER BY %s
 		LIMIT $3 OFFSET $4
 	`, orderClause)
+}
+
+func buildSearchWhereClause(queryText, escapedQuery string, spaceFilter, ownerFilter, tagIDFilter *uuid.UUID, fromTime, toTime *time.Time, parsed parsedSearchQuery, typeSQL string, args *[]any) string {
+	nextArg := func(v any) string {
+		*args = append(*args, v)
+		return fmt.Sprintf("$%d", len(*args))
+	}
+
+	conds := []string{
+		"n.trashed_at IS NULL",
+		"n.is_vault = FALSE",
+		`((s.type = 'personal' AND s.owner_id = $1) OR (s.type = 'shared' AND sm.user_id IS NOT NULL) OR sb.id IS NOT NULL)`,
+		typeSQL,
+	}
+
+	if spaceFilter != nil {
+		p := nextArg(*spaceFilter)
+		conds = append(conds, fmt.Sprintf("n.space_id = %s::uuid", p))
+	}
+	if ownerFilter != nil {
+		p := nextArg(*ownerFilter)
+		conds = append(conds, fmt.Sprintf("n.created_by = %s::uuid", p))
+	}
+	if fromTime != nil {
+		p := nextArg(*fromTime)
+		conds = append(conds, fmt.Sprintf("n.updated_at >= %s::timestamptz", p))
+	}
+	if toTime != nil {
+		p := nextArg(*toTime)
+		conds = append(conds, fmt.Sprintf("n.updated_at <= %s::timestamptz", p))
+	}
+	if parsed.MinSize != nil {
+		p := nextArg(*parsed.MinSize)
+		conds = append(conds, fmt.Sprintf("n.is_folder = FALSE AND n.size_bytes >= %s::bigint", p))
+	}
+	if parsed.MaxSize != nil {
+		p := nextArg(*parsed.MaxSize)
+		conds = append(conds, fmt.Sprintf("n.is_folder = FALSE AND n.size_bytes <= %s::bigint", p))
+	}
+	if parsed.Folder != "" {
+		p := nextArg(escapeLikePattern(parsed.Folder))
+		conds = append(conds, fmt.Sprintf("EXISTS (SELECT 1 FROM nodes pf WHERE pf.id = n.parent_id AND pf.name ILIKE '%%' || %s || '%%' ESCAPE '\\')", p))
+	}
+	if tagIDFilter != nil {
+		p := nextArg(*tagIDFilter)
+		conds = append(conds, fmt.Sprintf("EXISTS (SELECT 1 FROM node_tags nt JOIN tags t ON t.id = nt.tag_id WHERE nt.node_id = n.id AND t.id = %s::uuid AND t.user_id = $1)", p))
+	}
+	if parsed.Tag != "" {
+		p := nextArg(escapeLikePattern(parsed.Tag))
+		conds = append(conds, fmt.Sprintf("EXISTS (SELECT 1 FROM node_tags nt JOIN tags t ON t.id = nt.tag_id WHERE nt.node_id = n.id AND t.user_id = $1 AND t.name ILIKE '%%' || %s || '%%' ESCAPE '\\')", p))
+	}
+	if queryText != "" {
+		pq := nextArg(queryText)
+		pe := nextArg(escapedQuery)
+		conds = append(conds, fmt.Sprintf("(n.name ILIKE '%%' || %s || '%%' ESCAPE '\\' OR n.name %% %s OR (n.search_content IS NOT NULL AND n.search_content @@ plainto_tsquery('spanish', %s)))", pe, pq, pq))
+	}
+
+	return strings.Join(conds, "\n\t\t  AND ")
 }
 
 func buildSearchNodesQuery(userID uuid.UUID, queryText, escapedQuery string, spaceFilter, ownerFilter *uuid.UUID, fromTime, toTime *time.Time, typeSQL string, limit, offset int) (string, []any) {
@@ -2654,7 +2757,7 @@ func buildSearchNodesQuery(userID uuid.UUID, queryText, escapedQuery string, spa
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 			LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
 			LEFT JOIN shared_best sb ON sb.id = n.id
-			WHERE n.trashed_at IS NULL
+			WHERE n.trashed_at IS NULL AND n.is_vault = FALSE
 			  AND (
 			    (s.type = 'personal' AND s.owner_id = $1)
 			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
@@ -2688,19 +2791,19 @@ func buildSearchNodesQuery(userID uuid.UUID, queryText, escapedQuery string, spa
 		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 		LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
 		LEFT JOIN shared_best sb ON sb.id = n.id
-		WHERE n.trashed_at IS NULL
+		WHERE n.trashed_at IS NULL AND n.is_vault = FALSE
 		  AND (
 		    (s.type = 'personal' AND s.owner_id = $1)
 		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
 		    OR sb.id IS NOT NULL
 		  )
-		  AND (n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR n.name %% $2)
+		  AND (n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR n.name %% $2 OR (n.search_content IS NOT NULL AND n.search_content @@ plainto_tsquery('spanish', $2)))
 		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
 		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
 		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
 		  AND ($6::timestamptz IS NULL OR n.updated_at <= $6::timestamptz)
 		  AND %s
-		ORDER BY similarity(n.name, $2) DESC, n.is_folder DESC, n.updated_at DESC
+		ORDER BY CASE WHEN n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' THEN 2 ELSE 0 END + CASE WHEN n.search_content IS NOT NULL AND n.search_content @@ plainto_tsquery('spanish', $2) THEN 1 ELSE 0 END DESC, similarity(n.name, $2) DESC, n.is_folder DESC, n.updated_at DESC
 		LIMIT $8 OFFSET $9
 	`, typeSQL)
 	return sqlStr, []any{userID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery, limit, offset}
@@ -2714,7 +2817,7 @@ func buildSearchNodesCountQuery(userID uuid.UUID, queryText, escapedQuery string
 			JOIN spaces s ON s.id = n.space_id
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 			LEFT JOIN shared_best sb ON sb.id = n.id
-			WHERE n.trashed_at IS NULL
+			WHERE n.trashed_at IS NULL AND n.is_vault = FALSE
 			  AND (
 			    (s.type = 'personal' AND s.owner_id = $1)
 			    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
@@ -2735,13 +2838,13 @@ func buildSearchNodesCountQuery(userID uuid.UUID, queryText, escapedQuery string
 		JOIN spaces s ON s.id = n.space_id
 		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 		LEFT JOIN shared_best sb ON sb.id = n.id
-		WHERE n.trashed_at IS NULL
+		WHERE n.trashed_at IS NULL AND n.is_vault = FALSE
 		  AND (
 		    (s.type = 'personal' AND s.owner_id = $1)
 		    OR (s.type = 'shared' AND sm.user_id IS NOT NULL)
 		    OR sb.id IS NOT NULL
 		  )
-		  AND (n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR n.name %% $2)
+		  AND (n.name ILIKE '%%' || $7 || '%%' ESCAPE '\' OR n.name %% $2 OR (n.search_content IS NOT NULL AND n.search_content @@ plainto_tsquery('spanish', $2)))
 		  AND ($3::uuid IS NULL OR n.space_id = $3::uuid)
 		  AND ($4::uuid IS NULL OR n.created_by = $4::uuid)
 		  AND ($5::timestamptz IS NULL OR n.updated_at >= $5::timestamptz)
@@ -2751,12 +2854,71 @@ func buildSearchNodesCountQuery(userID uuid.UUID, queryText, escapedQuery string
 	return sqlStr, []any{userID, queryText, spaceFilter, ownerFilter, fromTime, toTime, escapedQuery}
 }
 
+func buildSearchNodesQueryEx(userID uuid.UUID, queryText, escapedQuery string, spaceFilter, ownerFilter, tagIDFilter *uuid.UUID, fromTime, toTime *time.Time, parsed parsedSearchQuery, typeSQL string, limit, offset int) (string, []any) {
+	args := []any{userID}
+	whereSQL := buildSearchWhereClause(queryText, escapedQuery, spaceFilter, ownerFilter, tagIDFilter, fromTime, toTime, parsed, typeSQL, &args)
+
+	orderSQL := "n.is_folder DESC, n.updated_at DESC"
+	if queryText != "" {
+		pRank := fmt.Sprintf("$%d", len(args)+1)
+		args = append(args, queryText)
+		orderSQL = fmt.Sprintf(
+			"CASE WHEN n.name ILIKE '%%' || %s || '%%' THEN 2 ELSE 0 END + CASE WHEN n.search_content IS NOT NULL AND n.search_content @@ plainto_tsquery('spanish', %s) THEN 1 ELSE 0 END DESC, similarity(n.name, %s) DESC, n.is_folder DESC, n.updated_at DESC",
+			pRank, pRank, pRank,
+		)
+	}
+
+	pLimit := fmt.Sprintf("$%d", len(args)+1)
+	pOffset := fmt.Sprintf("$%d", len(args)+2)
+	args = append(args, limit, offset)
+
+	sqlStr := sharedBestCTE + fmt.Sprintf(`
+		SELECT n.id, n.space_id, n.parent_id, n.name, n.is_folder, n.mime_type, n.size_bytes,
+		       n.sha256, n.current_version_id, n.thumbnail_status, n.scan_status, n.quarantined_at, n.created_by,
+		       (us.user_id IS NOT NULL) AS is_starred,
+		       CASE
+		         WHEN s.type = 'personal' AND s.owner_id = $1 THEN 'manager'
+		         WHEN sm.role IS NOT NULL THEN sm.role
+		         ELSE COALESCE(sb.permission, 'viewer')
+		       END,
+		       n.trashed_at, n.trashed_by, n.original_parent_id, n.original_path,
+		       n.created_at, n.updated_at,
+		       COUNT(*) OVER() AS total_count
+		FROM nodes n
+		JOIN spaces s ON s.id = n.space_id
+		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+		LEFT JOIN user_stars us ON us.node_id = n.id AND us.user_id = $1
+		LEFT JOIN shared_best sb ON sb.id = n.id
+		WHERE %s
+		ORDER BY %s
+		LIMIT %s OFFSET %s
+	`, whereSQL, orderSQL, pLimit, pOffset)
+	return sqlStr, args
+}
+
+func buildSearchNodesCountQueryEx(userID uuid.UUID, queryText, escapedQuery string, spaceFilter, ownerFilter, tagIDFilter *uuid.UUID, fromTime, toTime *time.Time, parsed parsedSearchQuery, typeSQL string) (string, []any) {
+	args := []any{userID}
+	whereSQL := buildSearchWhereClause(queryText, escapedQuery, spaceFilter, ownerFilter, tagIDFilter, fromTime, toTime, parsed, typeSQL, &args)
+
+	sqlStr := sharedBestCTE + fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM nodes n
+		JOIN spaces s ON s.id = n.space_id
+		LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+		LEFT JOIN shared_best sb ON sb.id = n.id
+		WHERE %s
+	`, whereSQL)
+	return sqlStr, args
+}
+
 func buildTypeFilterSQL(t string) string {
-	switch t {
+	switch strings.ToLower(strings.TrimSpace(t)) {
 	case "all":
 		return "TRUE"
 	case "folder":
 		return "n.is_folder = TRUE"
+	case "pdf":
+		return "n.is_folder = FALSE AND (n.mime_type = 'application/pdf' OR LOWER(n.name) LIKE '%.pdf')"
 	case "image":
 		return "n.is_folder = FALSE AND n.mime_type LIKE 'image/%'"
 	case "video":

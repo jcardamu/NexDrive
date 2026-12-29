@@ -159,6 +159,12 @@ func RewriteDiscoveryURLToRelative(rawURL string) (string, error) {
 
 // BuildActionURL constructs the final relative Collabora iframe URL with WOPI query parameters.
 func BuildActionURL(baseActionURL, wopiSrc, lang string, canEdit bool) (string, error) {
+	return BuildActionURLWithTheme(baseActionURL, wopiSrc, lang, canEdit, false)
+}
+
+// BuildActionURLWithTheme constructs the final relative Collabora iframe URL with WOPI query parameters
+// and optional dark theme UI defaults.
+func BuildActionURLWithTheme(baseActionURL, wopiSrc, lang string, canEdit bool, darkTheme bool) (string, error) {
 	trimmedBase := strings.TrimSpace(baseActionURL)
 	if trimmedBase == "" {
 		return "", errors.New("empty base action URL")
@@ -176,7 +182,11 @@ func BuildActionURL(baseActionURL, wopiSrc, lang string, canEdit bool) (string, 
 	}
 	q.Set("WOPISrc", wopiSrc)
 	q.Set("lang", lang)
-	q.Set("ui_defaults", "UIMode=notebookbar")
+	if darkTheme {
+		q.Set("ui_defaults", "UIMode=notebookbar;DarkTheme=true")
+	} else {
+		q.Set("ui_defaults", "UIMode=notebookbar")
+	}
 	if !canEdit {
 		q.Set("permission", "readonly")
 	} else {
