@@ -64,18 +64,19 @@ type SetupRequest struct {
 }
 
 type User struct {
-	ID                uuid.UUID `json:"id"`
-	Email             string    `json:"email"`
-	Name              string    `json:"name"`
-	Role              string    `json:"role"`
-	IsActive          bool      `json:"is_active"`
-	StorageQuotaBytes *int64    `json:"storage_quota_bytes"`
-	StorageUsedBytes  int64     `json:"storage_used_bytes"`
-	TOTPEnabled       bool      `json:"totp_enabled"`
-	HasPassword       bool      `json:"has_password"`
-	HasSecurityPIN    bool      `json:"has_security_pin"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                uuid.UUID  `json:"id"`
+	Email             string     `json:"email"`
+	Name              string     `json:"name"`
+	Role              string     `json:"role"`
+	IsActive          bool       `json:"is_active"`
+	StorageQuotaBytes *int64     `json:"storage_quota_bytes"`
+	StorageUsedBytes  int64      `json:"storage_used_bytes"`
+	TOTPEnabled       bool       `json:"totp_enabled"`
+	HasPassword       bool       `json:"has_password"`
+	HasSecurityPIN    bool       `json:"has_security_pin"`
+	LastLoginAt       *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 type UserSummary struct {
@@ -473,6 +474,8 @@ type SecurityAuditLog struct {
 	ActorUserID    *uuid.UUID     `json:"actor_user_id"`
 	ActorEmail     *string        `json:"actor_email"`
 	TargetResource string         `json:"target_resource"`
+	TargetLabel    string         `json:"target_label,omitempty"`
+	GeoLocation    string         `json:"geo_location,omitempty"`
 	IPAddress      string         `json:"ip_address"`
 	UserAgent      string         `json:"user_agent"`
 	MetadataJSON   map[string]any `json:"metadata_json"`
@@ -559,6 +562,9 @@ type Node struct {
 	TrashedBy           *uuid.UUID       `json:"trashed_by"`
 	OriginalParentID    *uuid.UUID       `json:"original_parent_id"`
 	OriginalPath        *string          `json:"original_path"`
+	ParentPath          string           `json:"parent_path,omitempty"`
+	Tags                []Tag            `json:"tags,omitempty"`
+	IsVault             bool             `json:"is_vault,omitempty"`
 	Breadcrumbs         []BreadcrumbItem `json:"breadcrumbs,omitempty"`
 	CreatedAt           time.Time        `json:"created_at"`
 	UpdatedAt           time.Time        `json:"updated_at"`
@@ -680,29 +686,41 @@ type UpdateNodeShareRequest struct {
 }
 
 type PublicLink struct {
-	ID            uuid.UUID  `json:"id"`
-	NodeID        uuid.UUID  `json:"node_id"`
-	Token         string     `json:"token"`
-	URL           string     `json:"url"`
-	CreatedBy     uuid.UUID  `json:"created_by"`
-	Permission    string     `json:"permission"`
-	HasPassword   bool       `json:"has_password"`
-	ExpiresAt     *time.Time `json:"expires_at"`
-	DownloadCount int64      `json:"download_count"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID             uuid.UUID  `json:"id"`
+	NodeID         uuid.UUID  `json:"node_id"`
+	Token          string     `json:"token"`
+	URL            string     `json:"url"`
+	CreatedBy      uuid.UUID  `json:"created_by"`
+	Permission     string     `json:"permission"`
+	HasPassword    bool       `json:"has_password"`
+	ExpiresAt      *time.Time `json:"expires_at"`
+	DownloadCount  int64      `json:"download_count"`
+	AllowDownload  bool       `json:"allow_download"`
+	MaxDownloads   *int       `json:"max_downloads"`
+	WatermarkText  *string    `json:"watermark_text"`
+	NotifyOnAccess bool       `json:"notify_on_access"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 type CreatePublicLinkRequest struct {
-	Permission string     `json:"permission"`
-	Password   *string    `json:"password"`
-	ExpiresAt  *time.Time `json:"expires_at"`
+	Permission     string     `json:"permission"`
+	Password       *string    `json:"password"`
+	ExpiresAt      *time.Time `json:"expires_at"`
+	AllowDownload  *bool      `json:"allow_download"`
+	MaxDownloads   *int       `json:"max_downloads"`
+	WatermarkText  *string    `json:"watermark_text"`
+	NotifyOnAccess *bool      `json:"notify_on_access"`
 }
 
 type UpdatePublicLinkRequest struct {
-	Permission    *string             `json:"permission"`
-	Password      *string             `json:"password"`
-	ClearPassword bool                `json:"clear_password"`
-	ExpiresAt     Optional[time.Time] `json:"expires_at"`
+	Permission     *string             `json:"permission"`
+	Password       *string             `json:"password"`
+	ClearPassword  bool                `json:"clear_password"`
+	ExpiresAt      Optional[time.Time] `json:"expires_at"`
+	AllowDownload  *bool               `json:"allow_download"`
+	MaxDownloads   Optional[int]       `json:"max_downloads"`
+	WatermarkText  Optional[string]    `json:"watermark_text"`
+	NotifyOnAccess *bool               `json:"notify_on_access"`
 }
 
 type PublicLinkInfo struct {
@@ -711,6 +729,10 @@ type PublicLinkInfo struct {
 	RequiresPassword bool             `json:"requires_password"`
 	IsUnlocked       bool             `json:"is_unlocked"`
 	ExpiresAt        *time.Time       `json:"expires_at"`
+	AllowDownload    bool             `json:"allow_download"`
+	MaxDownloads     *int             `json:"max_downloads"`
+	WatermarkText    *string          `json:"watermark_text"`
+	NotifyOnAccess   bool             `json:"notify_on_access"`
 	Node             *Node            `json:"node"`
 	Children         []Node           `json:"children,omitempty"`
 	Breadcrumbs      []BreadcrumbItem `json:"breadcrumbs,omitempty"`
@@ -949,4 +971,241 @@ type AdminOAuthSettingsUpdateRequest struct {
 	LinkByVerifiedEmail *bool                     `json:"link_by_verified_email,omitempty"`
 	AllowedEmails       *[]string                 `json:"allowed_emails,omitempty"`
 	AllowedDomains      *[]string                 `json:"allowed_domains,omitempty"`
+}
+
+// Phase 8: Tags, Comments, Activity, Storage Analytics, Archives, Remote Fetch,
+// EXIF, Folder Rules, Notifications, App Passwords, WebAuthn Passkeys, Vault & Admin
+
+type Tag struct {
+	ID        uuid.UUID `json:"id"`
+	UserID    uuid.UUID `json:"user_id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type CreateTagRequest struct {
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+}
+
+type NodeComment struct {
+	ID        uuid.UUID   `json:"id"`
+	NodeID    uuid.UUID   `json:"node_id"`
+	UserID    uuid.UUID   `json:"user_id"`
+	User      UserSummary `json:"user"`
+	Body      string      `json:"body"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+}
+
+type CreateCommentRequest struct {
+	Body string `json:"body"`
+}
+
+type NodeActivityItem struct {
+	ID          uuid.UUID      `json:"id"`
+	EventType   string         `json:"event_type"`
+	Severity    string         `json:"severity"`
+	ActorUserID *uuid.UUID     `json:"actor_user_id"`
+	ActorEmail  *string        `json:"actor_email"`
+	Description string         `json:"description"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	Timestamp   time.Time      `json:"timestamp"`
+}
+
+type StorageCategoryStat struct {
+	Category   string `json:"category"`
+	FileCount  int64  `json:"file_count"`
+	TotalBytes int64  `json:"total_bytes"`
+}
+
+type DuplicateGroup struct {
+	Sha256        string `json:"sha256"`
+	FileSizeBytes int64  `json:"file_size_bytes"`
+	Count         int    `json:"count"`
+	WastedBytes   int64  `json:"wasted_bytes"`
+	Nodes         []Node `json:"nodes"`
+}
+
+type StorageAnalyticsResponse struct {
+	TotalUsedBytes  int64                 `json:"total_used_bytes"`
+	QuotaBytes      *int64                `json:"quota_bytes"`
+	TrashBytes      int64                 `json:"trash_bytes"`
+	FileCount       int64                 `json:"file_count"`
+	FolderCount     int64                 `json:"folder_count"`
+	Categories      []StorageCategoryStat `json:"categories"`
+	LargestFiles    []Node                `json:"largest_files"`
+	DuplicateGroups []DuplicateGroup      `json:"duplicate_groups"`
+	DuplicateWasted int64                 `json:"duplicate_wasted_bytes"`
+}
+
+type ArchiveEntry struct {
+	Path           string     `json:"path"`
+	Name           string     `json:"name"`
+	IsDir          bool       `json:"is_dir"`
+	SizeBytes      int64      `json:"size_bytes"`
+	CompressedSize int64      `json:"compressed_size"`
+	ModifiedAt     *time.Time `json:"modified_at,omitempty"`
+}
+
+type ArchiveContentsResponse struct {
+	NodeID     uuid.UUID      `json:"node_id"`
+	Format     string         `json:"format"`
+	TotalFiles int            `json:"total_files"`
+	TotalSize  int64          `json:"total_size"`
+	Truncated  bool           `json:"truncated"`
+	Entries    []ArchiveEntry `json:"entries"`
+}
+
+type RemoteFetchRequest struct {
+	URL      string     `json:"url"`
+	SpaceID  uuid.UUID  `json:"space_id"`
+	ParentID *uuid.UUID `json:"parent_id"`
+	Filename *string    `json:"filename,omitempty"`
+}
+
+type ExifMetadataResponse struct {
+	NodeID      uuid.UUID      `json:"node_id"`
+	HasExif     bool           `json:"has_exif"`
+	HasGPS      bool           `json:"has_gps"`
+	Make        string         `json:"make,omitempty"`
+	Model       string         `json:"model,omitempty"`
+	DateTime    string         `json:"date_time,omitempty"`
+	Latitude    *float64       `json:"latitude,omitempty"`
+	Longitude   *float64       `json:"longitude,omitempty"`
+	Orientation *int           `json:"orientation,omitempty"`
+	Width       *int           `json:"width,omitempty"`
+	Height      *int           `json:"height,omitempty"`
+	Exposure    string         `json:"exposure,omitempty"`
+	FNumber     string         `json:"f_number,omitempty"`
+	ISO         *int           `json:"iso,omitempty"`
+	FocalLength string         `json:"focal_length,omitempty"`
+	Software    string         `json:"software,omitempty"`
+	Raw         map[string]any `json:"raw,omitempty"`
+}
+
+type FolderRule struct {
+	ID                 uuid.UUID      `json:"id"`
+	FolderID           uuid.UUID      `json:"folder_id"`
+	CreatedBy          uuid.UUID      `json:"created_by"`
+	TriggerMimePattern string         `json:"trigger_mime_pattern"`
+	ActionType         string         `json:"action_type"`
+	ActionConfigJSON   map[string]any `json:"action_config_json"`
+	Enabled            bool           `json:"enabled"`
+	CreatedAt          time.Time      `json:"created_at"`
+}
+
+type CreateFolderRuleRequest struct {
+	TriggerMimePattern string         `json:"trigger_mime_pattern"`
+	ActionType         string         `json:"action_type"`
+	ActionConfigJSON   map[string]any `json:"action_config_json"`
+	Enabled            *bool          `json:"enabled,omitempty"`
+}
+
+type NotificationItem struct {
+	ID         uuid.UUID  `json:"id"`
+	UserID     uuid.UUID  `json:"user_id"`
+	Type       string     `json:"type"`
+	Title      string     `json:"title"`
+	Body       string     `json:"body"`
+	ResourceID *string    `json:"resource_id,omitempty"`
+	ReadAt     *time.Time `json:"read_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type AppPassword struct {
+	ID         uuid.UUID  `json:"id"`
+	Name       string     `json:"name"`
+	Scopes     string     `json:"scopes"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type CreateAppPasswordRequest struct {
+	Name   string `json:"name"`
+	Scopes string `json:"scopes,omitempty"`
+}
+
+type CreateAppPasswordResponse struct {
+	ID        uuid.UUID `json:"id"`
+	Name      string    `json:"name"`
+	Scopes    string    `json:"scopes"`
+	Password  string    `json:"password"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type WebAuthnCredentialInfo struct {
+	ID           uuid.UUID  `json:"id"`
+	CredentialID string     `json:"credential_id"`
+	Name         string     `json:"name"`
+	Transports   string     `json:"transports"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastUsedAt   *time.Time `json:"last_used_at"`
+}
+
+type VaultStatusResponse struct {
+	Configured      bool `json:"configured"`
+	Unlocked        bool `json:"unlocked"`
+	AutoLockMinutes int  `json:"auto_lock_minutes"`
+	ItemCount       int  `json:"item_count"`
+}
+
+type VaultSetupRequest struct {
+	PIN             string `json:"pin"`
+	CurrentPIN      string `json:"current_pin,omitempty"`
+	AutoLockMinutes *int   `json:"auto_lock_minutes,omitempty"`
+}
+
+type VaultUnlockRequest struct {
+	PIN string `json:"pin"`
+}
+
+type VaultUnlockResponse struct {
+	VaultToken string    `json:"vault_token"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	ExpiresIn  int       `json:"expires_in"`
+}
+
+type ToggleVaultRequest struct {
+	IsVault bool `json:"is_vault"`
+}
+
+type AdminSystemMetrics struct {
+	UptimeSeconds    int64     `json:"uptime_seconds"`
+	GoVersion        string    `json:"go_version"`
+	NumGoroutine     int       `json:"num_goroutine"`
+	MemoryAllocBytes uint64    `json:"memory_alloc_bytes"`
+	MemorySysBytes   uint64    `json:"memory_sys_bytes"`
+	DiskTotalBytes   uint64    `json:"disk_total_bytes"`
+	DiskUsedBytes    uint64    `json:"disk_used_bytes"`
+	DiskFreeBytes    uint64    `json:"disk_free_bytes"`
+	DBStatus         string    `json:"db_status"`
+	DBConnections    int       `json:"db_connections"`
+	RedisStatus      string    `json:"redis_status"`
+	RedisMemoryBytes int64     `json:"redis_memory_bytes"`
+	ClamAVStatus     string    `json:"clamav_status"`
+	GotenbergStatus  string    `json:"gotenberg_status"`
+	OCRStatus        string    `json:"ocr_status"`
+	JobsPending      int64     `json:"jobs_pending"`
+	JobsRunning      int64     `json:"jobs_running"`
+	JobsFailed       int64     `json:"jobs_failed"`
+	CollectedAt      time.Time `json:"collected_at"`
+}
+
+type AdminWebhookSettings struct {
+	Configured bool   `json:"configured"`
+	WebhookURL string `json:"webhook_url"`
+	Format     string `json:"format"`
+	HasToken   bool   `json:"has_token"`
+	ChatID     string `json:"chat_id"`
+	Source     string `json:"source"`
+}
+
+type UpdateAdminWebhookRequest struct {
+	WebhookURL *string `json:"webhook_url,omitempty"`
+	Format     *string `json:"format,omitempty"`
+	Token      *string `json:"token,omitempty"`
+	ClearToken bool    `json:"clear_token,omitempty"`
+	ChatID     *string `json:"chat_id,omitempty"`
 }

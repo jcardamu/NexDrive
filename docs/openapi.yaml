@@ -30,6 +30,10 @@ tags:
   - name: Security
   - name: Office
   - name: Mobile
+  - name: Tags
+  - name: Notifications
+  - name: Vault
+  - name: Passkeys
 
 components:
   securitySchemes:
@@ -53,6 +57,10 @@ components:
       type: apiKey
       in: cookie
       name: nexdrive_pub
+    vaultTokenHeader:
+      type: apiKey
+      in: header
+      name: X-Vault-Token
 
   parameters:
     IdPath:
@@ -252,6 +260,9 @@ components:
         has_security_pin:
           type: boolean
           description: True when the user has configured a 6-digit Security PIN for QR login approval
+        last_login_at:
+          type: ["string", "null"]
+          format: date-time
         created_at:
           type: string
           format: date-time
@@ -1293,6 +1304,10 @@ components:
           type: ["string", "null"]
         target_resource:
           type: string
+        target_label:
+          type: string
+        geo_location:
+          type: string
         ip_address:
           type: string
         user_agent:
@@ -1543,6 +1558,14 @@ components:
           format: uuid
         original_path:
           type: ["string", "null"]
+        parent_path:
+          type: string
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tag"
+        is_vault:
+          type: boolean
         breadcrumbs:
           type: array
           items:
@@ -1894,6 +1917,14 @@ components:
         download_count:
           type: integer
           format: int64
+        allow_download:
+          type: boolean
+        max_downloads:
+          type: ["integer", "null"]
+        watermark_text:
+          type: ["string", "null"]
+        notify_on_access:
+          type: boolean
         created_at:
           type: string
           format: date-time
@@ -1912,6 +1943,16 @@ components:
         expires_at:
           type: ["string", "null"]
           format: date-time
+        allow_download:
+          type: ["boolean", "null"]
+        max_downloads:
+          type: ["integer", "null"]
+          minimum: 1
+        watermark_text:
+          type: ["string", "null"]
+          maxLength: 200
+        notify_on_access:
+          type: ["boolean", "null"]
 
     UpdatePublicLinkRequest:
       type: object
@@ -1926,6 +1967,16 @@ components:
         expires_at:
           type: ["string", "null"]
           format: date-time
+        allow_download:
+          type: ["boolean", "null"]
+        max_downloads:
+          type: ["integer", "null"]
+          minimum: 1
+        watermark_text:
+          type: ["string", "null"]
+          maxLength: 200
+        notify_on_access:
+          type: ["boolean", "null"]
 
     PublicLinkInfo:
       type: object
@@ -1943,6 +1994,14 @@ components:
         expires_at:
           type: ["string", "null"]
           format: date-time
+        allow_download:
+          type: boolean
+        max_downloads:
+          type: ["integer", "null"]
+        watermark_text:
+          type: ["string", "null"]
+        notify_on_access:
+          type: boolean
         node:
           oneOf:
             - $ref: "#/components/schemas/Node"
@@ -2834,6 +2893,566 @@ components:
         content:
           type: string
           description: UTF-8 text/markdown/code content (max 10 MiB)
+
+    # Phase 8 Schemas
+    Tag:
+      type: object
+      required: [id, user_id, name, color, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    CreateTagRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        color:
+          type: string
+          maxLength: 32
+
+    NodeComment:
+      type: object
+      required: [id, node_id, user_id, user, body, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        user:
+          $ref: "#/components/schemas/UserSummary"
+        body:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateCommentRequest:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 4000
+
+    NodeActivityItem:
+      type: object
+      required: [id, event_type, severity, description, timestamp]
+      properties:
+        id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+        severity:
+          type: string
+        actor_user_id:
+          type: ["string", "null"]
+          format: uuid
+        actor_email:
+          type: ["string", "null"]
+        description:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        timestamp:
+          type: string
+          format: date-time
+
+    StorageCategoryStat:
+      type: object
+      required: [category, file_count, total_bytes]
+      properties:
+        category:
+          type: string
+        file_count:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+
+    DuplicateGroup:
+      type: object
+      required: [sha256, file_size_bytes, count, wasted_bytes, nodes]
+      properties:
+        sha256:
+          type: string
+        file_size_bytes:
+          type: integer
+          format: int64
+        count:
+          type: integer
+        wasted_bytes:
+          type: integer
+          format: int64
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+
+    StorageAnalyticsResponse:
+      type: object
+      required:
+        - total_used_bytes
+        - quota_bytes
+        - trash_bytes
+        - file_count
+        - folder_count
+        - categories
+        - largest_files
+        - duplicate_groups
+        - duplicate_wasted_bytes
+      properties:
+        total_used_bytes:
+          type: integer
+          format: int64
+        quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+        trash_bytes:
+          type: integer
+          format: int64
+        file_count:
+          type: integer
+          format: int64
+        folder_count:
+          type: integer
+          format: int64
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/StorageCategoryStat"
+        largest_files:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+        duplicate_groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/DuplicateGroup"
+        duplicate_wasted_bytes:
+          type: integer
+          format: int64
+
+    ArchiveEntry:
+      type: object
+      required: [path, name, is_dir, size_bytes, compressed_size]
+      properties:
+        path:
+          type: string
+        name:
+          type: string
+        is_dir:
+          type: boolean
+        size_bytes:
+          type: integer
+          format: int64
+        compressed_size:
+          type: integer
+          format: int64
+        modified_at:
+          type: ["string", "null"]
+          format: date-time
+
+    ArchiveContentsResponse:
+      type: object
+      required: [node_id, format, total_files, total_size, truncated, entries]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        format:
+          type: string
+        total_files:
+          type: integer
+        total_size:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArchiveEntry"
+
+    RemoteFetchRequest:
+      type: object
+      required: [url, space_id]
+      properties:
+        url:
+          type: string
+          format: uri
+        space_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: ["string", "null"]
+          format: uuid
+        filename:
+          type: ["string", "null"]
+
+    ExifMetadataResponse:
+      type: object
+      required: [node_id, has_exif, has_gps]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        has_exif:
+          type: boolean
+        has_gps:
+          type: boolean
+        make:
+          type: string
+        model:
+          type: string
+        date_time:
+          type: string
+        latitude:
+          type: ["number", "null"]
+          format: double
+        longitude:
+          type: ["number", "null"]
+          format: double
+        orientation:
+          type: ["integer", "null"]
+        width:
+          type: ["integer", "null"]
+        height:
+          type: ["integer", "null"]
+        exposure:
+          type: string
+        f_number:
+          type: string
+        iso:
+          type: ["integer", "null"]
+        focal_length:
+          type: string
+        software:
+          type: string
+        raw:
+          type: object
+          additionalProperties: true
+
+    FolderRule:
+      type: object
+      required:
+        - id
+        - folder_id
+        - created_by
+        - trigger_mime_pattern
+        - action_type
+        - action_config_json
+        - enabled
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        folder_id:
+          type: string
+          format: uuid
+        created_by:
+          type: string
+          format: uuid
+        trigger_mime_pattern:
+          type: string
+        action_type:
+          type: string
+        action_config_json:
+          type: object
+          additionalProperties: true
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    CreateFolderRuleRequest:
+      type: object
+      required: [trigger_mime_pattern, action_type]
+      properties:
+        trigger_mime_pattern:
+          type: string
+        action_type:
+          type: string
+        action_config_json:
+          type: object
+          additionalProperties: true
+        enabled:
+          type: boolean
+
+    NotificationItem:
+      type: object
+      required: [id, user_id, type, title, body, read_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        resource_id:
+          type: ["string", "null"]
+        read_at:
+          type: ["string", "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    AppPassword:
+      type: object
+      required: [id, name, scopes, last_used_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        scopes:
+          type: string
+        last_used_at:
+          type: ["string", "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    CreateAppPasswordRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        scopes:
+          type: string
+
+    CreateAppPasswordResponse:
+      type: object
+      required: [id, name, scopes, password, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        scopes:
+          type: string
+        password:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    WebAuthnCredentialInfo:
+      type: object
+      required: [id, credential_id, name, transports, created_at, last_used_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        credential_id:
+          type: string
+        name:
+          type: string
+        transports:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: ["string", "null"]
+          format: date-time
+
+    VaultStatusResponse:
+      type: object
+      required: [configured, unlocked, auto_lock_minutes, item_count]
+      properties:
+        configured:
+          type: boolean
+        unlocked:
+          type: boolean
+        auto_lock_minutes:
+          type: integer
+        item_count:
+          type: integer
+
+    VaultSetupRequest:
+      type: object
+      required: [pin]
+      properties:
+        pin:
+          type: string
+        current_pin:
+          type: string
+        auto_lock_minutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+
+    VaultUnlockRequest:
+      type: object
+      required: [pin]
+      properties:
+        pin:
+          type: string
+
+    VaultUnlockResponse:
+      type: object
+      required: [vault_token, expires_at, expires_in]
+      properties:
+        vault_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        expires_in:
+          type: integer
+
+    ToggleVaultRequest:
+      type: object
+      required: [is_vault]
+      properties:
+        is_vault:
+          type: boolean
+
+    AdminSystemMetrics:
+      type: object
+      required:
+        - uptime_seconds
+        - go_version
+        - num_goroutine
+        - memory_alloc_bytes
+        - memory_sys_bytes
+        - disk_total_bytes
+        - disk_used_bytes
+        - disk_free_bytes
+        - db_status
+        - db_connections
+        - redis_status
+        - redis_memory_bytes
+        - clamav_status
+        - gotenberg_status
+        - ocr_status
+        - jobs_pending
+        - jobs_running
+        - jobs_failed
+        - collected_at
+      properties:
+        uptime_seconds:
+          type: integer
+          format: int64
+        go_version:
+          type: string
+        num_goroutine:
+          type: integer
+        memory_alloc_bytes:
+          type: integer
+          format: int64
+        memory_sys_bytes:
+          type: integer
+          format: int64
+        disk_total_bytes:
+          type: integer
+          format: int64
+        disk_used_bytes:
+          type: integer
+          format: int64
+        disk_free_bytes:
+          type: integer
+          format: int64
+        db_status:
+          type: string
+        db_connections:
+          type: integer
+        redis_status:
+          type: string
+        redis_memory_bytes:
+          type: integer
+          format: int64
+        clamav_status:
+          type: string
+        gotenberg_status:
+          type: string
+        ocr_status:
+          type: string
+        jobs_pending:
+          type: integer
+          format: int64
+        jobs_running:
+          type: integer
+          format: int64
+        jobs_failed:
+          type: integer
+          format: int64
+        collected_at:
+          type: string
+          format: date-time
+
+    AdminWebhookSettings:
+      type: object
+      required: [configured, webhook_url, format, has_token, chat_id, source]
+      properties:
+        configured:
+          type: boolean
+        webhook_url:
+          type: string
+        format:
+          type: string
+        has_token:
+          type: boolean
+        chat_id:
+          type: string
+        source:
+          type: string
+
+    UpdateAdminWebhookRequest:
+      type: object
+      properties:
+        webhook_url:
+          type: ["string", "null"]
+        format:
+          type: ["string", "null"]
+        token:
+          type: ["string", "null"]
+        clear_token:
+          type: boolean
+        chat_id:
+          type: ["string", "null"]
 
 paths:
   /health:
@@ -6889,6 +7508,1102 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "423":
           description: File is quarantined due to malware detection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  # ---------------------------------------------------------------------------
+  # Phase 8 Endpoints
+  # ---------------------------------------------------------------------------
+  /storage/analytics:
+    get:
+      tags: [Nodes]
+      summary: Get storage breakdown, largest files, and duplicate file groups
+      operationId: getStorageAnalytics
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Storage analytics summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StorageAnalyticsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /tags:
+    get:
+      tags: [Tags]
+      summary: List tags owned by the current user
+      operationId: listTags
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: List of tags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Tag"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Tags]
+      summary: Create a new tag
+      operationId: createTag
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTagRequest"
+      responses:
+        "201":
+          description: Tag created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tag"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /tags/{id}:
+    delete:
+      tags: [Tags]
+      summary: Delete a tag
+      operationId: deleteTag
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Tag deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/tags/{tag_id}:
+    post:
+      tags: [Tags]
+      summary: Attach a tag to a node
+      operationId: addNodeTag
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: tag_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Tag attached
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Tags]
+      summary: Detach a tag from a node
+      operationId: removeNodeTag
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: tag_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Tag detached
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/archive-contents:
+    get:
+      tags: [Archives]
+      summary: Inspect entries inside an archive without extracting it
+      operationId: getArchiveContents
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Archive contents listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveContentsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/remote-fetch:
+    post:
+      tags: [Nodes]
+      summary: Enqueue a background job to download a file from a remote URL
+      operationId: remoteFetchNode
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RemoteFetchRequest"
+      responses:
+        "202":
+          description: Remote fetch job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackgroundJob"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /nodes/{id}/comments:
+    get:
+      tags: [Nodes]
+      summary: List comments on a node
+      operationId: listNodeComments
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Node comments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodeComment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Nodes]
+      summary: Add a comment to a node
+      operationId: createNodeComment
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCommentRequest"
+      responses:
+        "201":
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeComment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/comments/{comment_id}:
+    delete:
+      tags: [Nodes]
+      summary: Delete a comment on a node
+      operationId: deleteNodeComment
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: comment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Comment deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/activity:
+    get:
+      tags: [Nodes]
+      summary: List audit/activity timeline for a node
+      operationId: listNodeActivity
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Node activity events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodeActivityItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/exif:
+    get:
+      tags: [Nodes]
+      summary: Read EXIF and GPS metadata from an image node
+      operationId: getNodeExif
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: EXIF metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExifMetadataResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/exif/strip:
+    post:
+      tags: [Nodes]
+      summary: Strip EXIF/GPS metadata from an image node (creates a new version)
+      operationId: stripNodeExif
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Updated node with stripped EXIF metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/rules:
+    get:
+      tags: [Nodes]
+      summary: List automation rules for a folder
+      operationId: listFolderRules
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Folder rules
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FolderRule"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Nodes]
+      summary: Create an automation rule on a folder
+      operationId: createFolderRule
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFolderRuleRequest"
+      responses:
+        "201":
+          description: Folder rule created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FolderRule"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/{id}/rules/{rule_id}:
+    delete:
+      tags: [Nodes]
+      summary: Delete a folder automation rule
+      operationId: deleteFolderRule
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: rule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Folder rule deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: List notifications for the current user
+      operationId: listNotifications
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: unread_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Notifications list and unread count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, unread_count]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NotificationItem"
+                  unread_count:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      summary: Mark a notification as read
+      operationId: markNotificationRead
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Notification marked read
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      summary: Mark all notifications as read
+      operationId: markAllNotificationsRead
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "204":
+          description: All notifications marked read
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/takeout:
+    get:
+      tags: [Auth]
+      summary: Download a ZIP archive containing all user-owned files and metadata
+      operationId: downloadUserTakeout
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Takeout ZIP archive stream
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/app-passwords:
+    get:
+      tags: [Auth]
+      summary: List WebDAV app passwords for the current user
+      operationId: listAppPasswords
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: App passwords list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AppPassword"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Auth]
+      summary: Create a new app password (secret returned once)
+      operationId: createAppPassword
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAppPasswordRequest"
+      responses:
+        "201":
+          description: Created app password with one-time plaintext token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateAppPasswordResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/app-passwords/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke an app password
+      operationId: deleteAppPassword
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: App password revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/passkeys:
+    get:
+      tags: [Passkeys]
+      summary: List registered WebAuthn passkeys for the current user
+      operationId: listPasskeys
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Registered passkeys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WebAuthnCredentialInfo"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/passkeys/{id}:
+    delete:
+      tags: [Passkeys]
+      summary: Delete a registered WebAuthn passkey
+      operationId: deletePasskey
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204":
+          description: Passkey deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/passkeys/register/begin:
+    post:
+      tags: [Passkeys]
+      summary: Begin WebAuthn passkey registration
+      operationId: beginPasskeyRegistration
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: WebAuthn credential creation options
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/passkeys/register/finish:
+    post:
+      tags: [Passkeys]
+      summary: Complete WebAuthn passkey registration
+      operationId: finishPasskeyRegistration
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "201":
+          description: Passkey registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebAuthnCredentialInfo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/passkeys/login/begin:
+    post:
+      tags: [Passkeys]
+      summary: Begin WebAuthn passkey sign-in
+      operationId: beginPasskeyLogin
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+      responses:
+        "200":
+          description: WebAuthn credential request options
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /auth/passkeys/login/finish:
+    post:
+      tags: [Passkeys]
+      summary: Complete WebAuthn passkey sign-in
+      operationId: finishPasskeyLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /vault/status:
+    get:
+      tags: [Vault]
+      summary: Get personal vault configuration and lock status
+      operationId: getVaultStatus
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: X-Vault-Token
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Vault status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /vault/setup:
+    post:
+      tags: [Vault]
+      summary: Configure or update the personal vault PIN and auto-lock duration
+      operationId: setupVault
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VaultSetupRequest"
+      responses:
+        "200":
+          description: Updated vault status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultStatusResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /vault/unlock:
+    post:
+      tags: [Vault]
+      summary: Unlock the personal vault with PIN and receive a short-lived vault token
+      operationId: unlockVault
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VaultUnlockRequest"
+      responses:
+        "200":
+          description: Vault unlocked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultUnlockResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /vault/lock:
+    post:
+      tags: [Vault]
+      summary: Lock the personal vault immediately
+      operationId: lockVault
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: X-Vault-Token
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Vault locked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /vault/nodes:
+    get:
+      tags: [Vault]
+      summary: List nodes stored inside the personal vault (requires valid X-Vault-Token)
+      operationId: listVaultNodes
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: X-Vault-Token
+          in: header
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Vault nodes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /nodes/{id}/vault:
+    post:
+      tags: [Vault]
+      summary: Move a node into or out of the personal vault
+      operationId: toggleNodeVault
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - name: X-Vault-Token
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ToggleVaultRequest"
+      responses:
+        "200":
+          description: Updated node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/jobs:
+    get:
+      tags: [Admin]
+      summary: List all background jobs across users (admin only)
+      operationId: listAdminJobs
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Admin job listing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BackgroundJob"
+                  pagination:
+                    $ref: "#/components/schemas/PaginationMeta"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/jobs/{id}/retry:
+    post:
+      tags: [Admin]
+      summary: Retry a failed or cancelled background job (admin only)
+      operationId: retryAdminJob
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Re-queued background job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackgroundJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /admin/system-metrics:
+    get:
+      tags: [Admin]
+      summary: Get runtime, disk, database, Redis, worker, and job queue metrics (admin only)
+      operationId: getAdminSystemMetrics
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: System health metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSystemMetrics"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/backup:
+    post:
+      tags: [Admin]
+      summary: Trigger a PostgreSQL backup dump download (admin only)
+      operationId: downloadAdminBackup
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: SQL backup stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          description: Backup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /admin/security/webhook:
+    get:
+      tags: [Admin, Security]
+      summary: Get configured security alert webhook settings (admin only)
+      operationId: getAdminSecurityWebhook
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Webhook settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWebhookSettings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      tags: [Admin, Security]
+      summary: Update security alert webhook settings (admin only)
+      operationId: updateAdminSecurityWebhook
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAdminWebhookRequest"
+      responses:
+        "200":
+          description: Updated webhook settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWebhookSettings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/security/webhook/test:
+    post:
+      tags: [Admin, Security]
+      summary: Send a test alert through the configured security webhook (admin only)
+      operationId: testAdminSecurityWebhook
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Test delivery result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                  message:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "502":
+          description: Webhook endpoint failed
           content:
             application/json:
               schema:

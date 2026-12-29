@@ -14,9 +14,13 @@ import type {
   AddSpaceMemberRequest,
   AdminCreateUserRequest,
   AdminStats,
+  AdminSystemMetrics,
   AdminUnlockRequest,
   AdminUpdateUserRequest,
+  AdminWebhookSettings,
+  AppPassword,
   ArchiveCompressRequest,
+  ArchiveContentsResponse,
   ArchiveExtractRequest,
   AuthResponse,
   BackgroundJob,
@@ -34,7 +38,11 @@ import type {
   ConvertRequest,
   ConvertResponse,
   CopyNodeRequest,
+  CreateAppPasswordRequest,
+  CreateAppPasswordResponse,
+  CreateCommentRequest,
   CreateFolderRequest,
+  CreateFolderRuleRequest,
   CreateJobRequest,
   CreateNodeShareRequest,
   CreateOfficeDocumentRequest,
@@ -43,20 +51,26 @@ import type {
   CreatePublicUploadRequest,
   CreateSignatureRequest,
   CreateSpaceRequest,
+  CreateTagRequest,
   CreateUploadRequest,
   CSRFTokenResponse,
   DeviceToken,
   DriveNode,
   DriveView,
   ErrorEnvelope,
+  ExifMetadataResponse,
+  FolderRule,
   ForgotPasswordRequest,
   HealthResponse,
   LockoutRecord,
   LoginRequest,
   LoginResult,
+  NodeActivityItem,
+  NodeComment,
   NodeListResponse,
   NodeShare,
   NodeVersion,
+  NotificationItem,
   AdminOAuthSettings,
   AdminOAuthSettingsUpdateRequest,
   OAuthAccountsResponse,
@@ -93,6 +107,7 @@ import type {
   RecoveryCodesRegenerateResponse,
   RegisterDeviceRequest,
   RegisterRequest,
+  RemoteFetchRequest,
   ResetPasswordRequest,
   SearchFileType,
   SecurityAuditLog,
@@ -104,10 +119,13 @@ import type {
   SortOrder,
   Space,
   SpaceMember,
+  StorageAnalyticsResponse,
   SudoRequest,
   SudoResponse,
   SystemSettings,
   SystemStatus,
+  Tag,
+  ToggleVaultRequest,
   TrustedMFADevicesResponse,
   TwoFactorConfirmRequest,
   TwoFactorConfirmResponse,
@@ -117,6 +135,7 @@ import type {
   TwoFactorRotateStartResponse,
   TwoFactorSetupResponse,
   TwoFactorVerifyRequest,
+  UpdateAdminWebhookRequest,
   UpdateMeRequest,
   UpdateNodeRequest,
   UpdateNodeShareRequest,
@@ -129,8 +148,13 @@ import type {
   UserSessionInfo,
   UserSignature,
   UserSummary,
+  VaultSetupRequest,
+  VaultStatusResponse,
+  VaultUnlockRequest,
+  VaultUnlockResponse,
   VerifyPinRequest,
   VerifyPinResponse,
+  WebAuthnCredentialInfo,
 } from '@/types/api';
 
 export const API_BASE = '/api/v1';
@@ -339,6 +363,7 @@ const SKIP_REFRESH_PATHS = [
   '/auth/2fa/setup',
   '/auth/2fa/confirm',
   '/auth/biometric/login',
+  '/auth/passkeys/login/',
   '/auth/oauth/exchange',
   '/auth/qr/',
   '/auth/password/forgot',
@@ -1366,4 +1391,244 @@ export const api = {
         body: content,
       }
     ),
+
+  // Phase 8: Storage Analytics & Duplicates
+  getStorageAnalytics: (spaceId?: string) =>
+    apiRequest<StorageAnalyticsResponse>(
+      `/storage/analytics${buildQuery({ space_id: spaceId })}`
+    ),
+
+  // Phase 8: Tags
+  listTags: () => apiRequest<{ items: Tag[] }>('/tags'),
+  createTag: (body: CreateTagRequest) =>
+    apiRequest<Tag>('/tags', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteTag: (id: string) =>
+    apiRequest<void>(`/tags/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  addNodeTag: (nodeId: string, tagId: string) =>
+    apiRequest<void>(
+      `/nodes/${encodeURIComponent(nodeId)}/tags/${encodeURIComponent(tagId)}`,
+      { method: 'POST' }
+    ),
+  removeNodeTag: (nodeId: string, tagId: string) =>
+    apiRequest<void>(
+      `/nodes/${encodeURIComponent(nodeId)}/tags/${encodeURIComponent(tagId)}`,
+      { method: 'DELETE' }
+    ),
+
+  // Phase 8: Archive Preview & Remote Fetch
+  getArchiveContents: (id: string) =>
+    apiRequest<ArchiveContentsResponse>(
+      `/nodes/${encodeURIComponent(id)}/archive-contents`
+    ),
+  remoteFetchNode: (body: RemoteFetchRequest) =>
+    apiRequest<BackgroundJob>('/nodes/remote-fetch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Phase 8: Comments & Activity Timeline
+  listNodeComments: (id: string) =>
+    apiRequest<{ items: NodeComment[] }>(`/nodes/${encodeURIComponent(id)}/comments`),
+  createNodeComment: (id: string, body: CreateCommentRequest) =>
+    apiRequest<NodeComment>(`/nodes/${encodeURIComponent(id)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteNodeComment: (nodeId: string, commentId: string) =>
+    apiRequest<void>(
+      `/nodes/${encodeURIComponent(nodeId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' }
+    ),
+  listNodeActivity: (id: string, limit?: number) =>
+    apiRequest<{ items: NodeActivityItem[] }>(
+      `/nodes/${encodeURIComponent(id)}/activity${buildQuery({ limit })}`
+    ),
+
+  // Phase 8: EXIF Inspection & Strip
+  getNodeExif: (id: string) =>
+    apiRequest<ExifMetadataResponse>(`/nodes/${encodeURIComponent(id)}/exif`),
+  stripNodeExif: (id: string) =>
+    apiRequest<DriveNode>(`/nodes/${encodeURIComponent(id)}/exif/strip`, {
+      method: 'POST',
+    }),
+
+  // Phase 8: Folder Automation Rules
+  listFolderRules: (folderId: string) =>
+    apiRequest<{ items: FolderRule[] }>(
+      `/nodes/${encodeURIComponent(folderId)}/rules`
+    ),
+  createFolderRule: (folderId: string, body: CreateFolderRuleRequest) =>
+    apiRequest<FolderRule>(`/nodes/${encodeURIComponent(folderId)}/rules`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteFolderRule: (folderId: string, ruleId: string) =>
+    apiRequest<void>(
+      `/nodes/${encodeURIComponent(folderId)}/rules/${encodeURIComponent(ruleId)}`,
+      { method: 'DELETE' }
+    ),
+
+  // Phase 8: Notifications
+  listNotifications: (params?: {
+    unread_only?: boolean;
+    limit?: number;
+    offset?: number;
+  }) =>
+    apiRequest<{ items: NotificationItem[]; unread_count: number }>(
+      `/notifications${buildQuery(params ?? {})}`
+    ),
+  markNotificationRead: (id: string) =>
+    apiRequest<void>(`/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+    }),
+  markAllNotificationsRead: () =>
+    apiRequest<void>('/notifications/read-all', { method: 'POST' }),
+
+  // Phase 8: Takeout ZIP
+  downloadUserTakeout: async (filename = 'nexdrive-takeout.zip') => {
+    const res = await apiFetchRaw('/auth/takeout');
+    if (!res.ok) throw await parseErrorResponse(res);
+    const blob = await res.blob();
+    if (isNativeApp()) {
+      const { saveBlobToNativeDownloads } = await import('@/lib/authenticatedMedia');
+      await saveBlobToNativeDownloads(blob, filename, 'application/zip');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
+
+  // Phase 8: WebDAV App Passwords
+  listAppPasswords: () => apiRequest<{ items: AppPassword[] }>('/auth/app-passwords'),
+  createAppPassword: (body: CreateAppPasswordRequest) =>
+    apiRequest<CreateAppPasswordResponse>('/auth/app-passwords', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteAppPassword: (id: string) =>
+    apiRequest<void>(`/auth/app-passwords/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Phase 8: WebAuthn Passkeys
+  listPasskeys: () =>
+    apiRequest<{ items: WebAuthnCredentialInfo[] }>('/auth/passkeys'),
+  deletePasskey: (id: string) =>
+    apiRequest<void>(`/auth/passkeys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  beginPasskeyRegistration: () =>
+    apiRequest<Record<string, unknown>>('/auth/passkeys/register/begin', {
+      method: 'POST',
+    }),
+  finishPasskeyRegistration: (body: Record<string, unknown>) =>
+    apiRequest<WebAuthnCredentialInfo>('/auth/passkeys/register/finish', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  beginPasskeyLogin: (email?: string) =>
+    apiRequest<Record<string, unknown>>('/auth/passkeys/login/begin', {
+      method: 'POST',
+      body: JSON.stringify(email ? { email } : {}),
+      skipAuthRefresh: true,
+    }),
+  finishPasskeyLogin: (body: Record<string, unknown>) =>
+    apiRequest<AuthResponse>('/auth/passkeys/login/finish', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipAuthRefresh: true,
+    }),
+
+  // Phase 8: Personal Vault
+  getVaultStatus: (vaultToken?: string) =>
+    apiRequest<VaultStatusResponse>('/vault/status', {
+      headers: vaultToken ? { 'X-Vault-Token': vaultToken } : undefined,
+    }),
+  setupVault: (body: VaultSetupRequest) =>
+    apiRequest<VaultStatusResponse>('/vault/setup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  unlockVault: (body: VaultUnlockRequest) =>
+    apiRequest<VaultUnlockResponse>('/vault/unlock', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  lockVault: (vaultToken?: string) =>
+    apiRequest<void>('/vault/lock', {
+      method: 'POST',
+      headers: vaultToken ? { 'X-Vault-Token': vaultToken } : undefined,
+    }),
+  listVaultNodes: (
+    vaultToken: string,
+    params?: { limit?: number; offset?: number }
+  ) =>
+    apiRequest<NodeListResponse>(`/vault/nodes${buildQuery(params ?? {})}`, {
+      headers: { 'X-Vault-Token': vaultToken },
+    }),
+  toggleNodeVault: (id: string, body: ToggleVaultRequest, vaultToken?: string) =>
+    apiRequest<DriveNode>(`/nodes/${encodeURIComponent(id)}/vault`, {
+      method: 'POST',
+      headers: vaultToken ? { 'X-Vault-Token': vaultToken } : undefined,
+      body: JSON.stringify(body),
+    }),
+
+  // Phase 8: Admin Operations, Metrics, Backup & Security Webhook
+  listAdminJobs: (params?: {
+    status?: string;
+    type?: string;
+    limit?: number;
+    offset?: number;
+  }) =>
+    apiRequest<{ items: BackgroundJob[]; pagination: PaginationMeta }>(
+      `/admin/jobs${buildQuery(params ?? {})}`
+    ),
+  retryAdminJob: (id: string) =>
+    apiRequest<BackgroundJob>(`/admin/jobs/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    }),
+  getAdminSystemMetrics: () =>
+    apiRequest<AdminSystemMetrics>('/admin/system-metrics'),
+  downloadAdminBackup: async (filename?: string) => {
+    const res = await apiFetchRaw('/admin/backup', { method: 'POST' });
+    if (!res.ok) throw await parseErrorResponse(res);
+    const blob = await res.blob();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const outName = filename ?? `nexdrive-backup-${stamp}.sql`;
+    if (isNativeApp()) {
+      const { saveBlobToNativeDownloads } = await import('@/lib/authenticatedMedia');
+      await saveBlobToNativeDownloads(blob, outName, 'application/octet-stream');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
+  getAdminSecurityWebhook: () =>
+    apiRequest<AdminWebhookSettings>('/admin/security/webhook'),
+  updateAdminSecurityWebhook: (body: UpdateAdminWebhookRequest) =>
+    apiRequest<AdminWebhookSettings>('/admin/security/webhook', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  testAdminSecurityWebhook: () =>
+    apiRequest<{ ok: boolean; message?: string }>('/admin/security/webhook/test', {
+      method: 'POST',
+    }),
 };

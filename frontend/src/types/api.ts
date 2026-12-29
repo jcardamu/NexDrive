@@ -225,6 +225,36 @@ export type OfficeCallbackResponse = components['schemas']['OfficeCallbackRespon
 export type OfficeForceSaveResponse = components['schemas']['OfficeForceSaveResponse'];
 export type PutNodeContentRequest = components['schemas']['PutNodeContentRequest'];
 
+// Phase 8: Tags, Comments, Activity, Storage Analytics, Archives, Remote Fetch,
+// EXIF, Folder Rules, Notifications, App Passwords, Passkeys, Vault & Admin
+export type Tag = components['schemas']['Tag'];
+export type CreateTagRequest = components['schemas']['CreateTagRequest'];
+export type NodeComment = components['schemas']['NodeComment'];
+export type CreateCommentRequest = components['schemas']['CreateCommentRequest'];
+export type NodeActivityItem = components['schemas']['NodeActivityItem'];
+export type StorageCategoryStat = components['schemas']['StorageCategoryStat'];
+export type DuplicateGroup = components['schemas']['DuplicateGroup'];
+export type StorageAnalyticsResponse = components['schemas']['StorageAnalyticsResponse'];
+export type ArchiveEntry = components['schemas']['ArchiveEntry'];
+export type ArchiveContentsResponse = components['schemas']['ArchiveContentsResponse'];
+export type RemoteFetchRequest = components['schemas']['RemoteFetchRequest'];
+export type ExifMetadataResponse = components['schemas']['ExifMetadataResponse'];
+export type FolderRule = components['schemas']['FolderRule'];
+export type CreateFolderRuleRequest = components['schemas']['CreateFolderRuleRequest'];
+export type NotificationItem = components['schemas']['NotificationItem'];
+export type AppPassword = components['schemas']['AppPassword'];
+export type CreateAppPasswordRequest = components['schemas']['CreateAppPasswordRequest'];
+export type CreateAppPasswordResponse = components['schemas']['CreateAppPasswordResponse'];
+export type WebAuthnCredentialInfo = components['schemas']['WebAuthnCredentialInfo'];
+export type VaultStatusResponse = components['schemas']['VaultStatusResponse'];
+export type VaultSetupRequest = components['schemas']['VaultSetupRequest'];
+export type VaultUnlockRequest = components['schemas']['VaultUnlockRequest'];
+export type VaultUnlockResponse = components['schemas']['VaultUnlockResponse'];
+export type ToggleVaultRequest = components['schemas']['ToggleVaultRequest'];
+export type AdminSystemMetrics = components['schemas']['AdminSystemMetrics'];
+export type AdminWebhookSettings = components['schemas']['AdminWebhookSettings'];
+export type UpdateAdminWebhookRequest = components['schemas']['UpdateAdminWebhookRequest'];
+
 export interface JobResultJson {
   output_node_id?: string;
   output_node_ids?: string[];
