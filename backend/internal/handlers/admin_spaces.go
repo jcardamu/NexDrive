@@ -34,7 +34,9 @@ func (h *Handler) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled, created_at, updated_at
+		SELECT id, email, name, role, is_active, storage_quota_bytes, storage_used_bytes, totp_enabled,
+		       (SELECT MAX(created_at) FROM user_sessions WHERE user_id = users.id) AS last_login_at,
+		       created_at, updated_at
 		FROM users
 		WHERE ($1 = '' OR email ILIKE '%' || $2 || '%' ESCAPE '\' OR name ILIKE '%' || $2 || '%' ESCAPE '\')
 		ORDER BY created_at DESC
@@ -49,7 +51,7 @@ func (h *Handler) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	items := make([]models.User, 0)
 	for rows.Next() {
 		var u models.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.TOTPEnabled, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.TOTPEnabled, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to scan user")
 			return
 		}

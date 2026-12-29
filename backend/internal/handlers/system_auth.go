@@ -896,6 +896,27 @@ func (h *Handler) issueTokensTxWithOpts(
 	}
 
 	if isNewSession {
+		// Revoke superseded active sessions from the exact same client/browser/IP on fresh login
+		// so repeated logins from the same device do not accumulate duplicate active sessions.
+		if _, err := tx.Exec(ctx, `
+			WITH revoked AS (
+				UPDATE user_sessions
+				SET revoked_at = NOW()
+				WHERE user_id = $1
+				  AND client_type = $2
+				  AND user_agent = $3
+				  AND ip_address = $4
+				  AND revoked_at IS NULL
+				RETURNING id
+			)
+			UPDATE refresh_tokens
+			SET revoked_at = NOW()
+			WHERE session_id IN (SELECT id FROM revoked)
+			  AND revoked_at IS NULL
+		`, user.ID, clientType, ua, ip); err != nil {
+			return models.AuthResponse{}, err
+		}
+
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO user_sessions (
 				id, user_id, family_id, refresh_token_hash, ip_address, user_agent,

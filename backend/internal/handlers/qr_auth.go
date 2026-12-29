@@ -323,9 +323,6 @@ func (h *Handler) PostQRInit(w http.ResponseWriter, r *http.Request) {
 	}
 	qrPayload := fmt.Sprintf("nexdrive-qr://login?c=%s&s=%s", challengeID, serverOrigin)
 
-	h.auditLog(r.Context(), r, security.SeverityInfo, security.EventQRInit, nil, "qr:"+challengeHash[:16], map[string]any{
-		"ip": ip,
-	})
 	models.WriteJSON(w, http.StatusOK, models.QRInitResponse{
 		ChallengeID: challengeID,
 		QRPayload:   qrPayload,
