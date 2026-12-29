@@ -242,6 +242,7 @@ func (h *Handler) Router() http.Handler {
 				r.Get("/stats", h.GetAdminStats)
 
 				r.Get("/jobs", h.ListAdminJobs)
+				r.Delete("/jobs/completed", h.ClearCompletedAdminJobs)
 				r.Post("/jobs/{id}/retry", h.RetryAdminJob)
 				r.Get("/system-metrics", h.GetAdminSystemMetrics)
 				r.Post("/backup", h.PostAdminBackup)
@@ -332,6 +333,7 @@ func (h *Handler) Router() http.Handler {
 			// Background jobs & processors
 			r.Get("/jobs/processors", h.ListJobProcessors)
 			r.Get("/jobs", h.ListJobs)
+			r.Delete("/jobs/completed", h.ClearCompletedUserJobs)
 			r.Post("/jobs", h.CreateJob)
 			r.Get("/jobs/{id}", h.GetJob)
 			r.Delete("/jobs/{id}", h.CancelJob)

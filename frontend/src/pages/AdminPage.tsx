@@ -51,15 +51,95 @@ function formatUptime(totalSeconds: number): string {
   return `${mins}m ${s % 60}s`;
 }
 
+const POSITIVE_SERVICE_STATUSES = new Set([
+  'ok',
+  'ready',
+  'healthy',
+  'online',
+  'connected',
+  'active',
+  'configured',
+  'enabled',
+  'up',
+]);
+
+function isPositiveStatus(status: string | undefined): boolean {
+  return POSITIVE_SERVICE_STATUSES.has((status || '').toLowerCase());
+}
+
+function getJobStatusLabel(status: string): string {
+  switch (status) {
+    case 'completed':
+      return 'Completada';
+    case 'failed':
+      return 'Fallida';
+    case 'running':
+      return 'En curso';
+    case 'queued':
+      return 'En cola';
+    case 'cancelled':
+      return 'Cancelada';
+    default:
+      return status;
+  }
+}
+
 function statusPillClass(status: string | undefined): string {
   const s = (status || '').toLowerCase();
-  if (s === 'ok' || s === 'ready' || s === 'healthy' || s === 'online' || s === 'connected') {
+  if (POSITIVE_SERVICE_STATUSES.has(s) || s === 'lista' || s === 'activo' || s === 'configurado') {
     return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400';
   }
-  if (s === 'disabled' || s === 'none' || s === 'sleeping' || s === 'off') {
+  if (s === 'sleeping' || s === 'suspendida') {
+    return 'bg-sky-500/15 text-sky-600 dark:text-sky-400';
+  }
+  if (
+    s === 'disabled' ||
+    s === 'none' ||
+    s === 'off' ||
+    s === 'inactive' ||
+    s === 'inactivo' ||
+    s === 'desactivado' ||
+    s === 'desactivada' ||
+    s === 'unavailable'
+  ) {
     return 'bg-muted text-muted-foreground';
   }
   return 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+}
+
+function getServiceBadgeInfo(
+  service: 'PostgreSQL' | 'Redis' | 'Collabora' | 'Gotenberg' | 'ClamAV' | 'OCR',
+  status: string | undefined
+): { label: string; cls: string } {
+  const s = (status || '').toLowerCase();
+  if (service === 'PostgreSQL' || service === 'Redis') {
+    const active = isPositiveStatus(s);
+    return {
+      label: active ? 'Activo' : 'Inactivo',
+      cls: statusPillClass(active ? 'activo' : 'inactivo'),
+    };
+  }
+  if (service === 'Collabora') {
+    if (s === 'ready' || s === 'ok' || s === 'online' || s === 'active') {
+      return { label: 'Lista', cls: statusPillClass('lista') };
+    }
+    if (s === 'sleeping' || s === 'suspended') {
+      return { label: 'Suspendida', cls: statusPillClass('suspendida') };
+    }
+    return { label: 'Desactivada', cls: statusPillClass('desactivada') };
+  }
+  if (service === 'Gotenberg') {
+    const configured = isPositiveStatus(s);
+    return {
+      label: configured ? 'Configurado' : 'Inactivo',
+      cls: statusPillClass(configured ? 'configurado' : 'inactivo'),
+    };
+  }
+  const active = isPositiveStatus(s);
+  return {
+    label: active ? 'Activo' : 'Desactivado',
+    cls: statusPillClass(active ? 'activo' : 'desactivado'),
+  };
 }
 
 export const AdminPage: React.FC = () => {
@@ -71,6 +151,7 @@ export const AdminPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'overview' | 'security' | 'system'>('overview');
   const [jobStatusFilter, setJobStatusFilter] = useState('');
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [clearingAdminJobs, setClearingAdminJobs] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [createUserOpen, setCreateUserOpen] = useState(false);
@@ -320,6 +401,8 @@ export const AdminPage: React.FC = () => {
       await api.retryAdminJob(jobId);
       toast.success('Trabajo reencolado para reintento');
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-metrics'] }),
         queryClient.invalidateQueries({ queryKey: ['admin', 'jobs'] }),
         queryClient.invalidateQueries({ queryKey: ['admin', 'system-metrics'] }),
       ]);
@@ -327,6 +410,31 @@ export const AdminPage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : 'No se pudo reintentar el trabajo');
     } finally {
       setRetryingJobId(null);
+    }
+  };
+
+  const handleClearAdminCompletedJobs = async () => {
+    setClearingAdminJobs(true);
+    try {
+      const res = await api.clearAdminCompletedJobs();
+      const deleted = res?.deleted ?? 0;
+      toast.success(
+        deleted === 1
+          ? '1 tarea completada eliminada'
+          : `${deleted} tareas completadas eliminadas`
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-metrics'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin', 'system-metrics'] }),
+      ]);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudieron limpiar las tareas completadas'
+      );
+    } finally {
+      setClearingAdminJobs(false);
     }
   };
 
@@ -522,8 +630,10 @@ export const AdminPage: React.FC = () => {
                     <span>Base de datos</span>
                     <Database className="w-4 h-4 text-indigo-500" />
                   </div>
-                  <p className="text-lg font-bold capitalize">
-                    {metrics?.db_status || '—'}
+                  <p className="text-lg font-bold">
+                    {metrics
+                      ? getServiceBadgeInfo('PostgreSQL', metrics.db_status).label
+                      : '—'}
                   </p>
                   <p className="text-[11px] text-muted-foreground">
                     {metrics ? `${metrics.db_connections} conexiones activas` : '—'}
@@ -535,8 +645,10 @@ export const AdminPage: React.FC = () => {
                     <span>Redis</span>
                     <Server className="w-4 h-4 text-emerald-500" />
                   </div>
-                  <p className="text-lg font-bold capitalize">
-                    {metrics?.redis_status || '—'}
+                  <p className="text-lg font-bold">
+                    {metrics
+                      ? getServiceBadgeInfo('Redis', metrics.redis_status).label
+                      : '—'}
                   </p>
                   <p className="text-[11px] text-muted-foreground">
                     {metrics && metrics.redis_memory_bytes > 0
@@ -586,23 +698,37 @@ export const AdminPage: React.FC = () => {
               {metrics && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="text-muted-foreground font-medium mr-1">Servicios:</span>
-                  {[
-                    { label: 'PostgreSQL', status: metrics.db_status },
-                    { label: 'Redis', status: metrics.redis_status },
-                    { label: 'ClamAV', status: metrics.clamav_status },
-                    { label: 'Gotenberg', status: metrics.gotenberg_status },
-                    { label: 'OCR', status: metrics.ocr_status },
-                  ].map((svc) => (
-                    <span
-                      key={svc.label}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${statusPillClass(
-                        svc.status
-                      )}`}
-                    >
-                      <span>{svc.label}:</span>
-                      <span className="capitalize">{svc.status || 'desconocido'}</span>
-                    </span>
-                  ))}
+                  {(
+                    [
+                      { name: 'PostgreSQL', status: metrics.db_status },
+                      { name: 'Redis', status: metrics.redis_status },
+                      {
+                        name: 'Collabora',
+                        status:
+                          officeStatus?.status ??
+                          (capabilities.officeEnabled
+                            ? capabilities.officeReady
+                              ? 'ready'
+                              : 'sleeping'
+                            : 'disabled'),
+                      },
+                      { name: 'Gotenberg', status: metrics.gotenberg_status },
+                      { name: 'ClamAV', status: metrics.clamav_status },
+                      { name: 'OCR', status: metrics.ocr_status },
+                    ] as const
+                  ).map((svc) => {
+                    const info = getServiceBadgeInfo(svc.name, svc.status);
+                    return (
+                      <span
+                        key={svc.name}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${info.cls}`}
+                      >
+                        <span>
+                          {svc.name}: {info.label}
+                        </span>
+                      </span>
+                    );
+                  })}
                 </div>
               )}
 
@@ -612,19 +738,35 @@ export const AdminPage: React.FC = () => {
                   <h2 className="font-semibold text-base flex items-center gap-2">
                     <Activity className="w-4 h-4 text-primary" /> Cola de tareas
                   </h2>
-                  <select
-                    value={jobStatusFilter}
-                    onChange={(e) => setJobStatusFilter(e.target.value)}
-                    aria-label="Filtrar trabajos por estado"
-                    className="px-3 py-1.5 rounded-xl border bg-background text-xs"
-                  >
-                    <option value="">Todos los estados</option>
-                    <option value="queued">En cola</option>
-                    <option value="running">Ejecutándose</option>
-                    <option value="completed">Completados</option>
-                    <option value="failed">Fallidos</option>
-                    <option value="cancelled">Cancelados</option>
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="admin-clear-completed-jobs"
+                      disabled={clearingAdminJobs}
+                      onClick={() => void handleClearAdminCompletedJobs()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium hover:bg-accent disabled:opacity-50"
+                    >
+                      {clearingAdminJobs ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      Limpiar completadas
+                    </button>
+                    <select
+                      value={jobStatusFilter}
+                      onChange={(e) => setJobStatusFilter(e.target.value)}
+                      aria-label="Filtrar trabajos por estado"
+                      className="px-3 py-1.5 rounded-xl border bg-background text-xs"
+                    >
+                      <option value="">Todos los estados</option>
+                      <option value="queued">En cola</option>
+                      <option value="running">En curso</option>
+                      <option value="completed">Completada</option>
+                      <option value="failed">Fallida</option>
+                      <option value="cancelled">Cancelada</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -653,69 +795,102 @@ export const AdminPage: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        adminJobs.map((job) => (
-                          <tr key={job.id} className="hover:bg-accent/30">
-                            <td className="px-4 py-3 font-medium">
-                              {getJobTypeLabel(job.type)}
-                              <p className="font-mono text-[10px] text-muted-foreground">
-                                {job.id.slice(0, 8)}
-                              </p>
-                            </td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                                  job.status === 'completed'
-                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                    : job.status === 'failed'
-                                      ? 'bg-destructive/15 text-destructive'
-                                      : job.status === 'running'
-                                        ? 'bg-primary/15 text-primary'
-                                        : 'bg-muted text-muted-foreground'
-                                }`}
-                              >
-                                {job.status === 'completed' && <CheckCircle2 className="w-3 h-3" />}
-                                {job.status === 'failed' && <XCircle className="w-3 h-3" />}
-                                {job.status === 'running' && (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
+                        adminJobs.map((job) => {
+                          const detailText =
+                            job.detail_summary ||
+                            (job.output_node_name ? `Salida: ${job.output_node_name}` : '');
+                          return (
+                            <tr key={job.id} className="hover:bg-accent/30">
+                              <td className="px-4 py-3 font-medium">
+                                {job.input_node_name ? (
+                                  <>
+                                    <p className="truncate max-w-[260px]">
+                                      {job.input_node_name}
+                                      {job.target_format
+                                        ? ` → ${job.target_format.toUpperCase()}`
+                                        : ''}
+                                    </p>
+                                    <p className="text-[10px] font-normal text-muted-foreground">
+                                      {getJobTypeLabel(job.type)} · {job.id.slice(0, 8)}
+                                    </p>
+                                  </>
+                                ) : (
+                                  <>
+                                    {getJobTypeLabel(job.type)}
+                                    <p className="font-mono text-[10px] text-muted-foreground">
+                                      {job.id.slice(0, 8)}
+                                    </p>
+                                  </>
                                 )}
-                                {job.status === 'cancelled' && <Ban className="w-3 h-3" />}
-                                {job.status}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 tabular-nums">{job.progress ?? 0}%</td>
-                            <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
-                              {formatRelativeDate(job.updated_at)}
-                            </td>
-                            <td className="px-4 py-3 max-w-[260px]">
-                              {job.error ? (
-                                <p className="text-destructive truncate" title={job.error}>
-                                  {job.error}
-                                </p>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              {job.status === 'failed' ? (
-                                <button
-                                  type="button"
-                                  disabled={retryingJobId === job.id}
-                                  onClick={() => void handleRetryJob(job.id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors disabled:opacity-50"
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                    job.status === 'completed'
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                      : job.status === 'failed'
+                                        ? 'bg-destructive/15 text-destructive'
+                                        : job.status === 'running'
+                                          ? 'bg-primary/15 text-primary'
+                                          : 'bg-muted text-muted-foreground'
+                                  }`}
                                 >
-                                  {retryingJobId === job.id ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <RotateCw className="w-3 h-3" />
+                                  {job.status === 'completed' && (
+                                    <CheckCircle2 className="w-3 h-3" />
                                   )}
-                                  Reintentar
-                                </button>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
+                                  {job.status === 'failed' && <XCircle className="w-3 h-3" />}
+                                  {job.status === 'running' && (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  )}
+                                  {job.status === 'cancelled' && <Ban className="w-3 h-3" />}
+                                  {getJobStatusLabel(job.status)}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 tabular-nums">{job.progress ?? 0}%</td>
+                              <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                                {formatRelativeDate(job.updated_at)}
+                              </td>
+                              <td className="px-4 py-3 max-w-[260px]">
+                                {job.status === 'failed' ? (
+                                  <p
+                                    className="text-destructive truncate"
+                                    title={job.error || undefined}
+                                  >
+                                    {job.error || '—'}
+                                  </p>
+                                ) : detailText ? (
+                                  <p
+                                    className="text-muted-foreground truncate"
+                                    title={detailText}
+                                  >
+                                    {detailText}
+                                  </p>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                {job.status === 'failed' ? (
+                                  <button
+                                    type="button"
+                                    disabled={retryingJobId === job.id}
+                                    onClick={() => void handleRetryJob(job.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors disabled:opacity-50"
+                                  >
+                                    {retryingJobId === job.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <RotateCw className="w-3 h-3" />
+                                    )}
+                                    Reintentar
+                                  </button>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

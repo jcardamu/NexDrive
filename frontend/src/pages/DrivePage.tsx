@@ -68,6 +68,21 @@ export const DrivePage: React.FC<DrivePageProps> = ({ view }) => {
   const effectiveFolderId = view === 'files' ? folderId : null;
   const defaultTargetSpaceId = effectiveSpaceId ?? personalSpace?.id ?? null;
 
+  const diagramFolderLabel = (() => {
+    if (effectiveSpaceId && effectiveFolderId) {
+      const cached = queryClient.getQueriesData<{
+        pages?: Array<{ breadcrumbs?: Array<{ id: string; name: string }> }>;
+      }>({ queryKey: ['nodes', 'files', effectiveSpaceId, effectiveFolderId] });
+      for (const [, data] of cached) {
+        const crumbs = data?.pages?.[0]?.breadcrumbs;
+        if (crumbs && crumbs.length > 0) {
+          return crumbs[crumbs.length - 1].name;
+        }
+      }
+    }
+    return activeSpace?.type === 'shared' ? activeSpace.name : 'Mi Unidad';
+  })();
+
   // Keep mobile store synchronized with the currently viewed space/folder so
   // DocumentScannerModal and ShareIntentHandler default to the right destination.
   useEffect(() => {
@@ -233,6 +248,7 @@ export const DrivePage: React.FC<DrivePageProps> = ({ view }) => {
                 onClose={() => setDiagramOpen(false)}
                 spaceId={defaultTargetSpaceId}
                 parentId={effectiveSpaceId ? effectiveFolderId : null}
+                folderLabel={diagramFolderLabel}
               />
             )}
             {remoteFetchOpen && (

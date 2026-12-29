@@ -260,6 +260,28 @@ func parseSearchQuery(raw string) parsedSearchQuery {
 // 2. Batch Node Metadata Enrichment (ParentPath + Tags, zero N+1)
 // ---------------------------------------------------------------------------
 
+func normalizeSpaceDisplayName(name string) string {
+	if strings.EqualFold(strings.TrimSpace(name), "My Drive") {
+		return "Mi Unidad"
+	}
+	return name
+}
+
+func formatNodeParentPath(spaceName, parentPath string, hasParent bool) string {
+	spName := normalizeSpaceDisplayName(spaceName)
+	if hasParent {
+		switch {
+		case spName != "" && parentPath != "":
+			return spName + " / " + parentPath
+		case parentPath != "":
+			return parentPath
+		default:
+			return spName
+		}
+	}
+	return spName
+}
+
 func (h *Handler) enrichNodesMetadata(ctx context.Context, userID uuid.UUID, items []models.Node) {
 	if len(items) == 0 || h.Pool == nil {
 		return
@@ -288,7 +310,7 @@ func (h *Handler) enrichNodesMetadata(ctx context.Context, userID uuid.UUID, ite
 				var id uuid.UUID
 				var name string
 				if err := rows.Scan(&id, &name); err == nil {
-					spaceNames[id] = name
+					spaceNames[id] = normalizeSpaceDisplayName(name)
 				}
 			}
 			rows.Close()
@@ -349,20 +371,11 @@ func (h *Handler) enrichNodesMetadata(ctx context.Context, userID uuid.UUID, ite
 	}
 
 	for i := range items {
-		spName := spaceNames[items[i].SpaceID]
+		pPath := ""
 		if items[i].ParentID != nil {
-			pPath := parentPaths[*items[i].ParentID]
-			switch {
-			case spName != "" && pPath != "":
-				items[i].ParentPath = spName + " / " + pPath
-			case pPath != "":
-				items[i].ParentPath = pPath
-			default:
-				items[i].ParentPath = spName
-			}
-		} else {
-			items[i].ParentPath = spName
+			pPath = parentPaths[*items[i].ParentID]
 		}
+		items[i].ParentPath = formatNodeParentPath(spaceNames[items[i].SpaceID], pPath, items[i].ParentID != nil)
 		if tgs, ok := tagsByNode[items[i].ID]; ok {
 			items[i].Tags = tgs
 		}
@@ -740,16 +753,27 @@ func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Totals & trash bytes
+	// Reconciled storage totals: active files, trash, vault, and historical versions.
 	_ = h.Pool.QueryRow(r.Context(), `
 		SELECT
-			COALESCE(SUM(CASE WHEN trashed_at IS NULL AND is_folder = FALSE THEN size_bytes ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN trashed_at IS NULL AND is_folder = FALSE AND is_vault = FALSE THEN size_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN trashed_at IS NOT NULL AND is_folder = FALSE THEN size_bytes ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN trashed_at IS NULL AND is_folder = FALSE AND is_vault = TRUE THEN size_bytes ELSE 0 END), 0),
 			COUNT(*) FILTER (WHERE trashed_at IS NULL AND is_folder = FALSE AND is_vault = FALSE),
 			COUNT(*) FILTER (WHERE trashed_at IS NULL AND is_folder = TRUE AND is_vault = FALSE)
 		FROM nodes
 		WHERE space_id = ANY($1)
-	`, spaceIDs).Scan(&resp.TotalUsedBytes, &resp.TrashBytes, &resp.FileCount, &resp.FolderCount)
+	`, spaceIDs).Scan(&resp.ActiveFilesBytes, &resp.TrashBytes, &resp.VaultBytes, &resp.FileCount, &resp.FolderCount)
+
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COALESCE(SUM(nv.size_bytes), 0)
+		FROM node_versions nv
+		JOIN nodes n ON n.id = nv.node_id
+		WHERE n.space_id = ANY($1)
+		  AND nv.id <> COALESCE(n.current_version_id, '00000000-0000-0000-0000-000000000000'::uuid)
+	`, spaceIDs).Scan(&resp.VersionsBytes)
+
+	resp.TotalUsedBytes = resp.ActiveFilesBytes + resp.VersionsBytes + resp.TrashBytes + resp.VaultBytes
 
 	// Category breakdown
 	catRows, err := h.Pool.Query(r.Context(), `

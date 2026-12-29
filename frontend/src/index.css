@@ -74,3 +74,34 @@
 ::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--muted-foreground) / 0.45);
 }
+
+/* Crisp Markdown task-list checkboxes in light and dark modes */
+.prose input[type="checkbox"],
+input[type="checkbox"][data-task],
+li.task-list-item input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  border: 1.5px solid hsl(var(--muted-foreground) / 0.55);
+  border-radius: 0.25rem;
+  background-color: hsl(var(--background));
+  vertical-align: middle;
+  margin-right: 0.45rem;
+  cursor: default;
+  opacity: 1;
+}
+
+.prose input[type="checkbox"]:checked,
+input[type="checkbox"][data-task]:checked,
+li.task-list-item input[type="checkbox"]:checked {
+  background-color: hsl(var(--primary));
+  border-color: hsl(var(--primary));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5L6.5 11.5L12.5 4.5'/%3E%3C/svg%3E");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 0.72rem 0.72rem;
+  opacity: 1;
+}

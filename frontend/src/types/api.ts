@@ -118,7 +118,12 @@ export type UpdatePublicLinkRequest = components['schemas']['UpdatePublicLinkReq
 export type PublicLinkInfo = components['schemas']['PublicLinkInfo'];
 export type PublicVerifyRequest = components['schemas']['PublicVerifyRequest'];
 export type PublicVerifyResponse = components['schemas']['PublicVerifyResponse'];
-export type BackgroundJob = components['schemas']['BackgroundJob'];
+export type BackgroundJob = components['schemas']['BackgroundJob'] & {
+  input_node_name?: string;
+  output_node_name?: string;
+  target_format?: string;
+  detail_summary?: string;
+};
 export type CreateJobRequest = components['schemas']['CreateJobRequest'];
 export type ProcessorDescriptor = components['schemas']['ProcessorDescriptor'];
 export type UserSignature = components['schemas']['UserSignature'];
@@ -234,7 +239,11 @@ export type CreateCommentRequest = components['schemas']['CreateCommentRequest']
 export type NodeActivityItem = components['schemas']['NodeActivityItem'];
 export type StorageCategoryStat = components['schemas']['StorageCategoryStat'];
 export type DuplicateGroup = components['schemas']['DuplicateGroup'];
-export type StorageAnalyticsResponse = components['schemas']['StorageAnalyticsResponse'];
+export type StorageAnalyticsResponse = components['schemas']['StorageAnalyticsResponse'] & {
+  active_files_bytes?: number;
+  versions_bytes?: number;
+  vault_bytes?: number;
+};
 export type ArchiveEntry = components['schemas']['ArchiveEntry'];
 export type ArchiveContentsResponse = components['schemas']['ArchiveContentsResponse'];
 export type RemoteFetchRequest = components['schemas']['RemoteFetchRequest'];
