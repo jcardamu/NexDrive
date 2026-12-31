@@ -1094,14 +1094,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  transferPreflight: (payload: TransferPreflightRequest) =>
+  transferPreflight: (payload: TransferPreflightRequest, vaultToken?: string) =>
     apiRequest<TransferPreflightResponse>('/nodes/transfer/preflight', {
       method: 'POST',
+      headers: vaultToken ? { 'X-Vault-Token': vaultToken } : undefined,
       body: JSON.stringify(payload),
     }),
-  transferExecute: (payload: TransferExecuteRequest) =>
+  transferExecute: (payload: TransferExecuteRequest, vaultToken?: string) =>
     apiRequest<TransferExecuteResponse>('/nodes/transfer/execute', {
       method: 'POST',
+      headers: vaultToken ? { 'X-Vault-Token': vaultToken } : undefined,
       body: JSON.stringify(payload),
     }),
   restoreTrashedNode: (id: string) =>

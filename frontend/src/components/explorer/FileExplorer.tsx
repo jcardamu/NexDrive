@@ -634,6 +634,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         }
         if (
           opts?.fromCutClipboard &&
+          res.summary.succeeded > 0 &&
           res.summary.failed < payload.node_ids.length
         ) {
           clearClipboard();
@@ -722,7 +723,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           preflight.same_folder_no_ops.length > 0 &&
           preflight.same_folder_no_ops.length >= nodeIds.length
         ) {
-          toast.info('Los elementos ya están en esta carpeta');
+          toast.info(
+            nodeIds.length === 1
+              ? 'El elemento ya está en esta carpeta'
+              : 'Los elementos ya están en esta carpeta'
+          );
           return;
         }
 
@@ -848,7 +853,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         Boolean(extractNode) ||
         Boolean(archivePreviewNode) ||
         Boolean(rulesFolder) ||
-        Boolean(templateNode)
+        Boolean(templateNode) ||
+        Boolean(document.querySelector('[role="dialog"]'))
       ) {
         return;
       }

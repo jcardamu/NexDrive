@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -358,10 +359,11 @@ func (m transferNodeMeta) toConflictMeta() models.TransferConflictNodeMeta {
 
 type transferPlanContext struct {
 	Operation        string
-	TargetSpaceID    uuid.UUID
-	TargetParentID   *uuid.UUID
-	TargetFolderName string
-	TargetSpaceOwner uuid.UUID
+	TargetSpaceID       uuid.UUID
+	TargetParentID      *uuid.UUID
+	TargetParentIsVault bool
+	TargetFolderName    string
+	TargetSpaceOwner    uuid.UUID
 	Sources          []transferNodeMeta
 	SourceSpaceOwner map[uuid.UUID]uuid.UUID
 	InvolvedSpaces   []uuid.UUID
@@ -465,6 +467,7 @@ type transferExecState struct {
 	actorID        uuid.UUID
 	dstSpaceID     uuid.UUID
 	dstSpaceOwner  uuid.UUID
+	dstRootIsVault bool
 	srcSpaceOwners map[uuid.UUID]uuid.UUID
 	resolutions    map[string]string
 	defaultRes     string
@@ -642,6 +645,7 @@ func (h *Handler) TransferExecute(w http.ResponseWriter, r *http.Request) {
 		actorID:        u.ID,
 		dstSpaceID:     plan.TargetSpaceID,
 		dstSpaceOwner:  plan.TargetSpaceOwner,
+		dstRootIsVault: plan.TargetParentIsVault,
 		srcSpaceOwners: plan.SourceSpaceOwner,
 		resolutions:    resolutions,
 		defaultRes:     defaultRes,
@@ -934,8 +938,9 @@ func (h *Handler) buildTransferPlan(
 	}
 
 	// 4. Vault isolation check across all source subtrees AND target parent/ancestors.
-	if !involvedVault && reqTargetParentID != nil {
+	if reqTargetParentID != nil {
 		if tv, err := nodeOrAncestorIsVault(ctx, q, *reqTargetParentID); err == nil && tv {
+			plan.TargetParentIsVault = true
 			involvedVault = true
 		}
 	}
@@ -1208,6 +1213,13 @@ func (h *Handler) executeTransferNode(
 	dstMatch, hasConflict := dstByNorm[norm]
 
 	if !hasConflict {
+		// Inside recursive folder merges, skip quarantined infected files cleanly on copy
+		// instead of aborting the entire transfer inside executeCopySubtreeTx.
+		if state.operation == "copy" && !src.IsFolder && src.ScanStatus == "infected" {
+			state.addItem(src.ID, nil, src.Name, "skipped", "Archivo en cuarentena por malware")
+			return nil
+		}
+
 		// Check intra-batch collision (another source item in the same batch already claimed this normalized name).
 		_, taken := dstUsedNames[norm]
 		targetName := src.Name
@@ -1278,6 +1290,10 @@ func (h *Handler) executeTransferNode(
 		if src.IsFolder || dstMatch.IsFolder {
 			return fmt.Errorf("replace_version no es compatible con carpetas (%q)", src.Name)
 		}
+		if state.operation == "copy" && src.ScanStatus == "infected" {
+			state.addItem(src.ID, nil, src.Name, "skipped", "Archivo en cuarentena por malware")
+			return nil
+		}
 		if err := h.executeReplaceVersionTx(ctx, tx, state, src, dstMatch); err != nil {
 			return err
 		}
@@ -1308,6 +1324,10 @@ func (h *Handler) executeReplaceVersionTx(
 	src transferNodeMeta,
 	dst transferNodeMeta,
 ) error {
+	if src.ID == dst.ID {
+		return errors.New("no se puede reemplazar un archivo consigo mismo")
+	}
+
 	// 1. Load source active version + all versions (for exact move accounting & cleanup).
 	type verRow struct {
 		id         uuid.UUID
@@ -1366,7 +1386,11 @@ func (h *Handler) executeReplaceVersionTx(
 	// Archive destination's current version blob to .versions/{dst_space_id}/{dst_id}/v{prevNum}_{prevVerID}_{dstActualName}.
 	if dstCurVerID != nil && dstCurKey != "" && h.Storage != nil {
 		archKey := storage.ArchivedVersionStorageKey(dst.SpaceID, dst.ID, *dstCurVerID, dstCurVerNum, dstActualName)
-		if mvErr := h.Storage.MoveBlob(dstCurKey, archKey); mvErr == nil {
+		if mvErr := h.Storage.MoveBlob(dstCurKey, archKey); mvErr != nil {
+			if !errors.Is(mvErr, os.ErrNotExist) {
+				return fmt.Errorf("no se pudo archivar la versión anterior de %q: %w", dstActualName, mvErr)
+			}
+		} else {
 			state.tracker.moved = append(state.tracker.moved, transferBlobMove{from: dstCurKey, to: archKey})
 			if _, err := tx.Exec(ctx, `UPDATE node_versions SET storage_key = $2 WHERE id = $1`, *dstCurVerID, archKey); err != nil {
 				return err
@@ -1613,6 +1637,20 @@ func (h *Handler) executeMoveSubtreeTx(
 		return err
 	}
 
+	if state.dstRootIsVault {
+		if _, err := tx.Exec(ctx, `
+			WITH RECURSIVE sub AS (
+				SELECT id FROM nodes WHERE id = $1
+				UNION ALL
+				SELECT c.id FROM nodes c JOIN sub s ON c.parent_id = s.id
+			)
+			UPDATE nodes SET is_vault = TRUE, updated_at = NOW()
+			WHERE id IN (SELECT id FROM sub) AND is_vault = FALSE
+		`, src.ID); err != nil {
+			return err
+		}
+	}
+
 	if h.Storage != nil {
 		if err := h.syncActiveSubtreeTracked(ctx, tx, state.tracker, src.ID); err != nil {
 			return err
@@ -1646,18 +1684,19 @@ func (h *Handler) executeCopySubtreeTx(
 		MimeType   string
 		SizeBytes  int64
 		Sha256     *string
+		IsVault    bool
 		StorageKey *string
 	}
 	rows, err := tx.Query(ctx, `
 		WITH RECURSIVE sub AS (
-			SELECT id, parent_id, name, is_folder, mime_type, size_bytes, sha256, current_version_id, 0 AS depth
+			SELECT id, parent_id, name, is_folder, mime_type, size_bytes, sha256, is_vault, current_version_id, 0 AS depth
 			FROM nodes WHERE id = $1 AND trashed_at IS NULL AND scan_status != 'infected'
 			UNION ALL
-			SELECT c.id, c.parent_id, c.name, c.is_folder, c.mime_type, c.size_bytes, c.sha256, c.current_version_id, s.depth + 1
+			SELECT c.id, c.parent_id, c.name, c.is_folder, c.mime_type, c.size_bytes, c.sha256, c.is_vault, c.current_version_id, s.depth + 1
 			FROM nodes c JOIN sub s ON c.parent_id = s.id
 			WHERE c.trashed_at IS NULL AND c.scan_status != 'infected'
 		)
-		SELECT sub.id, sub.parent_id, sub.name, sub.is_folder, sub.mime_type, sub.size_bytes, sub.sha256, nv.storage_key
+		SELECT sub.id, sub.parent_id, sub.name, sub.is_folder, sub.mime_type, sub.size_bytes, sub.sha256, sub.is_vault, nv.storage_key
 		FROM sub
 		LEFT JOIN node_versions nv ON nv.id = sub.current_version_id
 		ORDER BY sub.depth ASC
@@ -1668,7 +1707,7 @@ func (h *Handler) executeCopySubtreeTx(
 	var items []srcItem
 	for rows.Next() {
 		var it srcItem
-		if err := rows.Scan(&it.ID, &it.ParentID, &it.Name, &it.IsFolder, &it.MimeType, &it.SizeBytes, &it.Sha256, &it.StorageKey); err != nil {
+		if err := rows.Scan(&it.ID, &it.ParentID, &it.Name, &it.IsFolder, &it.MimeType, &it.SizeBytes, &it.Sha256, &it.IsVault, &it.StorageKey); err != nil {
 			rows.Close()
 			return uuid.Nil, err
 		}
@@ -1748,10 +1787,11 @@ func (h *Handler) executeCopySubtreeTx(
 			}
 		}
 
+		itemIsVault := it.IsVault || state.dstRootIsVault
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, newID, state.dstSpaceID, newParent, nodeName, it.IsFolder, it.MimeType, it.SizeBytes, it.Sha256, thumbStatus, state.actorID); err != nil {
+			INSERT INTO nodes (id, space_id, parent_id, name, is_folder, mime_type, size_bytes, sha256, thumbnail_status, is_vault, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		`, newID, state.dstSpaceID, newParent, nodeName, it.IsFolder, it.MimeType, it.SizeBytes, it.Sha256, thumbStatus, itemIsVault, state.actorID); err != nil {
 			return uuid.Nil, err
 		}
 
@@ -1899,6 +1939,9 @@ func (h *Handler) finalizeTransferPostCommit(ctx context.Context, tracker *trans
 	}
 
 	// Process sync thumbnails for replaced images <= 15 MiB.
+	// Track nodes that already emitted a richer node.updated event (with version_id and thumbnail_status=ready)
+	// so we don't emit a duplicate plain node.updated event for the same node right after.
+	thumbUpdatedNodes := make(map[uuid.UUID]struct{}, len(tracker.syncThumbs))
 	for _, st := range tracker.syncThumbs {
 		thumbReady := false
 		if h.Thumbs != nil {
@@ -1916,6 +1959,7 @@ func (h *Handler) finalizeTransferPostCommit(ctx context.Context, tracker *trans
 			_ = h.Jobs.EnqueueThumbnail(ctx, st.nodeID, st.versionID)
 		}
 		if thumbReady && h.Events != nil {
+			thumbUpdatedNodes[st.nodeID] = struct{}{}
 			isFolder := false
 			var pStr *string
 			if st.parentID != nil {
@@ -1942,6 +1986,11 @@ func (h *Handler) finalizeTransferPostCommit(ctx context.Context, tracker *trans
 	}
 
 	for _, ev := range tracker.events {
+		if ev.eventName == "node.updated" {
+			if _, already := thumbUpdatedNodes[ev.nodeID]; already {
+				continue
+			}
+		}
 		h.publishNodeEvent(ctx, ev.eventName, ev.spaceID, ev.nodeID, ev.parentID, ev.isFolder, ev.name, nil)
 	}
 }
