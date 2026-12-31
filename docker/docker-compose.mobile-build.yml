@@ -17,12 +17,20 @@ services:
     volumes:
       - ..:/workspace
       - nexdrive-gradle-cache:/gradle-cache
+      - nexdrive-android-keystore:/root/.android
       - nexdrive-frontend-node-modules:/workspace/frontend/node_modules
       - nexdrive-mobile-node-modules:/workspace/mobile/node_modules
     environment:
       GRADLE_OPTS: "-Dorg.gradle.daemon=false -Xmx3g"
+      NEXDRIVE_VERSION_CODE: "${NEXDRIVE_VERSION_CODE:-}"
+      NEXDRIVE_VERSION_NAME: "${NEXDRIVE_VERSION_NAME:-}"
+      NEXDRIVE_KEYSTORE_PATH: "${NEXDRIVE_KEYSTORE_PATH:-}"
+      NEXDRIVE_KEYSTORE_PASSWORD: "${NEXDRIVE_KEYSTORE_PASSWORD:-}"
+      NEXDRIVE_KEY_ALIAS: "${NEXDRIVE_KEY_ALIAS:-}"
+      NEXDRIVE_KEY_PASSWORD: "${NEXDRIVE_KEY_PASSWORD:-}"
 
 volumes:
   nexdrive-gradle-cache:
+  nexdrive-android-keystore:
   nexdrive-frontend-node-modules:
   nexdrive-mobile-node-modules:

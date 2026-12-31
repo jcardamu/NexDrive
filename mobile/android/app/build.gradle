@@ -1,5 +1,70 @@
 apply plugin: 'com.android.application'
 
+def resolveEnv = { String name ->
+    def val = System.getenv(name)
+    return (val != null && !val.trim().isEmpty()) ? val.trim() : null
+}
+
+def resolveVersionCode = {
+    def envCode = resolveEnv('NEXDRIVE_VERSION_CODE')
+    if (envCode != null) {
+        try {
+            def parsed = Integer.parseInt(envCode)
+            if (parsed > 0) return parsed
+        } catch (NumberFormatException ignored) {
+            logger.warn("Ignoring invalid NEXDRIVE_VERSION_CODE='${envCode}'")
+        }
+    }
+    try {
+        def proc = new ProcessBuilder('git', '-c', 'safe.directory=*', 'rev-list', '--count', 'HEAD')
+                .directory(rootProject.projectDir)
+                .redirectErrorStream(true)
+                .start()
+        def out = proc.inputStream.getText('UTF-8').trim()
+        proc.waitFor()
+        if (proc.exitValue() == 0 && out) {
+            def count = Integer.parseInt(out)
+            if (count > 1) return count
+        }
+    } catch (Exception e) {
+        logger.warn("Could not determine git commit count for versionCode: ${e.message}")
+    }
+    return 2
+}
+
+def appVersionCode = resolveVersionCode()
+def appVersionName = resolveEnv('NEXDRIVE_VERSION_NAME') ?: "1.0.${appVersionCode}"
+
+def envKeystorePath = resolveEnv('NEXDRIVE_KEYSTORE_PATH')
+def nexdriveKeystoreFile = envKeystorePath ? file(envKeystorePath) : rootProject.file('../keystore/nexdrive-debug.keystore')
+def nexdriveStorePass = resolveEnv('NEXDRIVE_KEYSTORE_PASSWORD') ?: 'nexdrive-debug'
+def nexdriveKeyAlias = resolveEnv('NEXDRIVE_KEY_ALIAS') ?: 'nexdrive'
+def nexdriveKeyPass = resolveEnv('NEXDRIVE_KEY_PASSWORD') ?: nexdriveStorePass
+
+if (!nexdriveKeystoreFile.exists()) {
+    nexdriveKeystoreFile.parentFile.mkdirs()
+    def isWindows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win')
+    def keytoolBin = new File(System.getProperty('java.home'), isWindows ? 'bin/keytool.exe' : 'bin/keytool').absolutePath
+    def keytoolProc = new ProcessBuilder(
+            keytoolBin,
+            '-genkeypair',
+            '-keystore', nexdriveKeystoreFile.absolutePath,
+            '-storepass', nexdriveStorePass,
+            '-alias', nexdriveKeyAlias,
+            '-keypass', nexdriveKeyPass,
+            '-keyalg', 'RSA',
+            '-keysize', '2048',
+            '-validity', '10000',
+            '-dname', 'CN=NexDrive Mobile,O=NexDrive,C=ES'
+    ).redirectErrorStream(true).start()
+    def keytoolOut = keytoolProc.inputStream.getText('UTF-8')
+    keytoolProc.waitFor()
+    if (keytoolProc.exitValue() != 0) {
+        throw new GradleException("Failed to generate persistent debug keystore at ${nexdriveKeystoreFile.absolutePath}:\n${keytoolOut}")
+    }
+    logger.lifecycle("Generated persistent NexDrive Android keystore at ${nexdriveKeystoreFile.absolutePath}")
+}
+
 android {
     namespace "com.nexdrive.app"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +72,8 @@ android {
         applicationId "com.nexdrive.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,7 +81,18 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        debug {
+            storeFile nexdriveKeystoreFile
+            storePassword nexdriveStorePass
+            keyAlias nexdriveKeyAlias
+            keyPassword nexdriveKeyPass
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
