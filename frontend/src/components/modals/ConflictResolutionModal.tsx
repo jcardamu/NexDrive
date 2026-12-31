@@ -21,7 +21,6 @@ import {
 } from '@/lib/transferFlow';
 import type {
   TransferConflictItem,
-  TransferNodeMeta,
   TransferPreflightResponse,
   TransferResolutionAction,
 } from '@/types/api';
@@ -51,15 +50,29 @@ function getActionLabel(
 }
 
 function getNewerSide(
-  source: TransferNodeMeta,
-  target: TransferNodeMeta,
-  conflictType: TransferConflictItem['conflict_type']
+  conflict: TransferConflictItem
 ): 'source' | 'target' | null {
-  if (conflictType !== 'file_vs_file') return null;
-  const sTime = Date.parse(source.updated_at);
-  const tTime = Date.parse(target.updated_at);
-  if (Number.isNaN(sTime) || Number.isNaN(tTime) || sTime === tTime) return null;
+  if (conflict.conflict_type !== 'file_vs_file') return null;
+  if (conflict.is_identical_content) return null;
+  const sTime = Date.parse(conflict.source_meta.updated_at);
+  const tTime = Date.parse(conflict.target_meta.updated_at);
+  if (Number.isNaN(sTime) || Number.isNaN(tTime)) return null;
+  if (Math.abs(sTime - tTime) < 1000) return null;
   return sTime > tTime ? 'source' : 'target';
+}
+
+function formatDateTimeWithSeconds(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('es-ES', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
 function hasNestedRelativePath(conflict: TransferConflictItem): boolean {
@@ -220,12 +233,18 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
             const eff = effectiveState[conflict.conflict_id];
             const isSuppressed = Boolean(eff?.suppressed);
             const selectedAction = resolutions[conflict.conflict_id];
-            const newerSide = getNewerSide(
-              conflict.source_meta,
-              conflict.target_meta,
-              conflict.conflict_type
-            );
+            const newerSide = getNewerSide(conflict);
             const showRelPath = hasNestedRelativePath(conflict);
+            const sourceFormatted = formatDateTime(conflict.source_meta.updated_at);
+            const targetFormatted = formatDateTime(conflict.target_meta.updated_at);
+            const useSeconds = newerSide !== null && sourceFormatted === targetFormatted;
+            const sourceTimestamp = useSeconds
+              ? formatDateTimeWithSeconds(conflict.source_meta.updated_at)
+              : sourceFormatted;
+            const targetTimestamp = useSeconds
+              ? formatDateTimeWithSeconds(conflict.target_meta.updated_at)
+              : targetFormatted;
+            const showExactNames = conflict.source_meta.name !== conflict.target_meta.name;
 
             return (
               <div
@@ -298,6 +317,14 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
                         </span>
                       )}
                     </div>
+                    {showExactNames && (
+                      <p
+                        className="font-mono text-[11px] text-foreground/85 truncate"
+                        title={conflict.source_meta.name}
+                      >
+                        {conflict.source_meta.name}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span>
                         {conflict.source_meta.is_folder
@@ -305,7 +332,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
                           : formatBytes(conflict.source_meta.size_bytes)}
                       </span>
                       <span title={formatRelativeDate(conflict.source_meta.updated_at)}>
-                        {formatDateTime(conflict.source_meta.updated_at)}
+                        {sourceTimestamp}
                       </span>
                     </div>
                   </div>
@@ -320,6 +347,14 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
                         </span>
                       )}
                     </div>
+                    {showExactNames && (
+                      <p
+                        className="font-mono text-[11px] text-foreground/85 truncate"
+                        title={conflict.target_meta.name}
+                      >
+                        {conflict.target_meta.name}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span>
                         {conflict.target_meta.is_folder
@@ -327,7 +362,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
                           : formatBytes(conflict.target_meta.size_bytes)}
                       </span>
                       <span title={formatRelativeDate(conflict.target_meta.updated_at)}>
-                        {formatDateTime(conflict.target_meta.updated_at)}
+                        {targetTimestamp}
                       </span>
                     </div>
                   </div>

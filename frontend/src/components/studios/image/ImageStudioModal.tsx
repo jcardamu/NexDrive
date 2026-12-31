@@ -1098,19 +1098,35 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             )}
 
             {/* Estimated Output Size Pill */}
-            <div className="rounded-xl border bg-muted/40 p-3 flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">
-                {isModified ? 'Tamaño estimado' : 'Tamaño original'}
-              </span>
-              <span className="font-semibold tabular-nums">
-                {estimating ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
-                ) : estimatedBytes !== null ? (
-                  formatBytes(estimatedBytes)
-                ) : (
-                  '—'
+            <div className="rounded-xl border bg-muted/40 p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">
+                  {isModified ? 'Tamaño estimado' : 'Tamaño original'}
+                  {isModified && targetMime === 'image/png' && (
+                    <span className="ml-1 text-[10px] text-muted-foreground/80">
+                      (sin compresión final)
+                    </span>
+                  )}
+                </span>
+                <span className="font-semibold tabular-nums">
+                  {estimating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
+                  ) : estimatedBytes !== null ? (
+                    formatBytes(estimatedBytes)
+                  ) : (
+                    '—'
+                  )}
+                </span>
+              </div>
+              {isModified &&
+                targetMime === 'image/png' &&
+                estimatedBytes !== null &&
+                node.size_bytes > 0 &&
+                estimatedBytes > node.size_bytes * 1.5 && (
+                  <p className="text-[10px] text-muted-foreground leading-snug">
+                    El servidor aplicará compresión PNG sin pérdida al guardar.
+                  </p>
                 )}
-              </span>
             </div>
           </div>
         </aside>

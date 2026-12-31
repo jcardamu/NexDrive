@@ -261,4 +261,80 @@ describe('ConflictResolutionModal', () => {
     expect(cancelBtn.disabled).toBe(true);
     expect(confirmBtn.querySelector('svg')).toBeTruthy();
   });
+
+  it('hides Más reciente badge when is_identical_content is true or timestamps tie within 1s', async () => {
+    await renderModal({
+      preflight: {
+        ...SAMPLE_PREFLIGHT,
+        conflicts: [
+          SAMPLE_PREFLIGHT.conflicts[0], // c-file has is_identical_content: true and 10-day gap
+          {
+            ...SAMPLE_PREFLIGHT.conflicts[2],
+            conflict_id: 'c-subsec',
+            parent_conflict_id: null,
+            source_meta: {
+              ...SAMPLE_PREFLIGHT.conflicts[2].source_meta,
+              updated_at: '2026-12-20T12:00:00.200Z',
+            },
+            target_meta: {
+              ...SAMPLE_PREFLIGHT.conflicts[2].target_meta,
+              updated_at: '2026-12-20T12:00:00.900Z',
+            },
+          },
+        ],
+      },
+    });
+
+    const identicalRow = document.body.querySelector('[data-conflict-id="c-file"]')!;
+    expect(identicalRow.textContent).toContain('Contenido idéntico');
+    expect(identicalRow.textContent).not.toContain('Más reciente');
+
+    const subsecRow = document.body.querySelector('[data-conflict-id="c-subsec"]')!;
+    expect(subsecRow.textContent).not.toContain('Más reciente');
+  });
+
+  it('shows seconds when newer side shares the same minute and renders exact filenames on case collision', async () => {
+    await renderModal({
+      preflight: {
+        ...SAMPLE_PREFLIGHT,
+        conflicts: [
+          {
+            conflict_id: 'c-case',
+            conflict_key: 'foto.png',
+            parent_conflict_id: null,
+            source_node_id: 'src-case',
+            target_node_id: 'tgt-case',
+            conflict_type: 'file_vs_file',
+            relative_path: 'foto.png',
+            source_meta: {
+              id: 'src-case',
+              name: 'foto.png',
+              size_bytes: 1024,
+              updated_at: '2026-12-20T12:05:45Z',
+              mime_type: 'image/png',
+              is_folder: false,
+            },
+            target_meta: {
+              id: 'tgt-case',
+              name: 'Foto.PNG',
+              size_bytes: 2048,
+              updated_at: '2026-12-20T12:05:10Z',
+              mime_type: 'image/png',
+              is_folder: false,
+            },
+            is_identical_content: false,
+            allowed_actions: ['replace_version', 'keep_both', 'skip'],
+          },
+        ],
+      },
+    });
+
+    const caseRow = document.body.querySelector('[data-conflict-id="c-case"]')!;
+    const text = caseRow.textContent ?? '';
+    expect(text).toContain('Más reciente');
+    expect(text).toContain(':45');
+    expect(text).toContain(':10');
+    expect(text).toContain('foto.png');
+    expect(text).toContain('Foto.PNG');
+  });
 });
