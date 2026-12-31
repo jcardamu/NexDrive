@@ -8,6 +8,7 @@ import {
   Camera,
   Check,
   ChevronRight,
+  ClipboardPaste,
   Copy,
   Download,
   Eye,
@@ -31,6 +32,7 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Share2,
   ShieldCheck,
   Sparkles,
@@ -78,10 +80,13 @@ import {
   useCapabilitiesStore,
 } from '@/stores/capabilitiesStore';
 import { useUploadStore } from '@/stores/uploadStore';
+import { useClipboardStore } from '@/stores/clipboardStore';
+import { extractConflictPreflight, formatTransferSummaryToast } from '@/lib/transferFlow';
 import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
 import { CreateFolderModal } from '@/components/modals/CreateFolderModal';
 import { RenameModal } from '@/components/modals/RenameModal';
 import { DestinationModal } from '@/components/modals/DestinationModal';
+import { ConflictResolutionModal } from '@/components/modals/ConflictResolutionModal';
 import type {
   BreadcrumbItem,
   DriveNode,
@@ -89,6 +94,10 @@ import type {
   ProcessorDescriptor,
   SortField,
   SortOrder,
+  TransferExecuteRequest,
+  TransferOperation,
+  TransferPreflightResponse,
+  TransferResolutionAction,
 } from '@/types/api';
 
 const ShareModal = React.lazy(() =>
@@ -201,6 +210,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   useCapabilitiesStore((s) => s.officeReady);
   const enqueue = useUploadStore((s) => s.enqueue);
   const playAudioTrack = useAudioPlayerStore((s) => s.playTrack);
+  const clipboardMode = useClipboardStore((s) => s.mode);
+  const clipboardNodes = useClipboardStore((s) => s.nodes);
+  const setClipboard = useClipboardStore((s) => s.setClipboard);
+  const clearClipboard = useClipboardStore((s) => s.clearClipboard);
+  const isCutNode = useClipboardStore((s) => s.isCutNode);
 
   const [layout, setLayout] = useState<'grid' | 'list' | 'gallery'>(() => {
     const saved = window.localStorage.getItem('nexdrive_layout');
@@ -242,6 +256,14 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     mode: 'move' | 'copy';
     nodeIds: string[];
   }>({ open: false, mode: 'move', nodeIds: [] });
+
+  const [conflictState, setConflictState] = useState<{
+    preflight: TransferPreflightResponse;
+    nodeIds: string[];
+    fromCutClipboard?: boolean;
+    clearSelection?: boolean;
+  } | null>(null);
+  const [transferSubmitting, setTransferSubmitting] = useState(false);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
@@ -553,31 +575,224 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     }
   };
 
-  const handleMoveToTarget = useCallback(
-    async (nodeIds: string[], targetSpaceId: string, targetParentId: string | null) => {
+  const showTransferBlockedToast = useCallback(
+    (blockedErrors: TransferPreflightResponse['blocked_errors']) => {
+      const vaultNotConfigured = blockedErrors.find(
+        (e) => e.code === 'VAULT_NOT_CONFIGURED'
+      );
+      if (vaultNotConfigured) {
+        toast.error(
+          vaultNotConfigured.message || 'Primero configura un PIN en tu Caja Fuerte',
+          {
+            action: {
+              label: 'Configurar PIN',
+              onClick: () => navigate('/vault'),
+            },
+          }
+        );
+        return;
+      }
+      const vaultLocked = blockedErrors.find((e) => e.code === 'VAULT_LOCKED');
+      if (vaultLocked) {
+        toast.error(
+          vaultLocked.message || 'Desbloquea tu Caja Fuerte para continuar',
+          {
+            action: {
+              label: 'Abrir Caja Fuerte',
+              onClick: () => navigate('/vault'),
+            },
+          }
+        );
+        return;
+      }
+      toast.error(
+        blockedErrors[0]?.message || 'No se puede completar la transferencia'
+      );
+    },
+    [navigate]
+  );
+
+  const invalidateAfterTransfer = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+    void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+    void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    void queryClient.invalidateQueries({ queryKey: ['storage-analytics'] });
+    void queryClient.invalidateQueries({ queryKey: ['node-versions'] });
+  }, [queryClient]);
+
+  const executeTransfer = useCallback(
+    async (
+      payload: TransferExecuteRequest,
+      opts?: { fromCutClipboard?: boolean; clearSelection?: boolean }
+    ) => {
+      setTransferSubmitting(true);
       try {
-        if (nodeIds.length === 1) {
-          await api.updateNode(nodeIds[0], {
-            space_id: targetSpaceId,
-            parent_id: targetParentId,
+        const res = await api.transferExecute(payload);
+        setConflictState(null);
+        if (payload.operation === 'move' || opts?.clearSelection) {
+          setSelectedIds(new Set());
+        }
+        if (
+          opts?.fromCutClipboard &&
+          res.summary.failed < payload.node_ids.length
+        ) {
+          clearClipboard();
+        }
+        invalidateAfterTransfer();
+        const message = formatTransferSummaryToast(res);
+        if (res.summary.succeeded === 0 && res.summary.failed > 0) {
+          toast.error(message);
+        } else if (res.summary.succeeded === 0) {
+          toast.info(message);
+        } else {
+          toast.success(message);
+        }
+      } catch (err) {
+        const refreshedPreflight = extractConflictPreflight(err);
+        if (refreshedPreflight) {
+          setConflictState({
+            preflight: refreshedPreflight,
+            nodeIds: payload.node_ids,
+            fromCutClipboard: opts?.fromCutClipboard,
+            clearSelection: opts?.clearSelection,
+          });
+          toast.info('Se detectaron nuevos conflictos. Revisa tus opciones.');
+          return;
+        }
+        if (err instanceof ApiError && err.code === 'VAULT_NOT_CONFIGURED') {
+          toast.error(err.message || 'Primero configura un PIN en tu Caja Fuerte', {
+            action: {
+              label: 'Configurar PIN',
+              onClick: () => navigate('/vault'),
+            },
+          });
+        } else if (err instanceof ApiError && err.code === 'VAULT_LOCKED') {
+          toast.error(err.message || 'Desbloquea tu Caja Fuerte para continuar', {
+            action: {
+              label: 'Abrir Caja Fuerte',
+              onClick: () => navigate('/vault'),
+            },
           });
         } else {
-          await api.batchNodes({
-            action: 'move',
+          toast.error(
+            err instanceof Error ? err.message : 'No se pudo completar la operación'
+          );
+        }
+      } finally {
+        setTransferSubmitting(false);
+      }
+    },
+    [clearClipboard, invalidateAfterTransfer, navigate]
+  );
+
+  const runTransferFlow = useCallback(
+    async (
+      operation: TransferOperation,
+      nodeIds: string[],
+      targetSpaceId: string,
+      targetParentId: string | null,
+      opts?: { fromCutClipboard?: boolean; clearSelection?: boolean }
+    ) => {
+      if (nodeIds.length === 0) return;
+      try {
+        const preflight = await api.transferPreflight({
+          operation,
+          node_ids: nodeIds,
+          target_space_id: targetSpaceId,
+          target_parent_id: targetParentId,
+        });
+
+        if (preflight.blocked_errors.length > 0) {
+          showTransferBlockedToast(preflight.blocked_errors);
+          return;
+        }
+
+        if (preflight.conflicts.length > 0) {
+          setConflictState({
+            preflight,
+            nodeIds,
+            fromCutClipboard: opts?.fromCutClipboard,
+            clearSelection: opts?.clearSelection,
+          });
+          return;
+        }
+
+        if (
+          operation === 'move' &&
+          preflight.same_folder_no_ops.length > 0 &&
+          preflight.same_folder_no_ops.length >= nodeIds.length
+        ) {
+          toast.info('Los elementos ya están en esta carpeta');
+          return;
+        }
+
+        await executeTransfer(
+          {
+            operation,
             node_ids: nodeIds,
             target_space_id: targetSpaceId,
             target_parent_id: targetParentId,
-          });
-        }
-        setSelectedIds(new Set());
-        toast.success('Elemento(s) movido(s)');
-        refreshNodes();
+            resolutions: {},
+          },
+          opts
+        );
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'No se pudo mover');
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : 'Error al comprobar conflictos de transferencia'
+        );
       }
     },
-    [refreshNodes]
+    [executeTransfer, showTransferBlockedToast]
   );
+
+  const handleCopyToClipboard = useCallback(
+    (nodes: DriveNode[]) => {
+      if (nodes.length === 0 || view === 'trash') return;
+      setClipboard('copy', nodes, spaceId ?? null, parentId ?? null);
+      toast.success(
+        nodes.length === 1
+          ? `"${nodes[0].name}" copiado al portapapeles`
+          : `${nodes.length} elementos copiados al portapapeles`
+      );
+    },
+    [parentId, setClipboard, spaceId, view]
+  );
+
+  const handleCutToClipboard = useCallback(
+    (nodes: DriveNode[]) => {
+      if (nodes.length === 0 || view === 'trash') return;
+      const writable = nodes.every(
+        (n) => n.effective_permission === 'manager' || n.effective_permission === 'editor'
+      );
+      if (!writable) {
+        toast.error('No tienes permiso para mover uno o más elementos seleccionados');
+        return;
+      }
+      setClipboard('cut', nodes, spaceId ?? null, parentId ?? null);
+      toast.success(
+        nodes.length === 1
+          ? `"${nodes[0].name}" cortado. Elige un destino para pegar`
+          : `${nodes.length} elementos cortados. Elige un destino para pegar`
+      );
+    },
+    [parentId, setClipboard, spaceId, view]
+  );
+
+  const handlePasteHere = useCallback(async () => {
+    if (!canCreateHere || !spaceId || !clipboardMode || clipboardNodes.length === 0) {
+      return;
+    }
+    const operation: TransferOperation = clipboardMode === 'cut' ? 'move' : 'copy';
+    await runTransferFlow(
+      operation,
+      clipboardNodes.map((n) => n.id),
+      spaceId,
+      parentId ?? null,
+      { fromCutClipboard: clipboardMode === 'cut' }
+    );
+  }, [canCreateHere, clipboardMode, clipboardNodes, parentId, runTransferFlow, spaceId]);
 
   const enqueueTraversedFiles = useCallback(
     (traversed: TraversedFile[]) => {
@@ -620,7 +835,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       ) {
         return;
       }
-      if (previewNode || renameNode || shareNode || createFolderOpen || destModal.open) {
+      if (
+        previewNode ||
+        renameNode ||
+        shareNode ||
+        createFolderOpen ||
+        destModal.open ||
+        Boolean(conflictState) ||
+        Boolean(pdfToolsNode) ||
+        convertModal.open ||
+        compressNodes.length > 0 ||
+        Boolean(extractNode) ||
+        Boolean(archivePreviewNode) ||
+        Boolean(rulesFolder) ||
+        Boolean(templateNode)
+      ) {
         return;
       }
 
@@ -633,6 +862,33 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         setSelectedIds(new Set(items.map((n) => n.id)));
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'c' &&
+        view !== 'trash' &&
+        selectedNodes.length > 0 &&
+        !window.getSelection()?.toString()
+      ) {
+        e.preventDefault();
+        handleCopyToClipboard(selectedNodes);
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'x' &&
+        view !== 'trash' &&
+        selectedNodes.length > 0 &&
+        !window.getSelection()?.toString()
+      ) {
+        e.preventDefault();
+        handleCutToClipboard(selectedNodes);
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'v' &&
+        view !== 'trash' &&
+        canCreateHere &&
+        clipboardNodes.length > 0
+      ) {
+        e.preventDefault();
+        void handlePasteHere();
       } else if (e.key === 'Delete' && selectedNodes.length > 0) {
         e.preventDefault();
         if (view === 'trash') {
@@ -670,7 +926,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     shareNode,
     createFolderOpen,
     destModal.open,
+    conflictState,
+    pdfToolsNode,
+    convertModal.open,
+    compressNodes.length,
+    extractNode,
+    archivePreviewNode,
+    rulesFolder,
+    templateNode,
     contextMenu,
+    canCreateHere,
+    clipboardNodes.length,
+    handleCopyToClipboard,
+    handleCutToClipboard,
+    handlePasteHere,
     handleTrashNodes,
     handlePermanentDelete,
     handleOpenNode,
@@ -921,7 +1190,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       const nodeIds = JSON.parse(raw) as string[];
       const filtered = nodeIds.filter((id) => id !== targetFolderId);
       if (filtered.length > 0) {
-        await handleMoveToTarget(filtered, spaceId, targetFolderId);
+        await runTransferFlow('move', filtered, spaceId, targetFolderId);
       }
     } catch {
       // ignore invalid drag payload
@@ -1336,6 +1605,37 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         onClick={(e) => e.stopPropagation()}
                         className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
                       >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            handleCopyToClipboard(selectedNodes);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 hover:bg-accent text-left"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Copy className="w-3.5 h-3.5" />
+                            Copiar
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">Ctrl+C</span>
+                        </button>
+                        {canWriteSelection && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              handleCutToClipboard(selectedNodes);
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-2 hover:bg-accent text-left"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Scissors className="w-3.5 h-3.5" />
+                              Cortar
+                            </span>
+                            <span className="text-[10px] text-muted-foreground">Ctrl+X</span>
+                          </button>
+                        )}
+                        <div className="border-t my-1" />
                         {canMergeSelectionImages && (
                           <button
                             type="button"
@@ -1526,6 +1826,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               {items.map((node, idx) => {
                 const isSelected = selectedIds.has(node.id);
                 const isDropTarget = node.is_folder && dropTargetId === node.id;
+                const isCut = isCutNode(node.id);
                 return (
                   <div
                     key={node.id}
@@ -1564,6 +1865,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     onContextMenu={(e) => handleItemContextMenu(e, node, idx)}
                     style={{ WebkitTouchCallout: 'none' }}
                     className={`group relative rounded-2xl border bg-card transition-all cursor-pointer overflow-hidden select-none ${
+                      isCut ? 'opacity-50' : ''
+                    } ${
                       isDropTarget
                         ? 'ring-2 ring-primary bg-primary/10 scale-[1.02]'
                         : isSelected
@@ -1655,6 +1958,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5">
               {items.map((node, idx) => {
                 const isSelected = selectedIds.has(node.id);
+                const isCut = isCutNode(node.id);
                 return (
                   <div
                     key={node.id}
@@ -1667,6 +1971,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     onDoubleClick={() => triggerOpenNode(node)}
                     onContextMenu={(e) => handleItemContextMenu(e, node, idx)}
                     className={`group relative aspect-square rounded-2xl overflow-hidden border bg-muted/30 cursor-pointer transition-all ${
+                      isCut ? 'opacity-50' : ''
+                    } ${
                       isSelected ? 'ring-2 ring-primary border-primary scale-[0.98]' : 'hover:shadow-lg'
                     }`}
                   >
@@ -1765,6 +2071,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 {items.map((node, idx) => {
                   const isSelected = selectedIds.has(node.id);
                   const isDropTarget = node.is_folder && dropTargetId === node.id;
+                  const isCut = isCutNode(node.id);
                   return (
                     <div
                       key={node.id}
@@ -1803,6 +2110,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       onContextMenu={(e) => handleItemContextMenu(e, node, idx)}
                       style={{ WebkitTouchCallout: 'none' }}
                       className={`group grid grid-cols-12 gap-3 items-center px-4 py-2.5 text-sm cursor-pointer transition-colors select-none ${
+                        isCut ? 'opacity-50' : ''
+                      } ${
                         isDropTarget
                           ? 'bg-primary/15 ring-1 ring-inset ring-primary'
                           : isSelected
@@ -2249,6 +2558,31 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     </button>
                   )}
 
+                  <div className="px-2 py-1 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        handleCopyToClipboard([target]);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border bg-muted/40 hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copiar
+                    </button>
+                    {canWrite && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          handleCutToClipboard([target]);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border bg-muted/40 hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+                      >
+                        <Scissors className="w-3.5 h-3.5" /> Cortar
+                      </button>
+                    )}
+                  </div>
+
                   {canWrite && (
                     <button
                       type="button"
@@ -2415,6 +2749,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           ) : (
             /* Workspace background context menu */
             <>
+              {canCreateHere && clipboardNodes.length > 0 && clipboardMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handlePasteHere();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left font-medium text-primary"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" /> Pegar aquí ({clipboardNodes.length})
+                  </button>
+                  <div className="border-t my-1" />
+                </>
+              )}
               {canCreateHere && (
                 <>
                   <button
@@ -2534,31 +2883,85 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         excludedNodeIds={destModal.mode === 'move' ? destModal.nodeIds : []}
         initialSpaceId={spaceId}
         onConfirm={async (targetSpaceId, targetParentId) => {
-          if (destModal.mode === 'move') {
-            await handleMoveToTarget(destModal.nodeIds, targetSpaceId, targetParentId);
-          } else {
-            try {
-              if (destModal.nodeIds.length === 1) {
-                await api.copyNode(destModal.nodeIds[0], {
-                  target_space_id: targetSpaceId,
-                  target_parent_id: targetParentId,
-                });
-              } else {
-                await api.batchNodes({
-                  action: 'copy',
-                  node_ids: destModal.nodeIds,
-                  target_space_id: targetSpaceId,
-                  target_parent_id: targetParentId,
-                });
-              }
-              toast.success('Copiado correctamente');
-              refreshNodes();
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : 'Error al copiar');
-            }
-          }
+          await runTransferFlow(
+            destModal.mode,
+            destModal.nodeIds,
+            targetSpaceId,
+            targetParentId,
+            { clearSelection: true }
+          );
         }}
       />
+
+      <ConflictResolutionModal
+        open={Boolean(conflictState)}
+        preflight={conflictState?.preflight ?? null}
+        submitting={transferSubmitting}
+        onCancel={() => {
+          if (!transferSubmitting) setConflictState(null);
+        }}
+        onConfirm={async (resolutions: Record<string, TransferResolutionAction>) => {
+          if (!conflictState) return;
+          const { preflight, nodeIds, fromCutClipboard, clearSelection } = conflictState;
+          await executeTransfer(
+            {
+              operation: preflight.operation,
+              node_ids: nodeIds,
+              target_space_id: preflight.target_space_id,
+              target_parent_id: preflight.target_parent_id,
+              resolutions,
+            },
+            { fromCutClipboard, clearSelection }
+          );
+        }}
+      />
+
+      {/* Floating Clipboard Indicator Bar */}
+      {clipboardMode && clipboardNodes.length > 0 && view !== 'trash' && (
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border bg-card/95 backdrop-blur-md shadow-xl text-xs max-w-[calc(100vw-1.5rem)] ${
+            selectedNodes.length > 0
+              ? 'bottom-[calc(8.5rem+env(safe-area-inset-bottom))] md:bottom-4'
+              : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-4'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-foreground whitespace-nowrap">
+            {clipboardMode === 'cut' ? (
+              <Scissors className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-primary shrink-0" />
+            )}
+            {clipboardNodes.length}{' '}
+            {clipboardNodes.length === 1 ? 'elemento' : 'elementos'}{' '}
+            {clipboardMode === 'cut'
+              ? clipboardNodes.length === 1
+                ? 'cortado'
+                : 'cortados'
+              : clipboardNodes.length === 1
+                ? 'copiado'
+                : 'copiados'}
+          </span>
+          {canCreateHere && (
+            <button
+              type="button"
+              disabled={transferSubmitting}
+              onClick={() => void handlePasteHere()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary text-primary-foreground font-medium hover:opacity-95 transition-opacity whitespace-nowrap disabled:opacity-50"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Pegar aquí
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={clearClipboard}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border hover:bg-accent text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+          >
+            <X className="w-3.5 h-3.5" />
+            Cancelar
+          </button>
+        </div>
+      )}
 
       <Suspense fallback={null}>
         {previewNode && (

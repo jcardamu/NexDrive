@@ -344,3 +344,125 @@ export interface SseOfficeSaveErrorEvent {
   reason?: string;
   timestamp: string;
 }
+
+// Enterprise Transfer Flow (Preflight / Execute / Conflict Resolution)
+export type TransferOperation = 'move' | 'copy';
+export type TransferResolutionAction = 'replace_version' | 'merge' | 'keep_both' | 'skip';
+export type TransferConflictType = 'file_vs_file' | 'folder_vs_folder' | 'type_mismatch';
+export type TransferExecuteAction =
+  | 'moved'
+  | 'copied'
+  | 'replaced_version'
+  | 'merged'
+  | 'renamed'
+  | 'auto_duplicated'
+  | 'no_op'
+  | 'skipped'
+  | 'failed';
+
+export interface TransferNodeMeta {
+  id: string;
+  name: string;
+  size_bytes: number;
+  updated_at: string;
+  mime_type: string;
+  sha256?: string | null;
+  is_folder: boolean;
+}
+
+export interface TransferBlockedError {
+  code: string;
+  node_id: string | null;
+  node_name: string;
+  message: string;
+}
+
+export interface TransferNoOpItem {
+  node_id: string;
+  name: string;
+  is_folder: boolean;
+}
+
+export interface TransferAutoDuplicateItem {
+  node_id: string;
+  original_name: string;
+  planned_name: string;
+  is_folder: boolean;
+}
+
+export interface TransferConflictItem {
+  conflict_id: string;
+  conflict_key: string;
+  parent_conflict_id: string | null;
+  source_node_id: string;
+  target_node_id: string;
+  conflict_type: TransferConflictType;
+  relative_path: string;
+  source_meta: TransferNodeMeta;
+  target_meta: TransferNodeMeta;
+  is_identical_content: boolean;
+  allowed_actions: TransferResolutionAction[];
+}
+
+export interface TransferPreflightRequest {
+  operation: TransferOperation;
+  node_ids: string[];
+  target_space_id: string;
+  target_parent_id: string | null;
+}
+
+export interface TransferPreflightResponse {
+  operation: TransferOperation;
+  target_space_id: string;
+  target_parent_id: string | null;
+  target_folder_name: string;
+  can_proceed: boolean;
+  total_bytes_required: number;
+  available_quota_bytes: number | null;
+  blocked_errors: TransferBlockedError[];
+  same_folder_no_ops: TransferNoOpItem[];
+  same_folder_auto_duplicates: TransferAutoDuplicateItem[];
+  conflicts: TransferConflictItem[];
+}
+
+export interface TransferExecuteRequest {
+  operation: TransferOperation;
+  node_ids: string[];
+  target_space_id: string;
+  target_parent_id: string | null;
+  default_resolution?: TransferResolutionAction | '';
+  resolutions: Record<string, TransferResolutionAction>;
+}
+
+export interface TransferExecuteSummary {
+  succeeded: number;
+  replaced_as_version: number;
+  merged: number;
+  renamed: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface TransferExecuteResultItem {
+  source_node_id: string;
+  result_node_id: string | null;
+  name: string;
+  action: TransferExecuteAction;
+  error?: string;
+}
+
+export interface TransferExecuteResponse {
+  operation: TransferOperation;
+  target_space_id: string;
+  target_parent_id: string | null;
+  summary: TransferExecuteSummary;
+  items: TransferExecuteResultItem[];
+}
+
+export interface TransferConflictErrorBody {
+  error: {
+    code: 'TRANSFER_CONFLICT';
+    message: string;
+  };
+  preflight: TransferPreflightResponse;
+}
