@@ -8,6 +8,7 @@ import {
   getEffectiveConflictState,
   summarizePlannedResolutions,
 } from '../transferFlow';
+import { formatUserJobError } from '../jobHelpers';
 import type {
   TransferConflictItem,
   TransferExecuteResponse,
@@ -277,6 +278,77 @@ describe('transferFlow helpers', () => {
     };
     expect(formatTransferSummaryToast(allFailed)).toBe(
       'No se pudo copiar ningún elemento (2 errores)'
+    );
+
+    const singleMove: TransferExecuteResponse = {
+      operation: 'move',
+      target_space_id: 'sp-1',
+      target_parent_id: null,
+      summary: {
+        succeeded: 1,
+        replaced_as_version: 0,
+        merged: 0,
+        renamed: 0,
+        skipped: 0,
+        failed: 0,
+      },
+      items: [{ source_node_id: '1', result_node_id: '1', name: 'doc.pdf', action: 'moved' }],
+    };
+    expect(formatTransferSummaryToast(singleMove)).toBe('1 elemento movido');
+
+    const singleAutoDupClean: TransferExecuteResponse = {
+      operation: 'copy',
+      target_space_id: 'sp-1',
+      target_parent_id: 'p-1',
+      summary: {
+        succeeded: 1,
+        replaced_as_version: 0,
+        merged: 0,
+        renamed: 0,
+        skipped: 0,
+        failed: 0,
+      },
+      items: [
+        { source_node_id: '1', result_node_id: '1b', name: 'a (copia).txt', action: 'auto_duplicated' },
+      ],
+    };
+    expect(formatTransferSummaryToast(singleAutoDupClean)).toBe(
+      '1 elemento copiado (duplicado automáticamente)'
+    );
+
+    const singleAutoDupLegacyRenamed: TransferExecuteResponse = {
+      ...singleAutoDupClean,
+      summary: {
+        ...singleAutoDupClean.summary,
+        renamed: 1,
+      },
+    };
+    expect(formatTransferSummaryToast(singleAutoDupLegacyRenamed)).toBe(
+      '1 elemento copiado (duplicado automáticamente)'
+    );
+  });
+
+  it('formatUserJobError sanitizes internal server errors and preserves friendly messages', () => {
+    const fallback =
+      'No se pudo procesar el archivo en el servidor. Inténtalo de nuevo más tarde.';
+
+    expect(formatUserJobError('')).toBe('');
+    expect(formatUserJobError('   ')).toBe('');
+    expect(formatUserJobError(null)).toBe('');
+    expect(formatUserJobError(undefined)).toBe('');
+
+    expect(formatUserJobError('exec: "gs": executable file not found in $PATH')).toBe(fallback);
+    expect(formatUserJobError('non-retryable job error: qpdf failed: exit status 2')).toBe(
+      fallback
+    );
+    expect(formatUserJobError('gs failed while compressing pdf')).toBe(fallback);
+    expect(formatUserJobError('ffmpeg failed with exit status 1')).toBe(fallback);
+
+    expect(formatUserJobError('El archivo está protegido con contraseña.')).toBe(
+      'El archivo está protegido con contraseña.'
+    );
+    expect(formatUserJobError('  No se pudo descargar: URL bloqueada  ')).toBe(
+      'No se pudo descargar: URL bloqueada'
     );
   });
 

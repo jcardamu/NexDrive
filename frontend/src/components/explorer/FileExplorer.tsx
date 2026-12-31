@@ -389,7 +389,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     const el = contextMenuRef.current;
     const rect = el?.getBoundingClientRect();
     const width = rect?.width || 240;
-    const height = Math.min(rect?.height || 420, window.innerHeight * 0.75);
+    const height = Math.min(rect?.height || 420, window.innerHeight - 24);
     const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - width - 12));
     // Dynamic upward flip if menu would clip past bottom edge
     const fitsBelow = contextMenu.y + height + 12 <= window.innerHeight;
@@ -2238,10 +2238,10 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               Math.max(8, Math.min(contextMenu.x, window.innerWidth - 240)),
             top:
               contextMenuPos?.top ??
-              Math.max(8, Math.min(contextMenu.y, window.innerHeight - 400)),
+              Math.max(12, Math.min(contextMenu.y, window.innerHeight - 400)),
           }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 max-h-[min(75vh,calc(100vh-24px))] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1.5 text-xs"
+          className="fixed z-50 w-60 max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-2xl py-1 text-xs"
         >
           {contextMenu.node ? (
             (() => {
@@ -2274,7 +2274,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         void handleRestoreNodes([target]);
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <RotateCcw className="w-3.5 h-3.5" /> Restaurar
                     </button>
@@ -2284,7 +2284,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         void handlePermanentDelete([target]);
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-destructive text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-destructive text-left"
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Eliminar definitivamente
                     </button>
@@ -2295,7 +2295,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               return (
                 <>
                   {/* Compact 5-icon universal action bar */}
-                  <div className="px-2 pb-1.5 mb-1 border-b flex items-center justify-between gap-1">
+                  <div className="px-2 pb-1 mb-0.5 border-b flex items-center justify-between gap-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -2304,7 +2304,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       }}
                       title="Descargar"
                       aria-label="Descargar"
-                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent text-foreground transition-colors"
+                      className="flex-1 flex items-center justify-center p-1.5 rounded-lg hover:bg-accent text-foreground transition-colors"
                     >
                       <Download className="w-4 h-4" />
                     </button>
@@ -2317,7 +2317,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       }}
                       title="Compartir"
                       aria-label="Compartir"
-                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent text-foreground transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                      className="flex-1 flex items-center justify-center p-1.5 rounded-lg hover:bg-accent text-foreground transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                     >
                       <Share2 className="w-4 h-4" />
                     </button>
@@ -2330,7 +2330,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       }}
                       title="Renombrar (F2)"
                       aria-label="Renombrar"
-                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent text-foreground transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                      className="flex-1 flex items-center justify-center p-1.5 rounded-lg hover:bg-accent text-foreground transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
@@ -2342,7 +2342,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       }}
                       title={target.is_starred ? 'Quitar destacado' : 'Destacar'}
                       aria-label={target.is_starred ? 'Quitar destacado' : 'Destacar'}
-                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-accent transition-colors"
+                      className="flex-1 flex items-center justify-center p-1.5 rounded-lg hover:bg-accent transition-colors"
                     >
                       <Star
                         className={`w-4 h-4 ${
@@ -2361,7 +2361,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       }}
                       title="Eliminar"
                       aria-label="Eliminar"
-                      className="flex-1 flex items-center justify-center p-2 rounded-lg hover:bg-destructive/15 text-destructive transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                      className="flex-1 flex items-center justify-center p-1.5 rounded-lg hover:bg-destructive/15 text-destructive transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -2373,15 +2373,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       setContextMenu(null);
                       handleOpenNode(target);
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent font-medium text-left"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent font-medium text-left"
                   >
                     <Info className="w-3.5 h-3.5" />
                     {target.is_folder ? 'Abrir carpeta' : 'Vista previa'}
                   </button>
 
                   {viewers.length > 0 && (
-                    <div className="border-t my-1 pt-1">
-                      <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                    <div className="border-t my-0.5 pt-0.5">
+                      <p className="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
                         <Puzzle className="w-3 h-3" /> Abrir con...
                       </p>
                       {viewers.map((v) => (
@@ -2409,8 +2409,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     (!target.is_folder &&
                       (target.mime_type === 'application/pdf' ||
                         target.name.toLowerCase().endsWith('.pdf')))) && (
-                    <div className="border-t my-1 pt-1">
-                      <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                    <div className="border-t my-0.5 pt-0.5">
+                      <p className="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
                         <Wrench className="w-3 h-3" /> Herramientas
                       </p>
                       {pluginActions.map((pa) => (
@@ -2549,7 +2549,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     </div>
                   )}
 
-                  <div className="border-t my-1" />
+                  <div className="border-t my-0.5" />
 
                   {!(!target.is_folder && isSupportedArchive(target)) && (
                     <button
@@ -2558,20 +2558,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         setCompressNodes([target]);
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <Archive className="w-3.5 h-3.5" /> Comprimir en ZIP / TAR.GZ
                     </button>
                   )}
 
-                  <div className="px-2 py-1 flex items-center gap-1">
+                  <div className="px-2 py-0.5 flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => {
                         setContextMenu(null);
                         handleCopyToClipboard([target]);
                       }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border bg-muted/40 hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg border bg-muted/40 hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
                     >
                       <Copy className="w-3.5 h-3.5" /> Copiar
                     </button>
@@ -2582,7 +2582,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           setContextMenu(null);
                           handleCutToClipboard([target]);
                         }}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border bg-muted/40 hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg border bg-muted/40 hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
                       >
                         <Scissors className="w-3.5 h-3.5" /> Cortar
                       </button>
@@ -2596,7 +2596,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         setDestModal({ open: true, mode: 'move', nodeIds: [target.id] });
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <FolderInput className="w-3.5 h-3.5" /> Mover a...
                     </button>
@@ -2608,7 +2608,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       setContextMenu(null);
                       setDestModal({ open: true, mode: 'copy', nodeIds: [target.id] });
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                   >
                     <Copy className="w-3.5 h-3.5" /> Copiar a...
                   </button>
@@ -2620,7 +2620,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       setSelectedIds(new Set([target.id]));
                       setDetailsOpen(true);
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                   >
                     <Info className="w-3.5 h-3.5" /> Ver detalles y versiones
                   </button>
@@ -2635,7 +2635,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           setPreviewExifOpen(true);
                           setPreviewNode(target);
                         }}
-                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                        className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                       >
                         <Camera className="w-3.5 h-3.5 text-sky-500" /> Metadatos EXIF
                       </button>
@@ -2657,7 +2657,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           );
                           toast.success(`Reproduciendo "${target.name}"`);
                         }}
-                        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                        className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                       >
                         <Headphones className="w-3.5 h-3.5 text-emerald-500" /> Reproducir en segundo plano
                       </button>
@@ -2670,14 +2670,14 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         setRulesFolder(target);
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <Wand2 className="w-3.5 h-3.5 text-violet-500" /> Reglas de automatización
                     </button>
                   )}
 
                   {/* Quick Tag Assign / Create Submenu */}
-                  <div className="border-t my-1 pt-1">
+                  <div className="border-t my-0.5 pt-0.5">
                     <button
                       type="button"
                       onClick={() => setTagMenuOpen((v) => !v)}
@@ -2744,7 +2744,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         void handleMoveToVault(target);
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <ShieldCheck className="w-3.5 h-3.5 text-amber-500" /> Mover a Caja Fuerte
                     </button>
@@ -2763,11 +2763,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       setContextMenu(null);
                       void handlePasteHere();
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left font-medium text-primary"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left font-medium text-primary"
                   >
                     <ClipboardPaste className="w-3.5 h-3.5" /> Pegar aquí ({clipboardNodes.length})
                   </button>
-                  <div className="border-t my-1" />
+                  <div className="border-t my-0.5" />
                 </>
               )}
               {canCreateHere && (
@@ -2778,7 +2778,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       setContextMenu(null);
                       setCreateFolderOpen(true);
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                   >
                     <FolderPlus className="w-3.5 h-3.5" /> Nueva carpeta
                   </button>
@@ -2789,7 +2789,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         onTriggerFileUpload();
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <Upload className="w-3.5 h-3.5" /> Subir archivos
                     </button>
@@ -2801,12 +2801,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         setContextMenu(null);
                         onTriggerFolderUpload();
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
                     >
                       <UploadCloud className="w-3.5 h-3.5" /> Subir carpeta
                     </button>
                   )}
-                  <div className="border-t my-1" />
+                  <div className="border-t my-0.5" />
                 </>
               )}
               <button
@@ -2815,7 +2815,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   setContextMenu(null);
                   refreshNodes();
                 }}
-                className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
               >
                 <RefreshCw className="w-3.5 h-3.5" /> Actualizar vista
               </button>

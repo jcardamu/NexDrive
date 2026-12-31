@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { AppShell } from '@/components/layout/AppShell';
 import { formatBytes, formatRelativeDate } from '@/lib/format';
+import { useAuthStore } from '@/stores/authStore';
 import type { DuplicateGroup, StorageAnalyticsResponse } from '@/types/api';
 
 type ExtendedStorageAnalytics = StorageAnalyticsResponse & {
@@ -44,6 +45,8 @@ const CATEGORY_META: Record<string, { label: string; color: string }> = {
 
 export const StorageAnalyzerPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const user = useAuthStore((s) => s.user);
+  const hasReconciledRef = useRef(false);
   const [cleaningHash, setCleaningHash] = useState<string | null>(null);
 
   const analyticsQuery = useQuery({
@@ -84,6 +87,15 @@ export const StorageAnalyzerPage: React.FC = () => {
   };
 
   const data = analyticsQuery.data as ExtendedStorageAnalytics | undefined;
+
+  useEffect(() => {
+    if (!data || !user || hasReconciledRef.current) return;
+    if (user.storage_used_bytes !== data.total_used_bytes) {
+      hasReconciledRef.current = true;
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+    }
+  }, [data, user, queryClient]);
   const categoryTotalBytes = data
     ? data.active_files_bytes ??
       data.categories.reduce((acc, c) => acc + c.total_bytes, 0)
@@ -294,11 +306,9 @@ export const StorageAnalyzerPage: React.FC = () => {
                                     </span>
                                   )}
                                 </p>
-                                {n.parent_path && (
-                                  <p className="text-[11px] text-muted-foreground truncate">
-                                    {formatParentPath(n.parent_path)}
-                                  </p>
-                                )}
+                                <p className="text-[11px] text-muted-foreground truncate">
+                                  {formatParentPath(n.parent_path) || 'Mi Unidad'}
+                                </p>
                               </div>
                               <span className="text-[11px] text-muted-foreground shrink-0">
                                 {formatRelativeDate(n.updated_at)}
@@ -324,11 +334,9 @@ export const StorageAnalyzerPage: React.FC = () => {
                       >
                         <div className="min-w-0">
                           <p className="font-medium truncate">{f.name}</p>
-                          {f.parent_path && (
-                            <p className="text-[11px] text-muted-foreground truncate">
-                              {formatParentPath(f.parent_path)}
-                            </p>
-                          )}
+                          <p className="text-[11px] text-muted-foreground truncate">
+                            {formatParentPath(f.parent_path) || 'Mi Unidad'}
+                          </p>
                         </div>
                         <span className="font-semibold tabular-nums shrink-0">
                           {formatBytes(f.size_bytes)}

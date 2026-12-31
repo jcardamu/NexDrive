@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { DownloadCloud, FileText, Globe, Loader2 } from 'lucide-react';
+import { AlertTriangle, DownloadCloud, FileText, Globe, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { Dialog } from '@/components/ui/Dialog';
@@ -23,31 +23,40 @@ export const RemoteFetchModal: React.FC<RemoteFetchModalProps> = ({
   const [filename, setFilename] = useState('');
   const [mode, setMode] = useState<'file' | 'markdown'>('file');
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setUrl('');
     setFilename('');
     setMode('file');
+    setErrorMessage(null);
   }, [open]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
     const trimmedUrl = url.trim();
     if (!trimmedUrl) return;
     if (!spaceId) {
-      toast.error('Selecciona una unidad o carpeta destino.');
+      const msg = 'Selecciona una unidad o carpeta destino.';
+      setErrorMessage(msg);
+      toast.error(msg);
       return;
     }
 
     try {
       const parsed = new URL(trimmedUrl);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        toast.error('Solo se permiten URLs http:// o https://');
+        const msg = 'Solo se permiten URLs http:// o https://';
+        setErrorMessage(msg);
+        toast.error(msg);
         return;
       }
     } catch {
-      toast.error('Introduce una URL válida');
+      const msg = 'Introduce una URL válida';
+      setErrorMessage(msg);
+      toast.error(msg);
       return;
     }
 
@@ -84,7 +93,9 @@ export const RemoteFetchModal: React.FC<RemoteFetchModalProps> = ({
       void queryClient.invalidateQueries({ queryKey: ['nodes'] });
       onOpenChange(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Error al iniciar la descarga remota');
+      const msg = err instanceof Error ? err.message : 'Error al iniciar la descarga remota';
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
@@ -108,7 +119,10 @@ export const RemoteFetchModal: React.FC<RemoteFetchModalProps> = ({
               required
               data-autofocus="true"
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                setErrorMessage(null);
+              }}
               placeholder="https://ejemplo.com/documento.pdf"
               className="w-full rounded-xl border bg-background pl-9 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
             />
@@ -161,6 +175,16 @@ export const RemoteFetchModal: React.FC<RemoteFetchModalProps> = ({
             className="w-full rounded-xl border bg-background px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
           />
         </div>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive px-3 py-2 text-xs"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="break-words">{errorMessage}</span>
+          </div>
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <button

@@ -180,6 +180,7 @@ export function formatTransferSummaryToast(res: TransferExecuteResponse): string
   const { summary, operation, items } = res;
   const autoDuplicated = items.filter((item) => item.action === 'auto_duplicated').length;
   const noOps = items.filter((item) => item.action === 'no_op').length;
+  const effectiveRenamed = Math.max(0, summary.renamed - autoDuplicated);
 
   const details: string[] = [];
   if (summary.replaced_as_version > 0) {
@@ -194,9 +195,9 @@ export function formatTransferSummaryToast(res: TransferExecuteResponse): string
       summary.merged === 1 ? '1 combinado' : `${summary.merged} combinados`
     );
   }
-  if (summary.renamed > 0) {
+  if (effectiveRenamed > 0) {
     details.push(
-      summary.renamed === 1 ? '1 renombrado' : `${summary.renamed} renombrados`
+      effectiveRenamed === 1 ? '1 renombrado' : `${effectiveRenamed} renombrados`
     );
   }
   if (autoDuplicated > 0) {
@@ -216,6 +217,10 @@ export function formatTransferSummaryToast(res: TransferExecuteResponse): string
   }
   if (summary.failed > 0) {
     details.push(summary.failed === 1 ? '1 error' : `${summary.failed} errores`);
+  }
+
+  if (autoDuplicated === 1 && summary.succeeded === 1 && details.length === 1) {
+    details[0] = 'duplicado automáticamente';
   }
 
   const detailText = details.length > 0 ? ` (${details.join(', ')})` : '';

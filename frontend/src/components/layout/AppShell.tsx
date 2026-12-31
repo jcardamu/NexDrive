@@ -51,6 +51,7 @@ import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { formatBytes, formatRelativeDate } from '@/lib/format';
 import {
+  formatUserJobError,
   getJobFolderUrl,
   getJobOutputNodeId,
   getJobTypeLabel,
@@ -268,6 +269,8 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
   const hasCompletedJobs = jobs.some((j) => j.status === 'completed' || j.status === 'cancelled');
+  const hasFailedJobs = jobs.some((j) => j.status === 'failed');
+  const hasHistoryJobs = hasCompletedJobs || hasFailedJobs;
   const notifications = notificationsQuery.data?.items ?? [];
   const notifUnreadCount = notificationsQuery.data?.unread_count ?? 0;
   const totalBadgeCount = activeJobs.length + notifUnreadCount;
@@ -338,16 +341,59 @@ export const AppShell: React.FC<AppShellProps> = ({
     }
   };
 
-  const handleClearCompletedJobs = async () => {
+  const handleDismissJob = async (jobId: string) => {
+    setCancellingJobIds((prev) => new Set(prev).add(jobId));
+    try {
+      await api.cancelJob(jobId);
+      useJobStore.setState((state) => {
+        const nextJobs = state.jobs.filter((j) => j.id !== jobId);
+        const removed = state.jobs.length - nextJobs.length;
+        return {
+          jobs: nextJobs,
+          unreadCount: Math.max(0, state.unreadCount - removed),
+        };
+      });
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo descartar la tarea');
+    } finally {
+      setCancellingJobIds((prev) => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+    }
+  };
+
+  const handleClearCompletedJobs = async (includeFailed = false) => {
     setClearingCompletedJobs(true);
     try {
-      await api.clearCompletedJobs();
-      useJobStore.getState().clearCompletedJobs();
+      await api.clearCompletedJobs(includeFailed);
+      if (includeFailed) {
+        useJobStore.setState((state) => {
+          const nextJobs = state.jobs.filter(
+            (j) => j.status === 'queued' || j.status === 'running'
+          );
+          const removed = state.jobs.length - nextJobs.length;
+          return {
+            jobs: nextJobs,
+            unreadCount: Math.max(0, state.unreadCount - removed),
+          };
+        });
+      } else {
+        useJobStore.getState().clearCompletedJobs();
+      }
       await queryClient.invalidateQueries({ queryKey: ['jobs'] });
-      toast.success('Tareas completadas eliminadas');
+      toast.success(
+        includeFailed ? 'Historial de tareas eliminado' : 'Tareas completadas eliminadas'
+      );
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : 'No se pudieron eliminar las tareas completadas'
+        err instanceof Error
+          ? err.message
+          : includeFailed
+            ? 'No se pudo limpiar el historial de tareas'
+            : 'No se pudieron eliminar las tareas completadas'
       );
     } finally {
       setClearingCompletedJobs(false);
@@ -959,25 +1005,45 @@ export const AppShell: React.FC<AppShellProps> = ({
                         </div>
                       ) : (
                         <>
-                          {hasCompletedJobs && (
-                            <div className="px-3.5 py-2 bg-muted/20 flex items-center justify-between gap-2">
+                          {hasHistoryJobs && (
+                            <div className="px-3.5 py-2 bg-muted/20 flex items-center justify-between gap-2 flex-wrap">
                               <span className="text-[11px] text-muted-foreground">
                                 Historial de tareas
                               </span>
-                              <button
-                                type="button"
-                                data-testid="clear-completed-jobs-button"
-                                disabled={clearingCompletedJobs}
-                                onClick={() => void handleClearCompletedJobs()}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border bg-background hover:bg-accent text-[11px] font-medium disabled:opacity-50"
-                              >
-                                {clearingCompletedJobs ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Trash2 className="w-3 h-3" />
+                              <div className="flex items-center gap-1.5">
+                                {hasCompletedJobs && (
+                                  <button
+                                    type="button"
+                                    data-testid="clear-completed-jobs-button"
+                                    disabled={clearingCompletedJobs}
+                                    onClick={() => void handleClearCompletedJobs(false)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border bg-background hover:bg-accent text-[11px] font-medium disabled:opacity-50"
+                                  >
+                                    {clearingCompletedJobs ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-3 h-3" />
+                                    )}
+                                    Limpiar completadas
+                                  </button>
                                 )}
-                                Limpiar completadas
-                              </button>
+                                {hasFailedJobs && (
+                                  <button
+                                    type="button"
+                                    data-testid="clear-all-jobs-button"
+                                    disabled={clearingCompletedJobs}
+                                    onClick={() => void handleClearCompletedJobs(true)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-destructive/30 bg-background hover:bg-destructive/10 text-destructive text-[11px] font-medium disabled:opacity-50"
+                                  >
+                                    {clearingCompletedJobs ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-3 h-3" />
+                                    )}
+                                    Limpiar todo
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           )}
                           {jobs.map((job) => {
@@ -996,6 +1062,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                               : getJobTypeLabel(job.type);
                             const statusLabel = JOB_STATUS_LABELS[job.status] ?? job.status;
                             const isCancelling = cancellingJobIds.has(job.id);
+                            const displayError = formatUserJobError(job.error);
 
                             return (
                               <div key={job.id} className="p-3.5 space-y-2 text-xs">
@@ -1029,9 +1096,25 @@ export const AppShell: React.FC<AppShellProps> = ({
                                       {pct}%
                                     </span>
                                   ) : (
-                                    <span className="text-[10px] text-muted-foreground shrink-0">
-                                      {formatRelativeDate(job.updated_at)}
-                                    </span>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <span className="text-[10px] text-muted-foreground">
+                                        {formatRelativeDate(job.updated_at)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        aria-label="Descartar tarea"
+                                        title="Descartar tarea"
+                                        disabled={isCancelling}
+                                        onClick={() => void handleDismissJob(job.id)}
+                                        className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50"
+                                      >
+                                        {isCancelling ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <X className="w-3 h-3" />
+                                        )}
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
 
@@ -1061,9 +1144,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                                   </>
                                 )}
 
-                                {job.error && (
+                                {displayError && (
                                   <p className="text-[11px] text-destructive pl-6 line-clamp-2">
-                                    {job.error}
+                                    {displayError}
                                   </p>
                                 )}
 

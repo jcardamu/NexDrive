@@ -56,3 +56,24 @@ export function getJobOutputNodeId(
   }
   return null;
 }
+
+const INTERNAL_JOB_ERROR_MARKERS = [
+  'exec:',
+  'executable file not found',
+  '$path',
+  'non-retryable job error:',
+  'gs failed',
+  'qpdf failed',
+  'ffmpeg failed',
+  'exit status',
+];
+
+export function formatUserJobError(raw?: string | null): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (INTERNAL_JOB_ERROR_MARKERS.some((marker) => lower.includes(marker))) {
+    return 'No se pudo procesar el archivo en el servidor. Inténtalo de nuevo más tarde.';
+  }
+  return trimmed;
+}

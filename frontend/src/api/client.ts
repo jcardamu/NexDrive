@@ -1284,8 +1284,11 @@ export const api = {
   getJob: (id: string) => apiRequest<BackgroundJob>(`/jobs/${encodeURIComponent(id)}`),
   cancelJob: (id: string) =>
     apiRequest<void>(`/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  clearCompletedJobs: () =>
-    apiRequest<{ deleted: number }>('/jobs/completed', { method: 'DELETE' }),
+  clearCompletedJobs: (includeFailed = false) =>
+    apiRequest<{ deleted: number }>(
+      `/jobs/completed${includeFailed ? '?include_failed=true' : ''}`,
+      { method: 'DELETE' }
+    ),
 
   // Signatures (Phase 2)
   listSignatures: () => apiRequest<{ items: UserSignature[] }>('/signatures'),
