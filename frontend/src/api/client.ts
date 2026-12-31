@@ -126,6 +126,10 @@ import type {
   SystemStatus,
   Tag,
   ToggleVaultRequest,
+  TransferExecuteRequest,
+  TransferExecuteResponse,
+  TransferPreflightRequest,
+  TransferPreflightResponse,
   TrustedMFADevicesResponse,
   TwoFactorConfirmRequest,
   TwoFactorConfirmResponse,
@@ -175,13 +179,15 @@ export class ApiError extends Error {
   code: string;
   details?: unknown;
   retryAfterSeconds?: number;
+  readonly data?: unknown;
 
   constructor(
     status: number,
     code: string,
     message: string,
     details?: unknown,
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    data?: unknown
   ) {
     super(message);
     this.name = 'ApiError';
@@ -189,6 +195,7 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.data = data;
   }
 }
 
@@ -585,7 +592,7 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
     // Non-JSON error body
   }
   const retryAfterSeconds = parseRetryAfterSeconds(res, parsedBody);
-  return new ApiError(res.status, code, message, details, retryAfterSeconds);
+  return new ApiError(res.status, code, message, details, retryAfterSeconds, parsedBody);
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -1086,6 +1093,16 @@ export const api = {
     apiRequest<BatchNodesResponse>('/nodes/batch', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  transferPreflight: (payload: TransferPreflightRequest) =>
+    apiRequest<TransferPreflightResponse>('/nodes/transfer/preflight', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  transferExecute: (payload: TransferExecuteRequest) =>
+    apiRequest<TransferExecuteResponse>('/nodes/transfer/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   restoreTrashedNode: (id: string) =>
     apiRequest<DriveNode>(`/trash/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
