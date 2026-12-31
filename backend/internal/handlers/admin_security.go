@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -194,6 +195,8 @@ func (h *Handler) ExportAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.enrichAuditLogs(r.Context(), items)
+
 	h.auditLog(r.Context(), r, security.SeverityMedium, security.EventAdminAction, &actor.ID, "audit_logs:export", map[string]any{
 		"format": format,
 		"count":  len(items),
@@ -227,6 +230,10 @@ func (h *Handler) ExportAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 		if it.ActorEmail != nil {
 			actorEmail = *it.ActorEmail
 		}
+		targetDisplay := it.TargetResource
+		if it.TargetLabel != "" && (targetDisplay == "transfer:move" || targetDisplay == "transfer:copy" || auditUUIDRe.MatchString(targetDisplay)) {
+			targetDisplay = it.TargetLabel
+		}
 		metaBytes, _ := json.Marshal(it.MetadataJSON)
 		_ = cw.Write([]string{
 			it.ID.String(),
@@ -235,7 +242,7 @@ func (h *Handler) ExportAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 			it.EventType,
 			actorUID,
 			sanitizeCSVCell(actorEmail),
-			sanitizeCSVCell(it.TargetResource),
+			sanitizeCSVCell(targetDisplay),
 			sanitizeCSVCell(it.IPAddress),
 			sanitizeCSVCell(it.UserAgent),
 			sanitizeCSVCell(string(metaBytes)),
@@ -472,6 +479,63 @@ func formatAuditTargetLabel(tr string) string {
 	}
 }
 
+var auditUUIDRe = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+func extractAuditStringSlice(meta map[string]any, key string) []string {
+	if len(meta) == 0 {
+		return nil
+	}
+	raw, ok := meta[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, elem := range v {
+			if s, ok := elem.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func deriveAuditFallbackFromMetadata(meta map[string]any) string {
+	for _, key := range []string{"email", "name", "target_folder", "filename", "action"} {
+		s := extractStringField(meta, key)
+		if s != "" && !auditUUIDRe.MatchString(s) {
+			return s
+		}
+	}
+	return ""
+}
+
+func fallbackAuditTargetLabel(tr string) string {
+	switch {
+	case strings.HasPrefix(tr, "user:"):
+		return "Usuario eliminado"
+	case strings.HasPrefix(tr, "node:"):
+		return "Archivo eliminado"
+	case strings.HasPrefix(tr, "public_link:"):
+		return "Enlace público"
+	case strings.HasPrefix(tr, "session:"):
+		return "Sesión"
+	case strings.HasPrefix(tr, "job:"):
+		return "Tarea"
+	case tr == "transfer:move":
+		return "Transferencia (mover)"
+	case tr == "transfer:copy":
+		return "Transferencia (copiar)"
+	default:
+		return "Recurso del sistema"
+	}
+}
+
 func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAuditLog) {
 	if len(items) == 0 {
 		return
@@ -488,12 +552,28 @@ func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAu
 			items[i].TargetLabel = label
 			continue
 		}
+		if items[i].EventType == security.EventNodesTransferred {
+			if tr == "transfer:move" || tr == "transfer:copy" {
+				op := extractStringField(items[i].MetadataJSON, "operation")
+				if op == "" {
+					op = strings.TrimPrefix(tr, "transfer:")
+				}
+				targetFolder := extractStringField(items[i].MetadataJSON, "target_folder")
+				fileNames := extractAuditStringSlice(items[i].MetadataJSON, "file_names")
+				items[i].TargetLabel = formatTransferAuditTarget(op, targetFolder, fileNames)
+				continue
+			}
+			if tr != "" && !auditUUIDRe.MatchString(tr) {
+				items[i].TargetLabel = tr
+				continue
+			}
+		}
 		switch {
 		case strings.HasPrefix(tr, "user:"):
 			rest := strings.TrimPrefix(tr, "user:")
 			if uid, err := uuid.Parse(rest); err == nil {
 				userIDSet[uid] = struct{}{}
-			} else if strings.Contains(rest, "@") {
+			} else if strings.Contains(rest, "@") && !auditUUIDRe.MatchString(rest) {
 				items[i].TargetLabel = rest
 			}
 		case strings.HasPrefix(tr, "node:"):
@@ -507,66 +587,65 @@ func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAu
 		}
 	}
 
-	if h.Pool == nil {
-		return
-	}
-
 	userLabels := make(map[uuid.UUID]string, len(userIDSet))
-	if len(userIDSet) > 0 {
-		ids := make([]uuid.UUID, 0, len(userIDSet))
-		for id := range userIDSet {
-			ids = append(ids, id)
-		}
-		if rows, err := h.Pool.Query(ctx, `SELECT id, email FROM users WHERE id = ANY($1)`, ids); err == nil {
-			for rows.Next() {
-				var id uuid.UUID
-				var email string
-				if err := rows.Scan(&id, &email); err == nil {
-					userLabels[id] = email
-				}
-			}
-			rows.Close()
-		}
-	}
-
 	nodeLabels := make(map[uuid.UUID]string, len(nodeIDSet))
-	if len(nodeIDSet) > 0 {
-		ids := make([]uuid.UUID, 0, len(nodeIDSet))
-		for id := range nodeIDSet {
-			ids = append(ids, id)
-		}
-		if rows, err := h.Pool.Query(ctx, `SELECT id, name FROM nodes WHERE id = ANY($1)`, ids); err == nil {
-			for rows.Next() {
-				var id uuid.UUID
-				var name string
-				if err := rows.Scan(&id, &name); err == nil {
-					nodeLabels[id] = name
-				}
-			}
-			rows.Close()
-		}
-	}
-
 	linkLabels := make(map[uuid.UUID]string, len(linkIDSet))
-	if len(linkIDSet) > 0 {
-		ids := make([]uuid.UUID, 0, len(linkIDSet))
-		for id := range linkIDSet {
-			ids = append(ids, id)
-		}
-		if rows, err := h.Pool.Query(ctx, `
-			SELECT pl.id, n.name
-			FROM public_links pl
-			JOIN nodes n ON n.id = pl.node_id
-			WHERE pl.id = ANY($1)
-		`, ids); err == nil {
-			for rows.Next() {
-				var id uuid.UUID
-				var name string
-				if err := rows.Scan(&id, &name); err == nil {
-					linkLabels[id] = name
-				}
+
+	if h.Pool != nil {
+		if len(userIDSet) > 0 {
+			ids := make([]uuid.UUID, 0, len(userIDSet))
+			for id := range userIDSet {
+				ids = append(ids, id)
 			}
-			rows.Close()
+			if rows, err := h.Pool.Query(ctx, `SELECT id, email FROM users WHERE id = ANY($1)`, ids); err == nil {
+				for rows.Next() {
+					var id uuid.UUID
+					var email string
+					if err := rows.Scan(&id, &email); err == nil {
+						userLabels[id] = email
+					}
+				}
+				rows.Close()
+			}
+		}
+
+		if len(nodeIDSet) > 0 {
+			ids := make([]uuid.UUID, 0, len(nodeIDSet))
+			for id := range nodeIDSet {
+				ids = append(ids, id)
+			}
+			if rows, err := h.Pool.Query(ctx, `SELECT id, name FROM nodes WHERE id = ANY($1)`, ids); err == nil {
+				for rows.Next() {
+					var id uuid.UUID
+					var name string
+					if err := rows.Scan(&id, &name); err == nil {
+						nodeLabels[id] = name
+					}
+				}
+				rows.Close()
+			}
+		}
+
+		if len(linkIDSet) > 0 {
+			ids := make([]uuid.UUID, 0, len(linkIDSet))
+			for id := range linkIDSet {
+				ids = append(ids, id)
+			}
+			if rows, err := h.Pool.Query(ctx, `
+				SELECT pl.id, n.name
+				FROM public_links pl
+				JOIN nodes n ON n.id = pl.node_id
+				WHERE pl.id = ANY($1)
+			`, ids); err == nil {
+				for rows.Next() {
+					var id uuid.UUID
+					var name string
+					if err := rows.Scan(&id, &name); err == nil {
+						linkLabels[id] = name
+					}
+				}
+				rows.Close()
+			}
 		}
 	}
 
@@ -587,6 +666,23 @@ func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAu
 		case strings.HasPrefix(tr, "public_link:"):
 			if lid, err := uuid.Parse(strings.TrimPrefix(tr, "public_link:")); err == nil {
 				items[i].TargetLabel = linkLabels[lid]
+			}
+		}
+		if items[i].TargetLabel == "" {
+			if metaLabel := deriveAuditFallbackFromMetadata(items[i].MetadataJSON); metaLabel != "" {
+				items[i].TargetLabel = metaLabel
+			} else if tr != "" &&
+				!auditUUIDRe.MatchString(tr) &&
+				!strings.HasPrefix(tr, "user:") &&
+				!strings.HasPrefix(tr, "node:") &&
+				!strings.HasPrefix(tr, "public_link:") &&
+				!strings.HasPrefix(tr, "session:") &&
+				!strings.HasPrefix(tr, "job:") &&
+				tr != "transfer:move" &&
+				tr != "transfer:copy" {
+				items[i].TargetLabel = tr
+			} else {
+				items[i].TargetLabel = fallbackAuditTargetLabel(tr)
 			}
 		}
 	}

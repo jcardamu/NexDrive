@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,9 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.enrichJobs(r.Context(), items)
+	for i := range items {
+		items[i].Error = sanitizeUserJobError(items[i].Error)
+	}
 
 	models.WriteJSON(w, http.StatusOK, map[string]any{
 		"items": items,
@@ -77,10 +81,20 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 // ClearCompletedUserJobs handles DELETE /api/v1/jobs/completed.
 func (h *Handler) ClearCompletedUserJobs(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
-	tag, err := h.Pool.Exec(r.Context(), `
-		DELETE FROM background_jobs
-		WHERE user_id = $1 AND status IN ('completed', 'cancelled')
-	`, u.ID)
+	includeFailed := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("include_failed")))
+	var query string
+	if includeFailed == "true" || includeFailed == "1" {
+		query = `
+			DELETE FROM background_jobs
+			WHERE user_id = $1 AND status IN ('completed', 'cancelled', 'failed')
+		`
+	} else {
+		query = `
+			DELETE FROM background_jobs
+			WHERE user_id = $1 AND status IN ('completed', 'cancelled')
+		`
+	}
+	tag, err := h.Pool.Exec(r.Context(), query, u.ID)
 	if err != nil {
 		models.WriteError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to clear completed jobs")
 		return
@@ -201,6 +215,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		models.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Job belongs to another user")
 		return
 	}
+	j.Error = sanitizeUserJobError(j.Error)
 	models.WriteJSON(w, http.StatusOK, j)
 }
 
@@ -240,8 +255,49 @@ func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
 				Progress: &p,
 			})
 		}
+	} else if status == "completed" || status == "failed" || status == "cancelled" {
+		_, _ = h.Pool.Exec(r.Context(), `DELETE FROM background_jobs WHERE id = $1 AND status IN ('completed', 'failed', 'cancelled')`, jobID)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var (
+	pdfToolErrorRe   = regexp.MustCompile(`(?i)(pdf|\bgs\b|qpdf)`)
+	mediaToolErrorRe = regexp.MustCompile(`(?i)\b(ffmpeg|ffprobe)\b`)
+)
+
+// sanitizeUserJobError hides raw server/CLI execution errors from user-facing job API responses
+// while keeping the original error intact in PostgreSQL for administrators.
+func sanitizeUserJobError(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return &trimmed
+	}
+	lower := strings.ToLower(trimmed)
+	isRaw := strings.Contains(lower, "exec:") ||
+		strings.Contains(lower, "executable file not found") ||
+		strings.Contains(lower, "$path") ||
+		strings.Contains(lower, "non-retryable job error:") ||
+		strings.Contains(lower, "gs failed") ||
+		strings.Contains(lower, "qpdf failed") ||
+		strings.Contains(lower, "ffmpeg failed") ||
+		strings.Contains(lower, "exit status")
+	if !isRaw {
+		return &trimmed
+	}
+	var msg string
+	switch {
+	case pdfToolErrorRe.MatchString(lower):
+		msg = "No se pudo procesar el PDF (herramienta temporalmente no disponible)"
+	case mediaToolErrorRe.MatchString(lower):
+		msg = "No se pudo procesar el archivo multimedia en el servidor"
+	default:
+		msg = "Error interno al procesar el archivo"
+	}
+	return &msg
 }
 
 type scannable interface {

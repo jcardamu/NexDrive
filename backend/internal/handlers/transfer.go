@@ -483,6 +483,58 @@ func (s *transferExecState) recordAuditName(name string) {
 	}
 }
 
+const maxTransferAuditTargetRunes = 180
+
+// formatTransferAuditTarget builds a descriptive, UUID-free Spanish audit target label
+// for move/copy operations, e.g. `Mover a «06-Merge-Destino»: Proyectos`.
+func formatTransferAuditTarget(op, targetFolder string, fileNames []string) string {
+	var verb string
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "move":
+		verb = "Mover a"
+	case "copy":
+		verb = "Copiar a"
+	default:
+		verb = "Transferir a"
+	}
+
+	folder := strings.TrimSpace(targetFolder)
+	if folder == "" {
+		folder = "Mi Unidad"
+	}
+
+	seen := make(map[string]struct{}, len(fileNames))
+	clean := make([]string, 0, len(fileNames))
+	for _, raw := range fileNames {
+		n := strings.TrimSpace(raw)
+		if n == "" {
+			continue
+		}
+		key := strings.ToLower(n)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		clean = append(clean, n)
+	}
+
+	var out string
+	switch {
+	case len(clean) == 0:
+		out = fmt.Sprintf("%s «%s»", verb, folder)
+	case len(clean) <= 3:
+		out = fmt.Sprintf("%s «%s»: %s", verb, folder, strings.Join(clean, ", "))
+	default:
+		out = fmt.Sprintf("%s «%s»: %s (+%d más)", verb, folder, strings.Join(clean[:3], ", "), len(clean)-3)
+	}
+
+	runes := []rune(out)
+	if len(runes) > maxTransferAuditTargetRunes {
+		return string(runes[:maxTransferAuditTargetRunes-3]) + "..."
+	}
+	return out
+}
+
 func (s *transferExecState) addItem(srcID uuid.UUID, resultID *uuid.UUID, name, action, errMsg string) {
 	s.items = append(s.items, models.TransferExecuteItem{
 		SourceNodeID: srcID,
@@ -492,7 +544,7 @@ func (s *transferExecState) addItem(srcID uuid.UUID, resultID *uuid.UUID, name, 
 		Error:        errMsg,
 	})
 	switch action {
-	case "moved", "copied", "no_op":
+	case "moved", "copied", "no_op", "auto_duplicated":
 		s.summary.Succeeded++
 	case "replaced_version":
 		s.summary.Succeeded++
@@ -500,7 +552,7 @@ func (s *transferExecState) addItem(srcID uuid.UUID, resultID *uuid.UUID, name, 
 	case "merged":
 		s.summary.Succeeded++
 		s.summary.Merged++
-	case "renamed", "auto_duplicated":
+	case "renamed":
 		s.summary.Succeeded++
 		s.summary.Renamed++
 	case "skipped":
@@ -691,8 +743,9 @@ func (h *Handler) TransferExecute(w http.ResponseWriter, r *http.Request) {
 	// Post-commit disk cleanup, thumbnails, and SSE events.
 	h.finalizeTransferPostCommit(r.Context(), tracker)
 
-	// Human-readable security audit log (no raw UUIDs in summary fields).
-	h.emitAudit(r.Context(), r, security.SeverityInfo, security.EventNodesTransferred, &u.ID, "transfer:"+op, map[string]any{
+	// Human-readable security audit log (no raw UUIDs in target or summary fields).
+	auditTarget := formatTransferAuditTarget(op, plan.Preflight.TargetFolderName, state.auditNames)
+	h.emitAudit(r.Context(), r, security.SeverityInfo, security.EventNodesTransferred, &u.ID, auditTarget, map[string]any{
 		"operation":           op,
 		"target_folder":       plan.Preflight.TargetFolderName,
 		"file_names":          state.auditNames,

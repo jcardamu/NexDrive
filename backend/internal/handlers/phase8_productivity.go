@@ -279,6 +279,9 @@ func formatNodeParentPath(spaceName, parentPath string, hasParent bool) string {
 			return spName
 		}
 	}
+	if spName == "" {
+		return "Mi Unidad"
+	}
 	return spName
 }
 
@@ -298,19 +301,25 @@ func (h *Handler) enrichNodesMetadata(ctx context.Context, userID uuid.UUID, ite
 		}
 	}
 
-	// Batch load space names
+	// Batch load space names and types
 	spaceNames := make(map[uuid.UUID]string, len(spaceSet))
+	spaceTypes := make(map[uuid.UUID]string, len(spaceSet))
 	spaceIDs := make([]uuid.UUID, 0, len(spaceSet))
 	for sid := range spaceSet {
 		spaceIDs = append(spaceIDs, sid)
 	}
 	if len(spaceIDs) > 0 {
-		if rows, err := h.Pool.Query(ctx, `SELECT id, name FROM spaces WHERE id = ANY($1)`, spaceIDs); err == nil {
+		if rows, err := h.Pool.Query(ctx, `SELECT id, name, type FROM spaces WHERE id = ANY($1)`, spaceIDs); err == nil {
 			for rows.Next() {
 				var id uuid.UUID
-				var name string
-				if err := rows.Scan(&id, &name); err == nil {
-					spaceNames[id] = normalizeSpaceDisplayName(name)
+				var name, spType string
+				if err := rows.Scan(&id, &name, &spType); err == nil {
+					spaceTypes[id] = spType
+					norm := normalizeSpaceDisplayName(name)
+					if spType == "personal" && strings.TrimSpace(norm) == "" {
+						norm = "Mi Unidad"
+					}
+					spaceNames[id] = norm
 				}
 			}
 			rows.Close()
@@ -375,7 +384,11 @@ func (h *Handler) enrichNodesMetadata(ctx context.Context, userID uuid.UUID, ite
 		if items[i].ParentID != nil {
 			pPath = parentPaths[*items[i].ParentID]
 		}
-		items[i].ParentPath = formatNodeParentPath(spaceNames[items[i].SpaceID], pPath, items[i].ParentID != nil)
+		spName := spaceNames[items[i].SpaceID]
+		if items[i].ParentID == nil && spaceTypes[items[i].SpaceID] == "personal" && strings.TrimSpace(spName) == "" {
+			spName = "Mi Unidad"
+		}
+		items[i].ParentPath = formatNodeParentPath(spName, pPath, items[i].ParentID != nil)
 		if tgs, ok := tagsByNode[items[i].ID]; ok {
 			items[i].Tags = tgs
 		}
@@ -708,9 +721,11 @@ func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
 
 	var spaceIDs []uuid.UUID
+	var personalSpaceIDs []uuid.UUID
 	var quotaBytes *int64
+	rawSpace := strings.TrimSpace(r.URL.Query().Get("space_id"))
 
-	if rawSpace := strings.TrimSpace(r.URL.Query().Get("space_id")); rawSpace != "" {
+	if rawSpace != "" {
 		sid, err := uuid.Parse(rawSpace)
 		if err != nil {
 			models.WriteError(w, http.StatusBadRequest, "INVALID_UUID", "invalid space_id")
@@ -725,7 +740,7 @@ func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 		quotaBytes = sp.StorageQuotaBytes
 	} else {
 		rows, err := h.Pool.Query(r.Context(), `
-			SELECT s.id
+			SELECT s.id, s.type, s.owner_id
 			FROM spaces s
 			LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 			WHERE (s.type = 'personal' AND s.owner_id = $1)
@@ -737,8 +752,13 @@ func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 		for rows.Next() {
 			var sid uuid.UUID
-			if err := rows.Scan(&sid); err == nil {
+			var spType string
+			var ownerID *uuid.UUID
+			if err := rows.Scan(&sid, &spType, &ownerID); err == nil {
 				spaceIDs = append(spaceIDs, sid)
+				if spType == "personal" && ownerID != nil && *ownerID == u.ID {
+					personalSpaceIDs = append(personalSpaceIDs, sid)
+				}
 			}
 		}
 		rows.Close()
@@ -750,6 +770,38 @@ func (h *Handler) GetStorageAnalytics(w http.ResponseWriter, r *http.Request) {
 		Categories:      make([]models.StorageCategoryStat, 0),
 		LargestFiles:    make([]models.Node, 0),
 		DuplicateGroups: make([]models.DuplicateGroup, 0),
+	}
+
+	// Self-heal persisted storage_used_bytes drift in global view using the authoritative
+	// node_versions ledger (matches transfer/uploads/admin_spaces accounting).
+	if rawSpace == "" {
+		var trueUserBytes int64
+		if err := h.Pool.QueryRow(r.Context(), `
+			SELECT COALESCE(SUM(nv.size_bytes), 0)
+			FROM node_versions nv
+			JOIN nodes n ON n.id = nv.node_id
+			JOIN spaces s ON s.id = n.space_id
+			WHERE COALESCE(nv.created_by, s.owner_id) = $1
+		`, u.ID).Scan(&trueUserBytes); err == nil {
+			_, _ = h.Pool.Exec(r.Context(), `
+				UPDATE users SET storage_used_bytes = $2
+				WHERE id = $1 AND storage_used_bytes <> $2
+			`, u.ID, trueUserBytes)
+		}
+		for _, pid := range personalSpaceIDs {
+			var trueSpaceBytes int64
+			if err := h.Pool.QueryRow(r.Context(), `
+				SELECT COALESCE(SUM(nv.size_bytes), 0)
+				FROM node_versions nv
+				JOIN nodes n ON n.id = nv.node_id
+				WHERE n.space_id = $1
+			`, pid).Scan(&trueSpaceBytes); err == nil {
+				_, _ = h.Pool.Exec(r.Context(), `
+					UPDATE spaces SET storage_used_bytes = $2
+					WHERE id = $1 AND storage_used_bytes <> $2
+				`, pid, trueSpaceBytes)
+			}
+		}
 	}
 
 	if len(spaceIDs) == 0 {
