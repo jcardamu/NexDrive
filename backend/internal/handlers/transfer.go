@@ -488,14 +488,30 @@ const maxTransferAuditTargetRunes = 180
 // formatTransferAuditTarget builds a descriptive, UUID-free Spanish audit target label
 // for move/copy operations, e.g. `Mover a «06-Merge-Destino»: Proyectos`.
 func formatTransferAuditTarget(op, targetFolder string, fileNames []string) string {
+	return formatTransferAuditTargetWithMerge(op, targetFolder, fileNames, 0)
+}
+
+func formatTransferAuditTargetWithMerge(op, targetFolder string, fileNames []string, merged int) string {
 	var verb string
 	switch strings.ToLower(strings.TrimSpace(op)) {
 	case "move":
-		verb = "Mover a"
+		if merged > 0 {
+			verb = "Mover (fusión) a"
+		} else {
+			verb = "Mover a"
+		}
 	case "copy":
-		verb = "Copiar a"
+		if merged > 0 {
+			verb = "Copiar (fusión) a"
+		} else {
+			verb = "Copiar a"
+		}
 	default:
-		verb = "Transferir a"
+		if merged > 0 {
+			verb = "Transferir (fusión) a"
+		} else {
+			verb = "Transferir a"
+		}
 	}
 
 	folder := strings.TrimSpace(targetFolder)
@@ -744,7 +760,7 @@ func (h *Handler) TransferExecute(w http.ResponseWriter, r *http.Request) {
 	h.finalizeTransferPostCommit(r.Context(), tracker)
 
 	// Human-readable security audit log (no raw UUIDs in target or summary fields).
-	auditTarget := formatTransferAuditTarget(op, plan.Preflight.TargetFolderName, state.auditNames)
+	auditTarget := formatTransferAuditTargetWithMerge(op, plan.Preflight.TargetFolderName, state.auditNames, state.summary.Merged)
 	h.emitAudit(r.Context(), r, security.SeverityInfo, security.EventNodesTransferred, &u.ID, auditTarget, map[string]any{
 		"operation":           op,
 		"target_folder":       plan.Preflight.TargetFolderName,

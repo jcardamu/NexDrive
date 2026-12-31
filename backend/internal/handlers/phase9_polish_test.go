@@ -295,3 +295,51 @@ func TestEnrichAuditLogsZeroRawUUIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatTransferAuditTargetWithMergeAndAdminActionLabels(t *testing.T) {
+	gotMoveMerge := formatTransferAuditTargetWithMerge("move", "06-Merge-Destino", []string{"Proyectos"}, 1)
+	if gotMoveMerge != "Mover (fusión) a «06-Merge-Destino»: Proyectos" {
+		t.Fatalf("got %q", gotMoveMerge)
+	}
+	gotCopyMerge := formatTransferAuditTargetWithMerge("copy", "07-Lote-Destino", []string{"CarpetaMix", "ArchivoA.txt"}, 1)
+	if gotCopyMerge != "Copiar (fusión) a «07-Lote-Destino»: CarpetaMix, ArchivoA.txt" {
+		t.Fatalf("got %q", gotCopyMerge)
+	}
+
+	uid := uuid.New().String()
+	logs := []models.SecurityAuditLog{
+		{
+			EventType:      security.EventAdminAction,
+			TargetResource: "user:" + uid,
+			MetadataJSON:   map[string]any{"action": "admin_delete_user"},
+		},
+		{
+			EventType:      security.EventAdminAction,
+			TargetResource: "user:" + uid,
+			MetadataJSON:   map[string]any{"action": "admin_delete_user", "email": "viejo@ejemplo.com"},
+		},
+		{
+			EventType:      security.EventNodesTransferred,
+			TargetResource: "transfer:move",
+			MetadataJSON: map[string]any{
+				"operation":     "move",
+				"target_folder": "06-Merge-Destino",
+				"file_names":    []string{"Proyectos"},
+				"merged":        float64(1),
+			},
+		},
+	}
+
+	var h Handler // Pool == nil
+	h.enrichAuditLogs(context.Background(), logs)
+
+	if logs[0].TargetLabel != "Eliminar usuario" {
+		t.Errorf("logs[0] = %q, want %q", logs[0].TargetLabel, "Eliminar usuario")
+	}
+	if logs[1].TargetLabel != "Eliminar usuario (viejo@ejemplo.com)" {
+		t.Errorf("logs[1] = %q, want %q", logs[1].TargetLabel, "Eliminar usuario (viejo@ejemplo.com)")
+	}
+	if logs[2].TargetLabel != "Mover (fusión) a «06-Merge-Destino»: Proyectos" {
+		t.Errorf("logs[2] = %q, want %q", logs[2].TargetLabel, "Mover (fusión) a «06-Merge-Destino»: Proyectos")
+	}
+}

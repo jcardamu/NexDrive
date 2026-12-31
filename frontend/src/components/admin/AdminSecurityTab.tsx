@@ -81,6 +81,36 @@ function lockoutScopeLabel(scope: LockoutRecord['scope']): string {
   }
 }
 
+function buildAuditTargetTooltip(log: SecurityAuditLog): string {
+  if (log.event_type === 'NODES_TRANSFERRED') {
+    const meta = log.metadata_json as Record<string, unknown> | undefined;
+    const rawFiles = meta?.file_names;
+    const files = Array.isArray(rawFiles)
+      ? rawFiles.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : [];
+    if (files.length > 0) {
+      const op = typeof meta?.operation === 'string' ? meta.operation.toLowerCase() : '';
+      const merged = typeof meta?.merged === 'number' ? meta.merged : 0;
+      const verb =
+        op === 'move'
+          ? merged > 0
+            ? 'Mover (fusión) a'
+            : 'Mover a'
+          : op === 'copy'
+            ? merged > 0
+              ? 'Copiar (fusión) a'
+              : 'Copiar a'
+            : 'Transferir a';
+      const folder =
+        typeof meta?.target_folder === 'string' && meta.target_folder.trim()
+          ? meta.target_folder.trim()
+          : 'Mi Unidad';
+      return `${verb} «${folder}»: ${files.join(', ')}`;
+    }
+  }
+  return log.target_label || log.target_resource || '';
+}
+
 export const AdminSecurityTab: React.FC = () => {
   const queryClient = useQueryClient();
   const sudoExpiresAt = useAuthStore((s) => s.sudoExpiresAt);
@@ -854,11 +884,7 @@ export const AdminSecurityTab: React.FC = () => {
                     <td className="px-4 py-2.5 space-y-0.5">
                       <p
                         className="font-medium text-foreground truncate max-w-[280px]"
-                        title={
-                          log.target_label && log.target_resource
-                            ? `${log.target_label} (${log.target_resource})`
-                            : log.target_resource || log.target_label
-                        }
+                        title={buildAuditTargetTooltip(log)}
                       >
                         {log.target_label || log.target_resource || '—'}
                       </p>

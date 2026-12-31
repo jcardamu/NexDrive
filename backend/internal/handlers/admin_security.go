@@ -505,7 +505,47 @@ func extractAuditStringSlice(meta map[string]any, key string) []string {
 	}
 }
 
+var adminActionLabels = map[string]string{
+	"admin_delete_user":     "Eliminar usuario",
+	"admin_create_user":     "Crear usuario",
+	"admin_update_user":     "Actualizar usuario",
+	"admin_update_settings": "Actualizar configuración",
+	"admin_update_oauth":    "Actualizar configuración OAuth",
+	"admin_unlock":          "Desbloquear cuenta",
+	"admin_retry_job":       "Reintentar tarea",
+	"admin_delete_job":      "Eliminar tarea",
+	"admin_backup":          "Copia de seguridad del sistema",
+}
+
+func extractAuditIntField(meta map[string]any, key string) int {
+	if len(meta) == 0 {
+		return 0
+	}
+	raw, ok := meta[key]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
 func deriveAuditFallbackFromMetadata(meta map[string]any) string {
+	actionRaw := extractStringField(meta, "action")
+	emailRaw := extractStringField(meta, "email")
+	if translated, ok := adminActionLabels[strings.ToLower(strings.TrimSpace(actionRaw))]; ok {
+		if emailRaw != "" && !auditUUIDRe.MatchString(emailRaw) {
+			return fmt.Sprintf("%s (%s)", translated, emailRaw)
+		}
+		return translated
+	}
 	for _, key := range []string{"email", "name", "target_folder", "filename", "action"} {
 		s := extractStringField(meta, key)
 		if s != "" && !auditUUIDRe.MatchString(s) {
@@ -560,7 +600,8 @@ func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAu
 				}
 				targetFolder := extractStringField(items[i].MetadataJSON, "target_folder")
 				fileNames := extractAuditStringSlice(items[i].MetadataJSON, "file_names")
-				items[i].TargetLabel = formatTransferAuditTarget(op, targetFolder, fileNames)
+				merged := extractAuditIntField(items[i].MetadataJSON, "merged")
+				items[i].TargetLabel = formatTransferAuditTargetWithMerge(op, targetFolder, fileNames, merged)
 				continue
 			}
 			if tr != "" && !auditUUIDRe.MatchString(tr) {
