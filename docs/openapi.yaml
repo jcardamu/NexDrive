@@ -1677,6 +1677,303 @@ components:
               message:
                 type: string
 
+    TransferOperation:
+      type: string
+      enum: [move, copy]
+
+    TransferResolutionAction:
+      type: string
+      enum: [replace_version, merge, keep_both, skip]
+
+    TransferPreflightRequest:
+      type: object
+      required: [operation, node_ids]
+      properties:
+        operation:
+          $ref: "#/components/schemas/TransferOperation"
+        node_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            format: uuid
+        target_space_id:
+          type: string
+          format: uuid
+        target_parent_id:
+          type: ["string", "null"]
+          format: uuid
+        target_folder_id:
+          type: ["string", "null"]
+          format: uuid
+          description: Optional fallback alias for target_parent_id
+
+    TransferBlockedError:
+      type: object
+      required: [code, node_id, node_name, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - CYCLE_DETECTED
+            - FORBIDDEN
+            - QUOTA_EXCEEDED
+            - VAULT_LOCKED
+            - VAULT_NOT_CONFIGURED
+            - NOT_FOUND
+            - NODE_TRASHED
+            - INFECTED_FILE
+            - SHARED_ROOT_FORBIDDEN
+        node_id:
+          type: ["string", "null"]
+          format: uuid
+        node_name:
+          type: string
+        message:
+          type: string
+
+    TransferNoOpItem:
+      type: object
+      required: [node_id, name, is_folder]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        is_folder:
+          type: boolean
+
+    TransferAutoDuplicateItem:
+      type: object
+      required: [node_id, original_name, planned_name, is_folder]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        original_name:
+          type: string
+        planned_name:
+          type: string
+        is_folder:
+          type: boolean
+
+    TransferConflictNodeMeta:
+      type: object
+      required: [id, name, size_bytes, updated_at, mime_type, sha256, is_folder]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+        mime_type:
+          type: string
+        sha256:
+          type: ["string", "null"]
+        is_folder:
+          type: boolean
+
+    TransferConflict:
+      type: object
+      required:
+        - conflict_id
+        - conflict_key
+        - parent_conflict_id
+        - source_node_id
+        - target_node_id
+        - conflict_type
+        - relative_path
+        - source_meta
+        - target_meta
+        - is_identical_content
+        - allowed_actions
+      properties:
+        conflict_id:
+          type: string
+        conflict_key:
+          type: string
+        parent_conflict_id:
+          type: ["string", "null"]
+        source_node_id:
+          type: string
+          format: uuid
+        target_node_id:
+          type: string
+          format: uuid
+        conflict_type:
+          type: string
+          enum: [file_vs_file, folder_vs_folder, type_mismatch]
+        relative_path:
+          type: string
+        source_meta:
+          $ref: "#/components/schemas/TransferConflictNodeMeta"
+        target_meta:
+          $ref: "#/components/schemas/TransferConflictNodeMeta"
+        is_identical_content:
+          type: boolean
+        allowed_actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransferResolutionAction"
+
+    TransferPreflightResponse:
+      type: object
+      required:
+        - operation
+        - target_space_id
+        - target_parent_id
+        - target_folder_name
+        - can_proceed
+        - total_bytes_required
+        - available_quota_bytes
+        - blocked_errors
+        - same_folder_no_ops
+        - same_folder_auto_duplicates
+        - conflicts
+      properties:
+        operation:
+          $ref: "#/components/schemas/TransferOperation"
+        target_space_id:
+          type: string
+          format: uuid
+        target_parent_id:
+          type: ["string", "null"]
+          format: uuid
+        target_folder_name:
+          type: string
+        can_proceed:
+          type: boolean
+        total_bytes_required:
+          type: integer
+          format: int64
+        available_quota_bytes:
+          type: ["integer", "null"]
+          format: int64
+        blocked_errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransferBlockedError"
+        same_folder_no_ops:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransferNoOpItem"
+        same_folder_auto_duplicates:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransferAutoDuplicateItem"
+        conflicts:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransferConflict"
+
+    TransferExecuteRequest:
+      type: object
+      required: [operation, node_ids]
+      properties:
+        operation:
+          $ref: "#/components/schemas/TransferOperation"
+        node_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            format: uuid
+        target_space_id:
+          type: string
+          format: uuid
+        target_parent_id:
+          type: ["string", "null"]
+          format: uuid
+        target_folder_id:
+          type: ["string", "null"]
+          format: uuid
+        default_resolution:
+          type: string
+          enum: ["", replace_version, merge, keep_both, skip]
+        resolutions:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/TransferResolutionAction"
+
+    TransferExecuteSummary:
+      type: object
+      required: [succeeded, replaced_as_version, merged, renamed, skipped, failed]
+      properties:
+        succeeded:
+          type: integer
+        replaced_as_version:
+          type: integer
+        merged:
+          type: integer
+        renamed:
+          type: integer
+        skipped:
+          type: integer
+        failed:
+          type: integer
+
+    TransferExecuteItem:
+      type: object
+      required: [source_node_id, result_node_id, name, action, error]
+      properties:
+        source_node_id:
+          type: string
+          format: uuid
+        result_node_id:
+          type: ["string", "null"]
+          format: uuid
+        name:
+          type: string
+        action:
+          type: string
+          enum: [moved, copied, replaced_version, merged, renamed, auto_duplicated, no_op, skipped, failed]
+        error:
+          type: string
+
+    TransferExecuteResponse:
+      type: object
+      required: [operation, target_space_id, target_parent_id, summary, items]
+      properties:
+        operation:
+          $ref: "#/components/schemas/TransferOperation"
+        target_space_id:
+          type: string
+          format: uuid
+        target_parent_id:
+          type: ["string", "null"]
+          format: uuid
+        summary:
+          $ref: "#/components/schemas/TransferExecuteSummary"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransferExecuteItem"
+
+    TransferConflictErrorResponse:
+      type: object
+      required: [error, preflight]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: TRANSFER_CONFLICT
+            message:
+              type: string
+        preflight:
+          $ref: "#/components/schemas/TransferPreflightResponse"
+
     NodeVersion:
       type: object
       required: [id, node_id, version_number, size_bytes, sha256, created_at]
@@ -5498,6 +5795,66 @@ paths:
                 $ref: "#/components/schemas/BatchNodesResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+
+  /nodes/transfer/preflight:
+    post:
+      tags: [Nodes]
+      summary: Inspect permissions, quota, Vault guards, cycles, and recursive name conflicts before moving or copying nodes
+      operationId: transferPreflight
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferPreflightRequest"
+      responses:
+        "200":
+          description: Preflight inspection result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferPreflightResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /nodes/transfer/execute:
+    post:
+      tags: [Nodes]
+      summary: Execute a move or copy transfer transactionally with explicit conflict resolutions and TOCTOU protection
+      operationId: transferExecute
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferExecuteRequest"
+      responses:
+        "200":
+          description: Transfer execution summary and per-item results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferExecuteResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: TOCTOU conflict detected during locked revalidation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferConflictErrorResponse"
+        "413":
+          description: Storage quota exceeded
 
   /trash/{id}/restore:
     post:

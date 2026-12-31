@@ -63,6 +63,9 @@ const (
 	EventBiometricRevoked        = "BIOMETRIC_REVOKED"
 	EventBiometricLoginSuccess   = "BIOMETRIC_LOGIN_SUCCESS"
 	EventBiometricLoginFailed    = "BIOMETRIC_LOGIN_FAILED"
+
+	// Transfer Preflight & Execution events
+	EventNodesTransferred = "NODES_TRANSFERRED"
 )
 
 // AuditEvent represents a single immutable security audit log entry.
@@ -148,6 +151,8 @@ func defaultSeverityForEvent(eventType string) Severity {
 		return SeverityMedium
 	case EventSessionRevoked, EventAccountUnlocked, EventOAuthLinked, EventPasswordResetRequested, EventSessionSlotSwitched, EventMFATrustedDeviceCreated, EventMFATrustedDeviceRevoked, EventBiometricEnrolled, EventBiometricRevoked:
 		return SeverityLow
+	case EventNodesTransferred:
+		return SeverityInfo
 	default:
 		return SeverityInfo
 	}

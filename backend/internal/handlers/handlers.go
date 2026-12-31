@@ -274,6 +274,8 @@ func (h *Handler) Router() http.Handler {
 			r.Get("/nodes", h.ListNodes)
 			r.Post("/nodes/folder", h.CreateFolder)
 			r.Post("/nodes/batch", h.BatchNodes)
+			r.Post("/nodes/transfer/preflight", h.TransferPreflight)
+			r.Post("/nodes/transfer/execute", h.TransferExecute)
 			r.Post("/nodes/download-zip", h.DownloadNodesZip)
 			r.Get("/nodes/{id}", h.GetNode)
 			r.Patch("/nodes/{id}", h.UpdateNode)
