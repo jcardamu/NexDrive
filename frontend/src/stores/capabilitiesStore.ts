@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { api } from '@/api/client';
-import type { CapabilitiesResponse, OAuthProvider } from '@/types/api';
+import type {
+  BgRemoverProfile,
+  BgRemoverStatus,
+  CapabilitiesResponse,
+  OAuthProvider,
+} from '@/types/api';
 
 export const CANONICAL_OFFICE_EXTENSIONS = [
   'docx',
@@ -59,6 +64,12 @@ export interface CapabilitiesState {
   imageStudioEnabled: boolean;
   converterEnabled: boolean;
   antivirusEnabled: boolean;
+  bgRemoverEnabled: boolean;
+  bgRemoverServiceEnabled: boolean;
+  bgRemoverStatus: BgRemoverStatus;
+  bgRemoverDefaultProfile: BgRemoverProfile;
+  bgRemoverAutosleepMinutes: number;
+  bgRemoverBrowserFallback: boolean;
   officeExtensions: string[];
   oauthProviders: OAuthProvider[];
   require2faAllUsers: boolean;
@@ -87,6 +98,12 @@ const DEFAULT_FLAGS = {
   imageStudioEnabled: true,
   converterEnabled: true,
   antivirusEnabled: false,
+  bgRemoverEnabled: false,
+  bgRemoverServiceEnabled: false,
+  bgRemoverStatus: 'disabled' as BgRemoverStatus,
+  bgRemoverDefaultProfile: 'balanced' as BgRemoverProfile,
+  bgRemoverAutosleepMinutes: 15,
+  bgRemoverBrowserFallback: false,
   officeExtensions: [] as string[],
   oauthProviders: [] as OAuthProvider[],
   require2faAllUsers: false,
@@ -157,6 +174,16 @@ export const useCapabilitiesStore = create<CapabilitiesState>((set, get) => ({
       imageStudioEnabled: caps.image_studio_enabled !== false,
       converterEnabled: Boolean(caps.converter_enabled),
       antivirusEnabled: Boolean(caps.antivirus_enabled),
+      bgRemoverEnabled: Boolean(caps.bg_remover_enabled),
+      bgRemoverServiceEnabled: Boolean(caps.bg_remover_service_enabled),
+      bgRemoverStatus: caps.bg_remover_status ?? 'disabled',
+      bgRemoverDefaultProfile: caps.bg_remover_default_profile ?? 'balanced',
+      bgRemoverAutosleepMinutes:
+        typeof caps.bg_remover_autosleep_minutes === 'number' &&
+        Number.isFinite(caps.bg_remover_autosleep_minutes)
+          ? Math.max(0, Math.floor(caps.bg_remover_autosleep_minutes))
+          : 15,
+      bgRemoverBrowserFallback: Boolean(caps.bg_remover_browser_fallback),
       officeExtensions,
       oauthProviders: Array.isArray(caps.oauth_providers) ? caps.oauth_providers : [],
       require2faAllUsers: Boolean(caps.require_2fa_all_users),

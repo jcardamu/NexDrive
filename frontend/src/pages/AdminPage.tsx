@@ -22,6 +22,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Users,
   XCircle,
@@ -37,9 +38,11 @@ import { Dialog } from '@/components/ui/Dialog';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { AdminSecurityTab } from '@/components/admin/AdminSecurityTab';
 import { AdminOAuthSection } from '@/components/admin/AdminOAuthSection';
+import { SudoModal } from '@/components/security/SudoModal';
 import { PasswordStrengthMeter } from '@/components/security/PasswordStrengthMeter';
 import { evaluatePasswordStrength } from '@/lib/passwordPolicy';
-import type { User } from '@/types/api';
+import { isSudoRequiredError } from '@/api/client';
+import type { BgRemoverProfile, BgRemoverStatus, User } from '@/types/api';
 
 function formatUptime(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
@@ -108,7 +111,7 @@ function statusPillClass(status: string | undefined): string {
 }
 
 function getServiceBadgeInfo(
-  service: 'PostgreSQL' | 'Redis' | 'Collabora' | 'Gotenberg' | 'ClamAV' | 'OCR',
+  service: 'PostgreSQL' | 'Redis' | 'Collabora' | 'Gotenberg' | 'ClamAV' | 'OCR' | 'IA Fondo',
   status: string | undefined
 ): { label: string; cls: string } {
   const s = (status || '').toLowerCase();
@@ -128,6 +131,21 @@ function getServiceBadgeInfo(
     }
     return { label: 'Desactivada', cls: statusPillClass('desactivada') };
   }
+  if (service === 'IA Fondo') {
+    if (s === 'ready' || s === 'ok' || s === 'online' || s === 'active') {
+      return { label: 'Lista', cls: statusPillClass('lista') };
+    }
+    if (s === 'sleeping' || s === 'suspended') {
+      return { label: 'En reposo', cls: statusPillClass('sleeping') };
+    }
+    if (s === 'loading' || s === 'starting') {
+      return { label: 'Cargando', cls: statusPillClass('loading') };
+    }
+    if (s === 'unavailable') {
+      return { label: 'No disponible', cls: statusPillClass('unavailable') };
+    }
+    return { label: 'Desactivada', cls: statusPillClass('desactivada') };
+  }
   if (service === 'Gotenberg') {
     const configured = isPositiveStatus(s);
     return {
@@ -140,6 +158,45 @@ function getServiceBadgeInfo(
     label: active ? 'Activo' : 'Desactivado',
     cls: statusPillClass(active ? 'activo' : 'desactivado'),
   };
+}
+
+function getBgRemoverBadgeInfo(status: BgRemoverStatus | undefined): {
+  label: string;
+  cls: string;
+  dot: string;
+} {
+  switch (status) {
+    case 'ready':
+      return {
+        label: 'Lista',
+        cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+        dot: 'bg-emerald-500',
+      };
+    case 'sleeping':
+      return {
+        label: 'En reposo',
+        cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+        dot: 'bg-sky-500',
+      };
+    case 'loading':
+      return {
+        label: 'Cargando',
+        cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+        dot: 'bg-amber-500 animate-pulse',
+      };
+    case 'unavailable':
+      return {
+        label: 'No disponible',
+        cls: 'bg-destructive/15 text-destructive',
+        dot: 'bg-destructive',
+      };
+    default:
+      return {
+        label: 'Desactivada',
+        cls: 'bg-muted text-muted-foreground',
+        dot: 'bg-muted-foreground',
+      };
+  }
 }
 
 function localizeOfficeMessage(message: string): string {
@@ -201,6 +258,29 @@ export const AdminPage: React.FC = () => {
       query.state.data?.status === 'starting' ? 3_000 : 30_000,
     enabled: isAdmin,
   });
+
+  const bgRemoverQuery = useQuery({
+    queryKey: ['admin', 'modules', 'bg-remover'],
+    queryFn: () => api.getAdminBgRemoverModule(),
+    enabled: isAdmin,
+    refetchInterval: (query) =>
+      query.state.data?.status === 'loading' ? 3_000 : 30_000,
+  });
+
+  const [bgDefaultProfile, setBgDefaultProfile] = useState<BgRemoverProfile>('balanced');
+  const [bgAutosleepMinutes, setBgAutosleepMinutes] = useState('15');
+  const [bgBrowserFallback, setBgBrowserFallback] = useState(false);
+  const [bgSaving, setBgSaving] = useState(false);
+  const [bgSleeping, setBgSleeping] = useState(false);
+  const [bgSudoOpen, setBgSudoOpen] = useState(false);
+
+  useEffect(() => {
+    const data = bgRemoverQuery.data;
+    if (!data) return;
+    setBgDefaultProfile(data.default_profile || 'balanced');
+    setBgAutosleepMinutes(String(data.autosleep_minutes ?? 15));
+    setBgBrowserFallback(Boolean(data.browser_fallback));
+  }, [bgRemoverQuery.data]);
 
   const capabilities = useCapabilitiesStore();
 
@@ -475,8 +555,54 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleSaveBgRemoverSettings = async () => {
+    setBgSaving(true);
+    try {
+      const updated = await api.updateAdminBgRemoverModule({
+        default_profile: bgDefaultProfile,
+        autosleep_minutes: Math.max(0, Math.floor(Number(bgAutosleepMinutes) || 0)),
+        browser_fallback: bgBrowserFallback,
+      });
+      queryClient.setQueryData(['admin', 'modules', 'bg-remover'], updated);
+      toast.success('Configuración de Eliminación de fondo IA guardada');
+      await capabilities.fetchCapabilities();
+    } catch (err) {
+      if (isSudoRequiredError(err)) {
+        setBgSudoOpen(true);
+        return;
+      }
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Error al guardar la configuración de IA de fondo'
+      );
+    } finally {
+      setBgSaving(false);
+    }
+  };
+
+  const handleSleepBgRemover = async () => {
+    setBgSleeping(true);
+    try {
+      const updated = await api.sleepAdminBgRemover();
+      queryClient.setQueryData(['admin', 'modules', 'bg-remover'], updated);
+      toast.success('RAM del microservicio de fondo liberada');
+      await capabilities.fetchCapabilities();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo liberar la RAM del microservicio'
+      );
+    } finally {
+      setBgSleeping(false);
+    }
+  };
+
   const stats = statsQuery.data;
   const officeStatus = officeStatusQuery.data;
+  const bgRemoverData = bgRemoverQuery.data;
+  const bgBadge = getBgRemoverBadgeInfo(bgRemoverData?.status ?? capabilities.bgRemoverStatus);
   const users = usersQuery.data?.items ?? [];
   const metrics = systemMetricsQuery.data;
   const adminJobs = adminJobsQuery.data?.items ?? [];
@@ -738,6 +864,13 @@ export const AdminPage: React.FC = () => {
                       { name: 'Gotenberg', status: metrics.gotenberg_status },
                       { name: 'ClamAV', status: metrics.clamav_status },
                       { name: 'OCR', status: metrics.ocr_status },
+                      {
+                        name: 'IA Fondo',
+                        status:
+                          metrics.bg_remover_status ??
+                          bgRemoverData?.status ??
+                          capabilities.bgRemoverStatus,
+                      },
                     ] as const
                   ).map((svc) => {
                     const info = getServiceBadgeInfo(svc.name, svc.status);
@@ -1002,20 +1135,21 @@ export const AdminPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   void officeStatusQuery.refetch();
+                  void bgRemoverQuery.refetch();
                   void capabilities.fetchCapabilities();
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-accent"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${
-                    officeStatusQuery.isFetching ? 'animate-spin' : ''
+                    officeStatusQuery.isFetching || bgRemoverQuery.isFetching ? 'animate-spin' : ''
                   }`}
                 />
                 Comprobar estado
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
               {/* Collabora Online Suite */}
               <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1168,6 +1302,95 @@ export const AdminPage: React.FC = () => {
                 <p className="text-[11px] text-muted-foreground">
                   Escaneo automático y cuarentena de archivos infectados.
                 </p>
+              </div>
+
+              {/* AI Background Removal Module */}
+              <div className="rounded-xl border bg-muted/20 p-4 space-y-2.5 md:col-span-2 xl:col-span-1">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <Sparkles className="w-4 h-4 text-primary" />
+                  Eliminación de fondo con IA
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${bgBadge.cls}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${bgBadge.dot}`} />
+                    {bgBadge.label}
+                  </span>
+                  {typeof bgRemoverData?.rss_mb === 'number' && bgRemoverData.rss_mb > 0 && (
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      RAM: {Math.round(bgRemoverData.rss_mb)} MB
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2 text-[11px] pt-0.5">
+                  <div>
+                    <label className="block text-muted-foreground mb-0.5">
+                      Modelo por defecto
+                    </label>
+                    <select
+                      aria-label="Modelo por defecto IA de fondo"
+                      value={bgDefaultProfile}
+                      onChange={(e) => setBgDefaultProfile(e.target.value as BgRemoverProfile)}
+                      className="w-full rounded-lg border bg-background px-2 py-1 text-xs"
+                    >
+                      <option value="balanced">Automático (Equilibrado)</option>
+                      <option value="portrait">Retratos y cabello</option>
+                      <option value="product">Productos y objetos</option>
+                      <option value="anime">Ilustración / Anime</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-muted-foreground mb-0.5">
+                      Auto-Sleep (min)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={240}
+                      aria-label="Auto-Sleep minutos IA de fondo"
+                      value={bgAutosleepMinutes}
+                      onChange={(e) => setBgAutosleepMinutes(e.target.value)}
+                      className="w-full rounded-lg border bg-background px-2 py-1 text-xs"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-muted-foreground">Fallback navegador</span>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={bgBrowserFallback}
+                      onCheckedChange={setBgBrowserFallback}
+                      aria-label="Fallback local en navegador"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={bgSaving}
+                      onClick={() => void handleSaveBgRemoverSettings()}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-95 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {bgSaving && <Loader2 className="w-3 h-3 animate-spin" />}
+                      Guardar configuración
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        bgSleeping ||
+                        (bgRemoverData?.status !== 'ready' && bgRemoverData?.status !== 'loading')
+                      }
+                      onClick={() => void handleSleepBgRemover()}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border bg-background text-[11px] font-medium hover:bg-accent disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {bgSleeping && <Loader2 className="w-3 h-3 animate-spin" />}
+                      Liberar RAM ahora
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -1558,6 +1781,12 @@ export const AdminPage: React.FC = () => {
               </div>
             </form>
           </Dialog>
+          <SudoModal
+            open={bgSudoOpen}
+            onOpenChange={setBgSudoOpen}
+            description="Modificar la configuración del módulo IA de fondo requiere confirmar tu identidad."
+            onVerified={() => void handleSaveBgRemoverSettings()}
+          />
             </div>
           )}
         </div>

@@ -51,7 +51,16 @@ const EVENT_TYPE_OPTIONS = [
   'PERMISSION_CHANGED',
   'ADMIN_ACTION',
   'MASS_DELETE',
+  'IMAGE_BG_REMOVED',
 ];
+
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  IMAGE_BG_REMOVED: 'Fondo eliminado con IA',
+};
+
+function getEventTypeLabel(eventType: string): string {
+  return EVENT_TYPE_LABELS[eventType] ?? eventType;
+}
 
 function severityBadgeClass(sev: SecurityAuditLog['severity']): string {
   switch (sev) {
@@ -791,7 +800,7 @@ export const AdminSecurityTab: React.FC = () => {
               <option value="">Todos los eventos</option>
               {EVENT_TYPE_OPTIONS.map((ev) => (
                 <option key={ev} value={ev}>
-                  {ev}
+                  {getEventTypeLabel(ev)}
                 </option>
               ))}
             </select>
@@ -875,7 +884,13 @@ export const AdminSecurityTab: React.FC = () => {
                         {log.severity}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 font-mono font-medium">{log.event_type}</td>
+                    <td className="px-4 py-2.5 font-medium" title={log.event_type}>
+                      {EVENT_TYPE_LABELS[log.event_type] ? (
+                        <span>{EVENT_TYPE_LABELS[log.event_type]}</span>
+                      ) : (
+                        <span className="font-mono">{log.event_type}</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5">
                       {log.actor_email || log.actor_user_id || (
                         <span className="text-muted-foreground">Sistema / Anónimo</span>

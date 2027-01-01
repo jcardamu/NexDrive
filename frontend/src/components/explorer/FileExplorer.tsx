@@ -111,6 +111,11 @@ const SaveAsTemplateModal = React.lazy(() =>
 const ConvertModal = React.lazy(() =>
   import('@/components/modals/ConvertModal').then((m) => ({ default: m.ConvertModal }))
 );
+const BatchRemoveBgModal = React.lazy(() =>
+  import('@/components/modals/BatchRemoveBgModal').then((m) => ({
+    default: m.BatchRemoveBgModal,
+  }))
+);
 const CompressArchiveModal = React.lazy(() =>
   import('@/components/modals/ArchiveModals').then((m) => ({
     default: m.CompressArchiveModal,
@@ -227,7 +232,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [previewNode, setPreviewNode] = useState<DriveNode | null>(null);
   const [previewMode, setPreviewMode] = useState<'view' | 'edit'>('view');
+  const [previewEditorTab, setPreviewEditorTab] = useState<
+    'crop' | 'adjust' | 'resize' | 'background' | undefined
+  >(undefined);
+  const [previewAutoExtractBg, setPreviewAutoExtractBg] = useState(false);
   const [previewExifOpen, setPreviewExifOpen] = useState(false);
+  const [batchRemoveBgNodes, setBatchRemoveBgNodes] = useState<DriveNode[]>([]);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [filters, setFilters] = useState<ExplorerFilterState>(EMPTY_EXPLORER_FILTERS);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
@@ -1297,8 +1307,10 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     },
     closeModal: () => setPreviewNode(null),
     downloadFile: (node) => void handleDownloadNodes([node]),
-    openEditor: (node) => {
+    openEditor: (node, opts) => {
       setPreviewMode('edit');
+      setPreviewEditorTab(opts?.tab);
+      setPreviewAutoExtractBg(Boolean(opts?.autoExtract));
       setPreviewNode(node);
     },
   };
@@ -1548,6 +1560,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     </button>
                   )}
 
+                  {canMergeSelectionImages && selectedNodes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setBatchRemoveBgNodes(selectedNodes)}
+                      className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-background border hover:bg-accent font-medium"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-primary" />
+                      Quitar fondo
+                    </button>
+                  )}
+
                   {canConvertSelection && (
                     <button
                       type="button"
@@ -1642,6 +1665,19 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           </button>
                         )}
                         <div className="border-t my-1" />
+                        {canMergeSelectionImages && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              setBatchRemoveBgNodes(selectedNodes);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 hover:bg-accent text-left"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-primary" />
+                            Quitar fondo (lote)...
+                          </button>
+                        )}
                         {canMergeSelectionImages && (
                           <button
                             type="button"
@@ -2455,6 +2491,19 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                             <span className="truncate">Herramientas PDF</span>
                           </button>
                         )}
+                      {canMergeSelectionImages && selectedIds.has(target.id) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            setBatchRemoveBgNodes(selectedNodes);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span className="truncate">Quitar fondo (lote)...</span>
+                        </button>
+                      )}
                       {canConvertNode(target, formatsQuery.data) && (
                         <button
                           type="button"
@@ -2975,11 +3024,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             node={previewNode}
             files={items}
             initialMode={previewMode}
+            initialEditorTab={previewEditorTab}
+            initialAutoExtractBg={previewAutoExtractBg}
             initialExifOpen={previewExifOpen}
             onShareNode={(n) => setShareNode(n)}
             onSelectNode={(n) => {
               if (n.id !== previewNode?.id) {
                 setPreviewMode('view');
+                setPreviewEditorTab(undefined);
+                setPreviewAutoExtractBg(false);
                 setPreviewExifOpen(false);
               }
               setPreviewNode(n);
@@ -2987,8 +3040,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             onClose={() => {
               setPreviewNode(null);
               setPreviewMode('view');
+              setPreviewEditorTab(undefined);
+              setPreviewAutoExtractBg(false);
               setPreviewExifOpen(false);
             }}
+          />
+        )}
+
+        {batchRemoveBgNodes.length > 0 && (
+          <BatchRemoveBgModal
+            open={batchRemoveBgNodes.length > 0}
+            onOpenChange={(o) => {
+              if (!o) setBatchRemoveBgNodes([]);
+            }}
+            nodes={batchRemoveBgNodes}
           />
         )}
 

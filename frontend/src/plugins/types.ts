@@ -3,6 +3,11 @@ import type { DriveNode } from '@/types/api';
 
 export type { DriveNode };
 
+export interface OpenEditorOptions {
+  tab?: 'crop' | 'adjust' | 'resize' | 'background';
+  autoExtract?: boolean;
+}
+
 export interface PluginContext {
   /** Upload a modified Blob as a new version (`replace`) or new sibling (`rename`). */
   saveNodeContent: (
@@ -16,7 +21,7 @@ export interface PluginContext {
   toast: (message: string, variant?: 'info' | 'success' | 'error') => void;
   closeModal: () => void;
   downloadFile: (node: DriveNode) => void;
-  openEditor?: (node: DriveNode) => void;
+  openEditor?: (node: DriveNode, options?: OpenEditorOptions) => void;
   onNodeUpdated?: (node: DriveNode) => void;
 }
 
@@ -31,6 +36,8 @@ export interface PluginViewerProps {
 
 export interface PluginEditorProps extends PluginViewerProps {
   canEdit: boolean;
+  initialTab?: 'crop' | 'adjust' | 'resize' | 'background';
+  autoExtractBackground?: boolean;
 }
 
 export interface PluginAction {
