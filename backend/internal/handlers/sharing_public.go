@@ -1034,7 +1034,11 @@ func (h *Handler) GetPublicLinkThumbnail(w http.ResponseWriter, r *http.Request)
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail invalid")
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+		w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}
 	if err := storage.ServeFileContent(w, r, thumbPath, target.ID.String()+".webp", "image/webp", target.UpdatedAt, true); err != nil {
 		models.WriteError(w, http.StatusNotFound, "THUMBNAIL_NOT_FOUND", "Thumbnail file missing")
 	}

@@ -295,4 +295,33 @@ describe('maskEngine pure algorithms', () => {
     expect(res.mask[0]).toBeLessThan(30);
     expect(res.mask[20 * w + 20]).toBeGreaterThan(200);
   });
+
+  it('preserves existing transparency in browserFallback without over-erasing light subjects', async () => {
+    const w = 32;
+    const h = 32;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const inMug = x >= 8 && x <= 23 && y >= 6 && y <= 25;
+        if (inMug) {
+          // Cream/light subject on already-transparent background
+          rgba[idx] = 235;
+          rgba[idx + 1] = 228;
+          rgba[idx + 2] = 212;
+          rgba[idx + 3] = 255;
+        } else {
+          rgba[idx] = 0;
+          rgba[idx + 1] = 0;
+          rgba[idx + 2] = 0;
+          rgba[idx + 3] = 0;
+        }
+      }
+    }
+
+    const res = await runLocalBrowserBgRemoval(rgba, w, h, 'balanced');
+    expect(res.modelUsed).toBe('local-browser-fallback');
+    expect(res.mask[0]).toBe(0);
+    expect(res.mask[16 * w + 16]).toBe(255);
+  });
 });

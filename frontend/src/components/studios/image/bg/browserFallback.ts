@@ -190,6 +190,41 @@ export async function runLocalBrowserBgRemoval(
   await yieldToUi();
   checkAbort();
 
+  // Preserve existing alpha cleanly when the image is already a transparent cutout
+  // (avoids flood-filling through transparent edges and over-erasing light subjects).
+  let borderTotal = 0;
+  let borderTransparent = 0;
+  for (let x = 0; x < width; x++) {
+    borderTotal += 2;
+    if (sourceRgba[x * 4 + 3] < 128) borderTransparent++;
+    if (sourceRgba[((height - 1) * width + x) * 4 + 3] < 128) borderTransparent++;
+  }
+  for (let y = 1; y < height - 1; y++) {
+    borderTotal += 2;
+    if (sourceRgba[y * width * 4 + 3] < 128) borderTransparent++;
+    if (sourceRgba[(y * width + (width - 1)) * 4 + 3] < 128) borderTransparent++;
+  }
+  if (borderTotal > 0 && borderTransparent / borderTotal >= 0.4) {
+    let opaqueCount = 0;
+    const totalPixels = width * height;
+    const existingMask = new Uint8ClampedArray(totalPixels);
+    for (let i = 0; i < totalPixels; i++) {
+      const a = sourceRgba[i * 4 + 3];
+      existingMask[i] = a;
+      if (a >= 128) opaqueCount++;
+    }
+    if (opaqueCount >= totalPixels * 0.01) {
+      onProgress?.(100, 'Transparencia existente detectada');
+      return {
+        mask: existingMask,
+        width,
+        height,
+        modelUsed: 'local-browser-fallback',
+        inferenceMs: Math.round(performance.now() - start),
+      };
+    }
+  }
+
   // Work at max 480px on the longest side for responsive local execution
   const maxWorkDim = 480;
   const scale =
@@ -245,7 +280,7 @@ export async function runLocalBrowserBgRemoval(
   let tail = 0;
 
   const baseThreshSq = cfg.colorThreshold * cfg.colorThreshold;
-  const localDiffSq = (cfg.colorThreshold * 0.62) ** 2;
+  const localDiffSq = (cfg.colorThreshold * 0.42) ** 2;
 
   const matchesBgSeed = (r: number, g: number, b: number): boolean => {
     for (let i = 0; i < bgSeeds.length; i++) {
@@ -303,7 +338,7 @@ export async function runLocalBrowserBgRemoval(
       const nb = work[ni + 2];
       const nearSeed = matchesBgSeed(nr, ng, nb);
       const nearPrev = colorDistSq(pr, pg, pb, nr, ng, nb) <= localDiffSq;
-      if (nearSeed || nearPrev) {
+      if (nearSeed && nearPrev) {
         isBg[n] = 1;
         queue[tail++] = n;
       }

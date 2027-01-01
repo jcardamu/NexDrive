@@ -102,9 +102,9 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
           : `Quitar fondo con IA (${nodes.length} imágenes)`
       }
       description="El procesamiento se ejecutará en segundo plano. Podrás seguir el progreso en Campana → Tareas."
-      maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-lg max-h-[90dvh] overflow-y-auto"
+      maxWidthClass="w-full max-w-[calc(100vw-1rem)] sm:max-w-xl max-h-[90dvh] overflow-y-auto"
     >
-      <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+      <form onSubmit={handleSubmit} className="space-y-3 text-xs">
         {/* AI Profile */}
         <div className="space-y-1.5">
           <label className="font-semibold text-foreground">Perfil de IA</label>
@@ -114,14 +114,14 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setProfile(opt.id)}
-                className={`p-2.5 rounded-xl border text-left transition-colors ${
+                className={`px-2.5 py-2 rounded-xl border text-left transition-colors ${
                   profile === opt.id
                     ? 'bg-primary/15 border-primary text-primary'
                     : 'hover:bg-accent'
                 }`}
               >
                 <p className="font-semibold text-xs leading-tight">{opt.label}</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5 line-clamp-2">
+                <p className="text-[10px] text-muted-foreground mt-0.5 line-clamp-1">
                   {opt.description}
                 </p>
               </button>
@@ -129,24 +129,59 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
           </div>
         </div>
 
-        {/* Alpha Matting */}
-        <div className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-muted/20">
-          <div>
-            <p className="font-medium text-foreground">Alpha Matting (cabello y bordes finos)</p>
-            <p className="text-[11px] text-muted-foreground">
-              Mayor detalle en bordes complejos (tarda un poco más).
-            </p>
+        {/* Alpha Matting + Auto-crop toggles side-by-side */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border bg-muted/20">
+            <div className="min-w-0">
+              <p className="font-medium text-foreground truncate">Alpha Matting</p>
+              <p className="text-[10px] text-muted-foreground truncate">
+                Cabello y bordes finos
+              </p>
+            </div>
+            <ToggleSwitch
+              size="sm"
+              checked={alphaMatting}
+              onCheckedChange={setAlphaMatting}
+              aria-label="Activar Alpha Matting"
+            />
           </div>
-          <ToggleSwitch
-            size="sm"
-            checked={alphaMatting}
-            onCheckedChange={setAlphaMatting}
-            aria-label="Activar Alpha Matting"
-          />
+
+          <div className="px-3 py-2 rounded-xl border bg-muted/20 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-medium text-foreground truncate">Auto-recortar sujeto</p>
+                <p className="text-[10px] text-muted-foreground truncate">
+                  Quita márgenes vacíos
+                </p>
+              </div>
+              <ToggleSwitch
+                size="sm"
+                checked={autoCrop}
+                onCheckedChange={setAutoCrop}
+                aria-label="Auto-recortar sujeto"
+              />
+            </div>
+            {autoCrop && (
+              <div className="space-y-0.5 pt-0.5">
+                <div className="flex justify-between text-[11px]">
+                  <span>Margen (padding)</span>
+                  <span className="tabular-nums font-medium">{paddingPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={25}
+                  value={paddingPct}
+                  onChange={(e) => setPaddingPct(Number(e.target.value))}
+                  className="w-full accent-primary"
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Background Mode */}
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <label className="font-semibold text-foreground">Fondo resultante</label>
           <div className="grid grid-cols-2 gap-1.5">
             {(
@@ -159,7 +194,7 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
                 key={m.id}
                 type="button"
                 onClick={() => setBgMode(m.id)}
-                className={`py-2 px-3 rounded-xl border font-medium transition-colors ${
+                className={`py-1.5 px-3 rounded-xl border font-medium transition-colors ${
                   bgMode === m.id
                     ? 'bg-primary text-primary-foreground border-primary'
                     : 'hover:bg-accent'
@@ -177,14 +212,14 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
                 aria-label="Color de fondo sólido"
                 value={bgColor}
                 onChange={(e) => setBgColor(e.target.value.toUpperCase())}
-                className="w-9 h-9 rounded-lg border cursor-pointer bg-transparent p-0.5"
+                className="w-8 h-8 rounded-lg border cursor-pointer bg-transparent p-0.5"
               />
               <input
                 type="text"
                 value={bgColor}
                 onChange={(e) => setBgColor(e.target.value)}
                 placeholder="#FFFFFF"
-                className="w-28 rounded-lg border bg-background px-2.5 py-2 font-mono text-xs"
+                className="w-24 rounded-lg border bg-background px-2 py-1.5 font-mono text-xs"
               />
               <div className="flex items-center gap-1.5">
                 {SOLID_COLOR_PRESETS.map((p) => (
@@ -207,43 +242,9 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
           )}
         </div>
 
-        {/* Auto-crop */}
-        <div className="space-y-2 p-3 rounded-xl border bg-muted/20">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="font-medium text-foreground">Auto-recortar sujeto</p>
-              <p className="text-[11px] text-muted-foreground">
-                Elimina márgenes transparentes vacíos alrededor del objeto.
-              </p>
-            </div>
-            <ToggleSwitch
-              size="sm"
-              checked={autoCrop}
-              onCheckedChange={setAutoCrop}
-              aria-label="Auto-recortar sujeto"
-            />
-          </div>
-          {autoCrop && (
-            <div className="space-y-1 pt-1">
-              <div className="flex justify-between">
-                <span>Margen (padding)</span>
-                <span className="tabular-nums font-medium">{paddingPct}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={25}
-                value={paddingPct}
-                onChange={(e) => setPaddingPct(Number(e.target.value))}
-                className="w-full accent-primary"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Output Format & Quality */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
+        {/* Output Format & Save Mode */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="space-y-1">
             <label className="font-semibold text-foreground">Formato de salida</label>
             <div className="grid grid-cols-2 gap-1.5">
               {(
@@ -256,7 +257,7 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
                   key={fmt.id}
                   type="button"
                   onClick={() => setOutputFormat(fmt.id)}
-                  className={`py-2 rounded-xl border font-semibold ${
+                  className={`py-1.5 rounded-xl border font-semibold ${
                     outputFormat === fmt.id
                       ? 'bg-primary text-primary-foreground border-primary'
                       : 'hover:bg-accent'
@@ -268,7 +269,7 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <label className="font-semibold text-foreground">Destino de guardado</label>
             <div className="grid grid-cols-2 gap-1.5">
               {(
@@ -281,7 +282,7 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
                   key={sm.id}
                   type="button"
                   onClick={() => setSaveMode(sm.id)}
-                  className={`py-2 px-2 rounded-xl border font-medium ${
+                  className={`py-1.5 px-2 rounded-xl border font-medium ${
                     saveMode === sm.id
                       ? 'bg-primary text-primary-foreground border-primary'
                       : 'hover:bg-accent'
@@ -295,7 +296,7 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
         </div>
 
         {outputFormat === 'webp' && (
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             <div className="flex justify-between">
               <span>Calidad WebP</span>
               <span className="tabular-nums font-medium">{quality}%</span>
@@ -311,7 +312,7 @@ export const BatchRemoveBgModal: React.FC<BatchRemoveBgModalProps> = ({
           </div>
         )}
 
-        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t">
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2.5 border-t">
           <button
             type="button"
             onClick={() => onOpenChange(false)}

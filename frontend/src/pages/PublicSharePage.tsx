@@ -511,7 +511,11 @@ export const PublicSharePage: React.FC = () => {
                 <div className="h-48 rounded-2xl overflow-hidden border bg-muted/20 flex items-center justify-center">
                   <NodeThumbnail
                     node={info.node}
-                    thumbnailUrl={api.getPublicThumbnailUrl(token, info.node.id)}
+                    thumbnailUrl={api.getPublicThumbnailUrl(
+                      token,
+                      info.node.id,
+                      info.node.current_version_id ?? info.node.updated_at
+                    )}
                   />
                 </div>
                 <div className="space-y-1">
@@ -618,7 +622,11 @@ export const PublicSharePage: React.FC = () => {
                     <div className="h-32 border-b bg-muted/20">
                       <NodeThumbnail
                         node={child}
-                        thumbnailUrl={api.getPublicThumbnailUrl(token, child.id)}
+                        thumbnailUrl={api.getPublicThumbnailUrl(
+                          token,
+                          child.id,
+                          child.current_version_id ?? child.updated_at
+                        )}
                       />
                     </div>
                     <div className="p-3 flex items-center justify-between gap-2">

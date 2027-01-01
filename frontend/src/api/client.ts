@@ -1261,9 +1261,10 @@ export const api = {
       node_id: nodeId,
       inline: inline ? true : undefined,
     })}`,
-  getPublicThumbnailUrl: (token: string, nodeId?: string) =>
+  getPublicThumbnailUrl: (token: string, nodeId?: string, versionTag?: string | null) =>
     `${apiBase()}/public/${encodeURIComponent(token)}/thumbnail${buildQuery({
       node_id: nodeId,
+      v: versionTag ?? undefined,
     })}`,
   createPublicUploadSession: (
     token: string,
