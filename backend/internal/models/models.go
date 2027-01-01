@@ -1194,6 +1194,7 @@ type AdminSystemMetrics struct {
 	ClamAVStatus     string    `json:"clamav_status"`
 	GotenbergStatus  string    `json:"gotenberg_status"`
 	OCRStatus        string    `json:"ocr_status"`
+	BGRemoverStatus  string    `json:"bg_remover_status"`
 	JobsPending      int64     `json:"jobs_pending"`
 	JobsRunning      int64     `json:"jobs_running"`
 	JobsFailed       int64     `json:"jobs_failed"`
@@ -1215,4 +1216,57 @@ type UpdateAdminWebhookRequest struct {
 	Token      *string `json:"token,omitempty"`
 	ClearToken bool    `json:"clear_token,omitempty"`
 	ChatID     *string `json:"chat_id,omitempty"`
+}
+
+// AI Background Removal (bg-remover)
+
+type BGRemoverStatusResponse struct {
+	Enabled           bool     `json:"enabled"`
+	ServiceEnabled    bool     `json:"service_enabled"`
+	Status            string   `json:"status"`
+	DefaultProfile    string   `json:"default_profile"`
+	AutoSleepMinutes  int      `json:"autosleep_minutes"`
+	BrowserFallback   bool     `json:"browser_fallback"`
+	LoadedModels      []string `json:"loaded_models"`
+	CachedModels      []string `json:"cached_models"`
+	SecondsUntilSleep int      `json:"seconds_until_sleep"`
+	RSSMB             float64  `json:"rss_mb"`
+	Profiles          []string `json:"profiles"`
+}
+
+type AdminBGRemoverStatusResponse struct {
+	BGRemoverStatusResponse
+	ServiceConfigured    bool `json:"service_configured"`
+	ServiceURLConfigured bool `json:"service_url_configured"`
+}
+
+type UpdateAdminBGRemoverRequest struct {
+	DefaultProfile   *string `json:"default_profile,omitempty"`
+	AutoSleepMinutes *int    `json:"autosleep_minutes,omitempty"`
+	BrowserFallback  *bool   `json:"browser_fallback,omitempty"`
+}
+
+type RemoveBgMaskRequest struct {
+	Profile      string `json:"profile,omitempty"`
+	AlphaMatting *bool  `json:"alpha_matting,omitempty"`
+	FgThreshold  *int   `json:"fg_threshold,omitempty"`
+	BgThreshold  *int   `json:"bg_threshold,omitempty"`
+	ErodeSize    *int   `json:"erode_size,omitempty"`
+	ForceRefresh bool   `json:"force_refresh,omitempty"`
+}
+
+type RemoveBgBatchRequest struct {
+	NodeIDs      []uuid.UUID `json:"node_ids"`
+	Profile      string      `json:"profile,omitempty"`
+	AlphaMatting *bool       `json:"alpha_matting,omitempty"`
+	FgThreshold  *int        `json:"fg_threshold,omitempty"`
+	BgThreshold  *int        `json:"bg_threshold,omitempty"`
+	ErodeSize    *int        `json:"erode_size,omitempty"`
+	BgMode       string      `json:"bg_mode,omitempty"`
+	BgColor      string      `json:"bg_color,omitempty"`
+	AutoCrop     bool        `json:"auto_crop,omitempty"`
+	PaddingPct   *int        `json:"padding_pct,omitempty"`
+	OutputFormat string      `json:"output_format,omitempty"`
+	Quality      *int        `json:"quality,omitempty"`
+	SaveMode     string      `json:"save_mode,omitempty"`
 }

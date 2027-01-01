@@ -2910,6 +2910,24 @@ components:
         mobile_api_enabled:
           type: boolean
           description: True when mobile Bearer API and Capacitor CORS origins are enabled
+        bg_remover_enabled:
+          type: boolean
+          description: True when server-side bg-remover service or browser fallback is enabled
+        bg_remover_service_enabled:
+          type: boolean
+          description: True when the internal bg-remover AI microservice is enabled
+        bg_remover_status:
+          type: string
+          enum: [ready, sleeping, loading, disabled, unavailable]
+        bg_remover_default_profile:
+          type: string
+          enum: [balanced, portrait, product, anime]
+        bg_remover_autosleep_minutes:
+          type: integer
+          minimum: 1
+          maximum: 120
+        bg_remover_browser_fallback:
+          type: boolean
 
     OfficeStatusResponse:
       type: object
@@ -3665,6 +3683,7 @@ components:
         - clamav_status
         - gotenberg_status
         - ocr_status
+        - bg_remover_status
         - jobs_pending
         - jobs_running
         - jobs_failed
@@ -3707,6 +3726,9 @@ components:
           type: string
         ocr_status:
           type: string
+        bg_remover_status:
+          type: string
+          enum: [ready, sleeping, loading, disabled, unavailable]
         jobs_pending:
           type: integer
           format: int64
@@ -3750,6 +3772,171 @@ components:
           type: boolean
         chat_id:
           type: ["string", "null"]
+
+    BGRemoverStatusResponse:
+      type: object
+      required:
+        - enabled
+        - service_enabled
+        - status
+        - default_profile
+        - autosleep_minutes
+        - browser_fallback
+        - loaded_models
+        - cached_models
+        - seconds_until_sleep
+        - rss_mb
+        - profiles
+      properties:
+        enabled:
+          type: boolean
+        service_enabled:
+          type: boolean
+        status:
+          type: string
+          enum: [ready, sleeping, loading, disabled, unavailable]
+        default_profile:
+          type: string
+          enum: [balanced, portrait, product, anime]
+        autosleep_minutes:
+          type: integer
+          minimum: 1
+          maximum: 120
+        browser_fallback:
+          type: boolean
+        loaded_models:
+          type: array
+          items:
+            type: string
+        cached_models:
+          type: array
+          items:
+            type: string
+        seconds_until_sleep:
+          type: integer
+        rss_mb:
+          type: number
+        profiles:
+          type: array
+          items:
+            type: string
+
+    AdminBGRemoverStatusResponse:
+      allOf:
+        - $ref: "#/components/schemas/BGRemoverStatusResponse"
+        - type: object
+          required:
+            - service_configured
+            - service_url_configured
+          properties:
+            service_configured:
+              type: boolean
+            service_url_configured:
+              type: boolean
+
+    UpdateAdminBGRemoverRequest:
+      type: object
+      properties:
+        default_profile:
+          type: string
+          enum: [balanced, portrait, product, anime]
+        autosleep_minutes:
+          type: integer
+          minimum: 1
+          maximum: 120
+        browser_fallback:
+          type: boolean
+
+    RemoveBgMaskRequest:
+      type: object
+      properties:
+        profile:
+          type: string
+          enum: [balanced, portrait, product, anime]
+        alpha_matting:
+          type: boolean
+        fg_threshold:
+          type: integer
+          minimum: 0
+          maximum: 255
+        bg_threshold:
+          type: integer
+          minimum: 0
+          maximum: 255
+        erode_size:
+          type: integer
+          minimum: 0
+          maximum: 64
+        force_refresh:
+          type: boolean
+
+    RemoveBgBatchRequest:
+      type: object
+      required: [node_ids]
+      properties:
+        node_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+        profile:
+          type: string
+          enum: [balanced, portrait, product, anime]
+        alpha_matting:
+          type: boolean
+        fg_threshold:
+          type: integer
+          minimum: 0
+          maximum: 255
+        bg_threshold:
+          type: integer
+          minimum: 0
+          maximum: 255
+        erode_size:
+          type: integer
+          minimum: 0
+          maximum: 64
+        bg_mode:
+          type: string
+          enum: [transparent, solid]
+        bg_color:
+          type: string
+          example: "#FFFFFF"
+        auto_crop:
+          type: boolean
+        padding_pct:
+          type: integer
+          minimum: 0
+          maximum: 25
+        output_format:
+          type: string
+          enum: [png, webp]
+        quality:
+          type: integer
+          minimum: 1
+          maximum: 100
+        save_mode:
+          type: string
+          enum: [copy, new_version]
+
+    BGRemoverUnavailableResponse:
+      type: object
+      required: [error, browser_fallback]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: BG_REMOVER_UNAVAILABLE
+            message:
+              type: string
+              example: "El motor de IA del servidor no está disponible en este momento."
+        browser_fallback:
+          type: boolean
 
 paths:
   /health:
@@ -8965,3 +9152,194 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+
+  /images/remove-bg/status:
+    get:
+      tags: [Images, AI]
+      summary: Get AI background removal status and effective settings
+      operationId: getBgRemoverStatus
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Current bg-remover status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BGRemoverStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /images/{id}/remove-bg/mask:
+    post:
+      tags: [Images, AI]
+      summary: Generate or fetch cached 8-bit grayscale alpha mask for an image
+      operationId: postImageRemoveBgMask
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RemoveBgMaskRequest"
+      responses:
+        "200":
+          description: 8-bit grayscale PNG mask
+          headers:
+            X-Mask-Width:
+              schema:
+                type: integer
+            X-Mask-Height:
+              schema:
+                type: integer
+            X-Model-Used:
+              schema:
+                type: string
+            X-Inference-Ms:
+              schema:
+                type: integer
+            X-Mask-Cached:
+              schema:
+                type: string
+                enum: ["true", "false"]
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          description: File is quarantined
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: AI microservice disabled or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BGRemoverUnavailableResponse"
+
+  /images/remove-bg/batch:
+    post:
+      tags: [Images, AI]
+      summary: Enqueue a background job to remove backgrounds from multiple images
+      operationId: postImagesRemoveBgBatch
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RemoveBgBatchRequest"
+      responses:
+        "201":
+          description: Enqueued image.remove_bg_batch job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackgroundJob"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Quota exceeded for copies
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: AI microservice disabled or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BGRemoverUnavailableResponse"
+
+  /admin/modules/bg-remover:
+    get:
+      tags: [Admin, AI]
+      summary: Get AI background removal module status and configuration (admin only)
+      operationId: getAdminBgRemoverModule
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Admin bg-remover status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBGRemoverStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      tags: [Admin, AI]
+      summary: Update AI background removal settings (admin + Sudo Mode)
+      operationId: updateAdminBgRemoverModule
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAdminBGRemoverRequest"
+      responses:
+        "200":
+          description: Updated admin bg-remover status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBGRemoverStatusResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/modules/bg-remover/sleep:
+    post:
+      tags: [Admin, AI]
+      summary: Put the AI background removal microservice to sleep to free RAM (admin only)
+      operationId: sleepAdminBgRemoverModule
+      security:
+        - bearerAuth: []
+        - cookieAccess: []
+      responses:
+        "200":
+          description: Updated admin bg-remover status after sleep request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBGRemoverStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"

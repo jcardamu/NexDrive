@@ -66,6 +66,9 @@ const (
 
 	// Transfer Preflight & Execution events
 	EventNodesTransferred = "NODES_TRANSFERRED"
+
+	// AI Background Removal events
+	EventImageBgRemoved = "IMAGE_BG_REMOVED"
 )
 
 // AuditEvent represents a single immutable security audit log entry.
@@ -151,7 +154,7 @@ func defaultSeverityForEvent(eventType string) Severity {
 		return SeverityMedium
 	case EventSessionRevoked, EventAccountUnlocked, EventOAuthLinked, EventPasswordResetRequested, EventSessionSlotSwitched, EventMFATrustedDeviceCreated, EventMFATrustedDeviceRevoked, EventBiometricEnrolled, EventBiometricRevoked:
 		return SeverityLow
-	case EventNodesTransferred:
+	case EventNodesTransferred, EventImageBgRemoved:
 		return SeverityInfo
 	default:
 		return SeverityInfo

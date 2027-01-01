@@ -22,6 +22,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/nexdrive/backend/internal/auth"
+	"github.com/nexdrive/backend/internal/bgremover"
 	"github.com/nexdrive/backend/internal/config"
 	"github.com/nexdrive/backend/internal/database"
 	"github.com/nexdrive/backend/internal/events"
@@ -167,6 +168,7 @@ func main() {
 		TempJobsDir: cfg.TempJobsDir,
 	}
 	thumbGen := jobs.NewThumbnailGenerator(procDeps)
+	bgRemoverClient := bgremover.NewClient(cfg)
 
 	convCfg := jobs.ConverterConfig{
 		GotenbergURL:  cfg.GotenbergURL,
@@ -194,6 +196,12 @@ func main() {
 	registry.Register(&jobs.ImagesToPdfProcessor{Deps: procDeps, Cfg: convCfg})
 	registry.Register(&jobs.ArchiveCompressProcessor{Deps: procDeps})
 	registry.Register(&jobs.ArchiveExtractProcessor{Deps: procDeps})
+	registry.Register(&jobs.ImageRemoveBgBatchProcessor{
+		Deps:      procDeps,
+		BGRemover: bgRemoverClient,
+		Thumbs:    thumbGen,
+		Audit:     auditLogger,
+	})
 
 	var worker *jobs.Worker
 	if cfg.Mode == "all" || cfg.Mode == "worker" {
@@ -245,6 +253,7 @@ func main() {
 			Passwords:   passwordPolicy,
 			Office:      officeSvc,
 			Mailer:      smtpMailer,
+			BGRemover:   bgRemoverClient,
 		}
 
 		httpServer = &http.Server{

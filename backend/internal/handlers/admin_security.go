@@ -472,6 +472,12 @@ func formatAuditTargetLabel(tr string) string {
 		return "Configuración OAuth (GitHub)"
 	case tr == "webhook_config":
 		return "Configuración de alertas Webhook"
+	case tr == "system_settings:bg_remover":
+		return "Ajustes del módulo IA Fondo"
+	case tr == "bg_remove:copy":
+		return "Eliminación de fondo IA (copias)"
+	case tr == "bg_remove:new_version":
+		return "Eliminación de fondo IA (nueva versión)"
 	case strings.HasPrefix(tr, "qr:"):
 		return "Sesión QR móvil"
 	default:
@@ -513,8 +519,10 @@ var adminActionLabels = map[string]string{
 	"admin_update_oauth":    "Actualizar configuración OAuth",
 	"admin_unlock":          "Desbloquear cuenta",
 	"admin_retry_job":       "Reintentar tarea",
-	"admin_delete_job":      "Eliminar tarea",
-	"admin_backup":          "Copia de seguridad del sistema",
+	"admin_delete_job":        "Eliminar tarea",
+	"admin_backup":            "Copia de seguridad del sistema",
+	"admin_update_bg_remover": "Actualizar módulo IA Fondo",
+	"admin_sleep_bg_remover":  "Poner en reposo motor IA Fondo",
 }
 
 func extractAuditIntField(meta map[string]any, key string) int {
@@ -576,6 +584,35 @@ func fallbackAuditTargetLabel(tr string) string {
 	}
 }
 
+func formatBgRemoveAuditTarget(targetResource string, meta map[string]any) string {
+	saveMode := strings.ToLower(strings.TrimSpace(extractStringField(meta, "save_mode")))
+	if saveMode == "" {
+		saveMode = strings.TrimPrefix(targetResource, "bg_remove:")
+	}
+	modeLabel := "copia"
+	if saveMode == "new_version" {
+		modeLabel = "nueva versión"
+	}
+	fileNames := extractAuditStringSlice(meta, "file_names")
+	cleanNames := make([]string, 0, len(fileNames))
+	for _, fn := range fileNames {
+		trimmed := strings.TrimSpace(fn)
+		if trimmed != "" && !auditUUIDRe.MatchString(trimmed) {
+			cleanNames = append(cleanNames, trimmed)
+		}
+	}
+	if len(cleanNames) == 1 {
+		return fmt.Sprintf("Fondo eliminado (%s): %s", modeLabel, cleanNames[0])
+	}
+	if len(cleanNames) > 1 {
+		return fmt.Sprintf("Fondo eliminado (%s): %d imágenes (%s, ...)", modeLabel, len(cleanNames), cleanNames[0])
+	}
+	if count := extractAuditIntField(meta, "succeeded_count"); count > 0 {
+		return fmt.Sprintf("Fondo eliminado (%s): %d imágenes", modeLabel, count)
+	}
+	return fmt.Sprintf("Eliminación de fondo IA (%s)", modeLabel)
+}
+
 func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAuditLog) {
 	if len(items) == 0 {
 		return
@@ -588,6 +625,10 @@ func (h *Handler) enrichAuditLogs(ctx context.Context, items []models.SecurityAu
 	for i := range items {
 		items[i].GeoLocation = resolveGeoLocation(items[i].IPAddress)
 		tr := strings.TrimSpace(items[i].TargetResource)
+		if items[i].EventType == security.EventImageBgRemoved {
+			items[i].TargetLabel = formatBgRemoveAuditTarget(tr, items[i].MetadataJSON)
+			continue
+		}
 		if label := formatAuditTargetLabel(tr); label != "" {
 			items[i].TargetLabel = label
 			continue
@@ -926,6 +967,7 @@ func (h *Handler) GetAdminSystemMetrics(w http.ResponseWriter, r *http.Request) 
 		ClamAVStatus:     "disabled",
 		GotenbergStatus:  "disabled",
 		OCRStatus:        "disabled",
+		BGRemoverStatus:  h.buildBGRemoverStatus(ctx).Status,
 		CollectedAt:      time.Now().UTC(),
 	}
 

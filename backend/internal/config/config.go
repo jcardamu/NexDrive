@@ -102,8 +102,13 @@ type Config struct {
 	OnlyOfficeInternalHost    string
 	OnlyOfficeInternalURL     string
 	InternalBackendURL        string
-	Version                 string
-	IsProduction            bool
+	EnableBgRemover           bool
+	BgRemoverURL              string
+	BgRemoverDefaultProfile   string
+	BgRemoverIdleTimeoutMin   int
+	BgRemoverBrowserFallback  bool
+	Version                   string
+	IsProduction              bool
 }
 
 // Load parses environment variables and validates derived settings.
@@ -392,6 +397,26 @@ func Load() (*Config, error) {
 		enableOCR = parsed
 	}
 
+	enableBgRemover, err := parseBoolEnv("ENABLE_BG_REMOVER", false)
+	if err != nil {
+		return nil, err
+	}
+	bgRemoverURL := strings.TrimRight(getEnv("BG_REMOVER_URL", "http://bg-remover:8083"), "/")
+	bgRemoverDefaultProfile := strings.ToLower(strings.TrimSpace(getEnv("BG_REMOVER_DEFAULT_PROFILE", "balanced")))
+	switch bgRemoverDefaultProfile {
+	case "balanced", "portrait", "product", "anime":
+	default:
+		return nil, fmt.Errorf("BG_REMOVER_DEFAULT_PROFILE must be one of balanced, portrait, product, anime; got %q", bgRemoverDefaultProfile)
+	}
+	bgRemoverIdleTimeoutMin, err := parseIntEnv("BG_REMOVER_IDLE_TIMEOUT_MINUTES", 5, 1, 120)
+	if err != nil {
+		return nil, err
+	}
+	bgRemoverBrowserFallback, err := parseBoolEnv("BG_REMOVER_ALLOW_BROWSER_FALLBACK", true)
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
 		TZ:                      getEnv("TZ", "UTC"),
 		AppPort:                 getEnv("APP_PORT", "8080"),
@@ -474,8 +499,13 @@ func Load() (*Config, error) {
 		OnlyOfficeInternalHost:    onlyOfficeInternalHost,
 		OnlyOfficeInternalURL:     onlyOfficeInternalURL,
 		InternalBackendURL:        internalBackendURL,
-		Version:                 getEnv("NEXDRIVE_VERSION", "1.0.0"),
-		IsProduction:            isProd,
+		EnableBgRemover:           enableBgRemover,
+		BgRemoverURL:              bgRemoverURL,
+		BgRemoverDefaultProfile:   bgRemoverDefaultProfile,
+		BgRemoverIdleTimeoutMin:   bgRemoverIdleTimeoutMin,
+		BgRemoverBrowserFallback:  bgRemoverBrowserFallback,
+		Version:                   getEnv("NEXDRIVE_VERSION", "1.0.0"),
+		IsProduction:              isProd,
 	}
 
 	return cfg, nil
