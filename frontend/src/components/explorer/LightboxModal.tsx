@@ -39,6 +39,8 @@ interface LightboxModalProps {
   getDownloadUrl?: (node: DriveNode, inline: boolean) => string;
   readOnly?: boolean;
   initialMode?: 'view' | 'edit';
+  initialEditorTab?: 'crop' | 'adjust' | 'resize' | 'background';
+  initialAutoExtractBg?: boolean;
   initialExifOpen?: boolean;
   /** Optional public share credentials for anonymous read-only Office preview */
   publicShareToken?: string;
@@ -61,6 +63,8 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   getDownloadUrl,
   readOnly = false,
   initialMode = 'view',
+  initialEditorTab,
+  initialAutoExtractBg = false,
   initialExifOpen = false,
   publicShareToken,
   publicAccessToken,
@@ -75,6 +79,10 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
 
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
   const [mode, setMode] = useState<'view' | 'edit'>(initialMode);
+  const [editorTab, setEditorTab] = useState<'crop' | 'adjust' | 'resize' | 'background' | undefined>(
+    initialEditorTab
+  );
+  const [autoExtractBg, setAutoExtractBg] = useState(initialAutoExtractBg);
   const [slideshowPlaying, setSlideshowPlaying] = useState(false);
   const [exifOpen, setExifOpen] = useState(initialExifOpen);
   const [strippingExif, setStrippingExif] = useState(false);
@@ -110,7 +118,9 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   useEffect(() => {
     setSelectedPluginId(null);
     setMode(initialMode);
-  }, [node?.id, initialMode]);
+    setEditorTab(initialEditorTab);
+    setAutoExtractBg(initialAutoExtractBg);
+  }, [node?.id, initialMode, initialEditorTab, initialAutoExtractBg]);
 
   useEffect(() => {
     setExifOpen(initialExifOpen);
@@ -287,7 +297,11 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
     },
     closeModal: onClose,
     downloadFile: triggerDownload,
-    openEditor: () => setMode('edit'),
+    openEditor: (_target, opts) => {
+      setEditorTab(opts?.tab);
+      setAutoExtractBg(Boolean(opts?.autoExtract));
+      setMode('edit');
+    },
     onNodeUpdated: onSelectNode,
   };
 
@@ -316,6 +330,8 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
         downloadUrl={downloadUrl}
         inlineUrl={inlineUrl}
         canEdit={canEdit}
+        initialTab={editorTab}
+        autoExtractBackground={autoExtractBg}
         ctx={{
           ...ctx,
           closeModal: () => {

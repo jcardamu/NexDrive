@@ -146,8 +146,80 @@ export type ArchiveCompressRequest = components['schemas']['ArchiveCompressReque
 export type ArchiveExtractRequest = components['schemas']['ArchiveExtractRequest'];
 
 // Phase 4: Capabilities, Office Suite & Fast Content Save
+export type BgRemoverProfile = 'balanced' | 'portrait' | 'product' | 'anime';
+export type BgRemoverStatus = 'ready' | 'sleeping' | 'loading' | 'disabled' | 'unavailable';
+
+export interface BgRemoverProfileInfo {
+  id: BgRemoverProfile;
+  label?: string;
+  description?: string;
+  model?: string;
+}
+
+export interface BgRemoverStatusResponse {
+  enabled: boolean;
+  service_enabled: boolean;
+  status: BgRemoverStatus;
+  default_profile: BgRemoverProfile;
+  autosleep_minutes: number;
+  browser_fallback: boolean;
+  loaded_models: string[];
+  cached_models: string[];
+  seconds_until_sleep: number | null;
+  rss_mb: number | null;
+  profiles: Array<BgRemoverProfile | BgRemoverProfileInfo>;
+}
+
+export interface AdminBgRemoverModuleResponse extends BgRemoverStatusResponse {
+  service_configured: boolean;
+  service_url_configured: boolean;
+}
+
+export interface UpdateAdminBgRemoverModuleRequest {
+  default_profile: BgRemoverProfile;
+  autosleep_minutes: number;
+  browser_fallback: boolean;
+}
+
+export interface RemoveBgMaskRequest {
+  profile?: BgRemoverProfile;
+  alpha_matting?: boolean;
+  fg_threshold?: number;
+  bg_threshold?: number;
+  erode_size?: number;
+  force_refresh?: boolean;
+}
+
+export interface RemoveBgMaskResult {
+  blob: Blob;
+  width: number;
+  height: number;
+  modelUsed: string;
+  inferenceMs: number;
+  cached: boolean;
+}
+
+export interface RemoveBgBatchRequest {
+  node_ids: string[];
+  profile: BgRemoverProfile;
+  alpha_matting: boolean;
+  bg_mode: 'transparent' | 'solid';
+  bg_color: string;
+  auto_crop: boolean;
+  padding_pct: number;
+  output_format: 'png' | 'webp';
+  quality: number;
+  save_mode: 'copy' | 'new_version';
+}
+
 export type CapabilitiesResponse = components['schemas']['CapabilitiesResponse'] & {
   mfa_trust_days?: number;
+  bg_remover_enabled?: boolean;
+  bg_remover_service_enabled?: boolean;
+  bg_remover_status?: BgRemoverStatus;
+  bg_remover_default_profile?: BgRemoverProfile;
+  bg_remover_autosleep_minutes?: number;
+  bg_remover_browser_fallback?: boolean;
 };
 
 // Phase 7: 7-day MFA Device Trust & Native Biometric Login
@@ -260,7 +332,9 @@ export type VaultSetupRequest = components['schemas']['VaultSetupRequest'];
 export type VaultUnlockRequest = components['schemas']['VaultUnlockRequest'];
 export type VaultUnlockResponse = components['schemas']['VaultUnlockResponse'];
 export type ToggleVaultRequest = components['schemas']['ToggleVaultRequest'];
-export type AdminSystemMetrics = components['schemas']['AdminSystemMetrics'];
+export type AdminSystemMetrics = components['schemas']['AdminSystemMetrics'] & {
+  bg_remover_status?: BgRemoverStatus;
+};
 export type AdminWebhookSettings = components['schemas']['AdminWebhookSettings'];
 export type UpdateAdminWebhookRequest = components['schemas']['UpdateAdminWebhookRequest'];
 

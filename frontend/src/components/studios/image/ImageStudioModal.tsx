@@ -7,6 +7,7 @@ import {
   Eye,
   FlipHorizontal2,
   FlipVertical2,
+  Layers,
   Loader2,
   RotateCcw,
   RotateCw,
@@ -18,6 +19,9 @@ import {
 } from 'lucide-react';
 import { fetchAuthenticatedBlob, clearStreamTicketCache } from '@/lib/authenticatedMedia';
 import { formatBytes, getFileExtension } from '@/lib/format';
+import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
+import { BackgroundStudioWorkspace } from './bg/BackgroundStudioWorkspace';
+import type { BgExportResult } from './bg/types';
 import type { DriveNode, PluginContext } from '@/plugins/types';
 
 export type CropAspectPreset = 'free' | '1:1' | '16:9' | '4:3' | '3:2';
@@ -75,10 +79,14 @@ function extForMime(mime: string): string {
   return '.png';
 }
 
-function buildCopyFilename(originalName: string, targetMime: string): string {
+function buildCopyFilename(
+  originalName: string,
+  targetMime: string,
+  suffix = '_editado'
+): string {
   const ext = getFileExtension(originalName);
   const stem = ext ? originalName.slice(0, -ext.length) : originalName;
-  return `${stem}_editado${extForMime(targetMime)}`;
+  return `${stem}${suffix}${extForMime(targetMime)}`;
 }
 
 function applySharpenFilter(
@@ -148,6 +156,8 @@ export interface ImageStudioModalProps {
   inlineUrl: string;
   ctx: PluginContext;
   canEdit: boolean;
+  initialTab?: 'crop' | 'adjust' | 'resize' | 'background';
+  autoExtractBackground?: boolean;
   onClose: () => void;
 }
 
@@ -156,6 +166,8 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   inlineUrl,
   ctx,
   canEdit,
+  initialTab = 'adjust',
+  autoExtractBackground = false,
   onClose,
 }) => {
   const queryClient = useQueryClient();
@@ -178,8 +190,12 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   const [flipH, setFlipH] = useState(false);
   const [flipV, setFlipV] = useState(false);
 
-  // Crop state
-  const [activeTab, setActiveTab] = useState<'crop' | 'adjust' | 'resize'>('adjust');
+  // Crop / Studio tab state
+  const [activeTab, setActiveTab] = useState<'crop' | 'adjust' | 'resize' | 'background'>(
+    initialTab
+  );
+  const [bgExport, setBgExport] = useState<BgExportResult | null>(null);
+  const [bgDirty, setBgDirty] = useState(false);
   const [aspectPreset, setAspectPreset] = useState<CropAspectPreset>('free');
   const [freeCrop, setFreeCrop] = useState<NormalizedRect>({ x: 0, y: 0, w: 1, h: 1 });
   const [easyCrop, setEasyCrop] = useState<Point>({ x: 0, y: 0 });
@@ -309,7 +325,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     }
   }, [customResized, activeCropBox, syncResizeToCrop]);
 
-  // Build final output canvas at target resizeWidth x resizeHeight
+  // Build final output canvas at target resizeWidth x resizeHeight (or Background IA output)
   const renderOutputCanvas = useCallback(
     (maxDimension?: number, ignoreShowOriginal = false): HTMLCanvasElement | null => {
       if (!imgEl || !transformedCanvas || !activeCropBox) return null;
@@ -325,6 +341,36 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
         const g = c.getContext('2d');
         g?.drawImage(imgEl, 0, 0, c.width, c.height);
         return c;
+      }
+
+      if (bgExport?.isActive) {
+        const bgCanvas = bgExport.renderFullCanvas();
+        if (bgCanvas) {
+          const targetW = bgCanvas.width;
+          const targetH = bgCanvas.height;
+          const scale =
+            maxDimension && Math.max(targetW, targetH) > maxDimension
+              ? maxDimension / Math.max(targetW, targetH)
+              : 1;
+          const outW = Math.max(1, Math.round(targetW * scale));
+          const outH = Math.max(1, Math.round(targetH * scale));
+          const out = document.createElement('canvas');
+          out.width = outW;
+          out.height = outH;
+          const g = out.getContext('2d');
+          if (!g) return bgCanvas;
+          const resolvedMime = resolveOutputMime(exportFormat, node.mime_type, node.name);
+          const effectiveMime =
+            bgExport.hasTransparency && exportFormat === 'original' && resolvedMime === 'image/jpeg'
+              ? 'image/png'
+              : resolvedMime;
+          if (effectiveMime === 'image/jpeg' && bgExport.hasTransparency) {
+            g.fillStyle = bgExport.fallbackFillColor || '#FFFFFF';
+            g.fillRect(0, 0, outW, outH);
+          }
+          g.drawImage(bgCanvas, 0, 0, outW, outH);
+          return out;
+        }
       }
 
       const targetW = Math.max(1, resizeWidth || activeCropBox.width);
@@ -370,12 +416,24 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       }
       return out;
     },
-    [imgEl, transformedCanvas, activeCropBox, showOriginal, resizeWidth, resizeHeight, adj]
+    [
+      imgEl,
+      transformedCanvas,
+      activeCropBox,
+      showOriginal,
+      bgExport,
+      exportFormat,
+      node.mime_type,
+      node.name,
+      resizeWidth,
+      resizeHeight,
+      adj,
+    ]
   );
 
   // Draw live preview canvas
   useEffect(() => {
-    if (activeTab === 'crop') return;
+    if (activeTab === 'crop' || activeTab === 'background') return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const rendered = renderOutputCanvas(1200);
@@ -387,10 +445,21 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     g?.drawImage(rendered, 0, 0);
   }, [activeTab, renderOutputCanvas]);
 
-  const targetMime = resolveOutputMime(exportFormat, node.mime_type, node.name);
+  const rawTargetMime = resolveOutputMime(exportFormat, node.mime_type, node.name);
+  const bgActive = Boolean(bgExport?.isActive || bgDirty || activeTab === 'background');
+  const jpegTransparencyWarning = Boolean(
+    bgExport?.isActive && bgExport.hasTransparency && rawTargetMime === 'image/jpeg'
+  );
+  // When saving a copy from original JPEG with transparency, default to PNG to keep alpha
+  const targetMime = rawTargetMime;
+  const copyTargetMime =
+    bgExport?.isActive && bgExport.hasTransparency && exportFormat === 'original' && rawTargetMime === 'image/jpeg'
+      ? 'image/png'
+      : rawTargetMime;
 
   const isModified = useMemo(() => {
     if (!imgEl) return false;
+    if (bgDirty || bgExport?.isActive) return true;
     const cropChanged =
       Boolean(appliedCropPixels) ||
       freeCrop.x > 0.001 ||
@@ -411,11 +480,12 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       adj.sepia !== DEFAULT_ADJUSTMENTS.sepia;
     const formatChanged = exportFormat !== 'original' || (targetMime !== 'image/png' && quality !== 90);
     return cropChanged || transformChanged || resizeChanged || adjChanged || formatChanged;
-  }, [imgEl, appliedCropPixels, freeCrop, rotate90, straighten, flipH, flipV, customResized, resizeWidth, resizeHeight, adj, exportFormat, targetMime, quality]);
+  }, [imgEl, bgDirty, bgExport, appliedCropPixels, freeCrop, rotate90, straighten, flipH, flipV, customResized, resizeWidth, resizeHeight, adj, exportFormat, targetMime, quality]);
 
   useEffect(() => {
-    setCopyFilename(buildCopyFilename(node.name, targetMime));
-  }, [node.name, targetMime]);
+    const suffix = bgActive ? '_sin_fondo' : '_editado';
+    setCopyFilename(buildCopyFilename(node.name, copyTargetMime, suffix));
+  }, [node.name, copyTargetMime, bgActive]);
 
   // Live debounced size estimator (shows real node.size_bytes when unmodified)
   useEffect(() => {
@@ -524,20 +594,34 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     }
   };
 
-  const exportFinalBlob = (): Promise<Blob> =>
+  const exportFinalBlob = (mimeOverride?: string): Promise<Blob> =>
     new Promise((resolve, reject) => {
-      const canvas = renderOutputCanvas(undefined, true);
-      if (!canvas) {
+      const mime = mimeOverride ?? targetMime;
+      const baseCanvas = renderOutputCanvas(undefined, true);
+      if (!baseCanvas) {
         reject(new Error('No se pudo generar la imagen'));
         return;
+      }
+      let canvas = baseCanvas;
+      if (mime === 'image/jpeg' && bgExport?.isActive && bgExport.hasTransparency) {
+        const filled = document.createElement('canvas');
+        filled.width = baseCanvas.width;
+        filled.height = baseCanvas.height;
+        const g = filled.getContext('2d');
+        if (g) {
+          g.fillStyle = bgExport.fallbackFillColor || '#FFFFFF';
+          g.fillRect(0, 0, filled.width, filled.height);
+          g.drawImage(baseCanvas, 0, 0);
+          canvas = filled;
+        }
       }
       canvas.toBlob(
         (blob) => {
           if (!blob) reject(new Error('Error codificando la imagen'));
           else resolve(blob);
         },
-        targetMime,
-        targetMime === 'image/png' ? undefined : quality / 100
+        mime,
+        mime === 'image/png' ? undefined : quality / 100
       );
     });
 
@@ -553,11 +637,12 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     if (!canEdit && mode === 'new_version') return;
     setSaving(true);
     try {
-      const blob = await exportFinalBlob();
+      const chosenMime = mode === 'copy' ? copyTargetMime : targetMime;
+      const blob = await exportFinalBlob(chosenMime);
       if (mode === 'new_version') {
         const updated = await ctx.saveNodeContent(node, blob, {
           conflictStrategy: 'replace',
-          mimeType: targetMime,
+          mimeType: chosenMime,
         });
         clearStreamTicketCache();
         if (updated) {
@@ -572,15 +657,23 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
         window.setTimeout(() => {
           void queryClient.invalidateQueries({ queryKey: ['nodes'] });
         }, 1200);
-        ctx.toast('Nueva versión de imagen guardada', 'success');
+        ctx.toast(
+          jpegTransparencyWarning
+            ? 'Nueva versión JPG guardada (fondo transparente rellenado con color sólido)'
+            : 'Nueva versión de imagen guardada',
+          'success'
+        );
       } else {
-        const finalName = copyFilename.trim() || buildCopyFilename(node.name, targetMime);
+        const finalName =
+          copyFilename.trim() ||
+          buildCopyFilename(node.name, chosenMime, bgActive ? '_sin_fondo' : '_editado');
         await ctx.saveNodeContent(node, blob, {
           conflictStrategy: 'rename',
           filename: finalName,
-          mimeType: targetMime,
+          mimeType: chosenMime,
         });
         clearStreamTicketCache();
+        void queryClient.invalidateQueries({ queryKey: ['nodes'] });
         ctx.toast(`Copia "${finalName}" guardada`, 'success');
       }
       onClose();
@@ -592,6 +685,62 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   };
 
   const cropRatio = activeCropBox ? activeCropBox.width / Math.max(1, activeCropBox.height) : 1;
+
+  const studioTabBar = (
+    <div className="grid grid-cols-4 border-b text-[11px] font-medium shrink-0">
+      <button
+        type="button"
+        onClick={() => setActiveTab('crop')}
+        className={`px-1 py-2.5 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap min-w-0 ${
+          activeTab === 'crop'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-muted-foreground hover:text-foreground'
+        }`}
+      >
+        <Crop className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">Recorte</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setActiveTab('adjust')}
+        className={`px-1 py-2.5 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap min-w-0 ${
+          activeTab === 'adjust'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-muted-foreground hover:text-foreground'
+        }`}
+      >
+        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">Ajustes</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setActiveTab('resize')}
+        className={`px-1 py-2.5 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap min-w-0 ${
+          activeTab === 'resize'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-muted-foreground hover:text-foreground'
+        }`}
+        title="Tamaño y exportar"
+      >
+        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">Tamaño</span>
+      </button>
+      <button
+        type="button"
+        data-testid="image-studio-tab-background"
+        onClick={() => setActiveTab('background')}
+        className={`px-1 py-2.5 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap min-w-0 ${
+          activeTab === 'background'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-muted-foreground hover:text-foreground'
+        }`}
+        title="Eliminar o cambiar fondo con IA"
+      >
+        <Layers className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">Fondo IA</span>
+      </button>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background text-foreground">
@@ -679,6 +828,18 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
       {/* Main Workspace + Right Controls */}
       <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        {activeTab === 'background' && !loading && !loadError ? (
+          <BackgroundStudioWorkspace
+            node={node}
+            sourceImage={imgEl}
+            autoExtract={autoExtractBackground}
+            tabBar={studioTabBar}
+            onExportChange={setBgExport}
+            onDirtyChange={setBgDirty}
+            onToast={(msg, variant) => ctx.toast(msg, variant)}
+          />
+        ) : (
+        <>
         {/* Canvas Viewport */}
         <div className="flex-1 min-h-[44dvh] md:min-h-0 relative bg-neutral-950/90 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-hidden">
           {loading ? (
@@ -768,43 +929,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
         {/* Right Tool Sidebar (bottom pane on <md, right sidebar on md+) */}
         <aside className="w-full md:w-[348px] border-t md:border-t-0 md:border-l bg-card flex flex-col max-h-[46dvh] md:max-h-full shrink-0">
-          {/* Tabs */}
-          <div className="flex flex-nowrap border-b text-[11px] font-medium shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab('crop')}
-              className={`px-3 py-2.5 shrink-0 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap ${
-                activeTab === 'crop'
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Crop className="w-3.5 h-3.5 shrink-0" /> Recorte
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('adjust')}
-              className={`px-3 py-2.5 shrink-0 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap ${
-                activeTab === 'adjust'
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" /> Ajustes
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('resize')}
-              className={`px-2 py-2.5 flex-1 min-w-0 flex items-center justify-center gap-1 border-b-2 whitespace-nowrap ${
-                activeTab === 'resize'
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="whitespace-nowrap">Tamaño y exportar</span>
-            </button>
-          </div>
+          {studioTabBar}
 
           <div className="flex-1 overflow-y-auto p-4 pb-24 space-y-5 text-xs">
             {/* Transform bar (always accessible) */}
@@ -987,15 +1112,15 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                     <span className="font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">
                       Redimensionar (px)
                     </span>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={lockAspect}
-                        onChange={(e) => setLockAspect(e.target.checked)}
-                        className="rounded border"
-                      />
+                    <div className="flex items-center gap-1.5">
                       <span>Bloquear proporción</span>
-                    </label>
+                      <ToggleSwitch
+                        size="sm"
+                        checked={lockAspect}
+                        onCheckedChange={setLockAspect}
+                        aria-label="Bloquear proporción"
+                      />
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
@@ -1097,6 +1222,14 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
               </div>
             )}
 
+            {jpegTransparencyWarning && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
+                JPG no admite transparencia. Al guardar como nueva versión se rellenará con fondo
+                blanco/sólido. Para conservar transparencia, guarda como copia PNG o cambia el formato
+                a PNG/WebP.
+              </div>
+            )}
+
             {/* Estimated Output Size Pill */}
             <div className="rounded-xl border bg-muted/40 p-3 space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -1130,6 +1263,8 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
             </div>
           </div>
         </aside>
+        </>
+        )}
       </div>
     </div>
   );

@@ -14,6 +14,7 @@ const JOB_TYPE_LABELS: Record<string, string> = {
   'images.to_pdf': 'Imágenes a PDF',
   'archive.compress': 'Comprimir archivo',
   'archive.extract': 'Extraer archivo',
+  'image.remove_bg_batch': 'Quitar fondo con IA (lote)',
   'thumbnail.generate': 'Generar miniatura',
   'trash.purge': 'Limpiar papelera',
 };

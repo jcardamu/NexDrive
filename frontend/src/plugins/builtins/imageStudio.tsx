@@ -20,6 +20,8 @@ const ImageStudioEditor: React.FC<PluginEditorProps> = ({
   inlineUrl,
   ctx,
   canEdit,
+  initialTab,
+  autoExtractBackground,
 }) => (
   <Suspense fallback={<ImageStudioFallback />}>
     <LazyImageStudioModal
@@ -27,6 +29,8 @@ const ImageStudioEditor: React.FC<PluginEditorProps> = ({
       inlineUrl={inlineUrl}
       ctx={ctx}
       canEdit={canEdit}
+      initialTab={initialTab}
+      autoExtractBackground={autoExtractBackground}
       onClose={ctx.closeModal}
     />
   </Suspense>
@@ -51,6 +55,15 @@ export const imageStudioPlugin: FilePlugin = {
       requiresWrite: true,
       onExecute: (node, ctx) => {
         ctx.openEditor?.(node);
+      },
+    },
+    {
+      id: 'remove-bg',
+      label: 'Quitar fondo',
+      icon: 'Sparkles',
+      requiresWrite: true,
+      onExecute: (node, ctx) => {
+        ctx.openEditor?.(node, { tab: 'background', autoExtract: true });
       },
     },
   ],

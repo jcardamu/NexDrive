@@ -12,6 +12,7 @@ import { getStoredMfaTrustToken } from '@/mobile/biometricLogin';
 import { SESSION_EXPIRED_MESSAGE, useAuthStore } from '@/stores/authStore';
 import type {
   AddSpaceMemberRequest,
+  AdminBgRemoverModuleResponse,
   AdminCreateUserRequest,
   AdminStats,
   AdminSystemMetrics,
@@ -26,6 +27,7 @@ import type {
   BackgroundJob,
   BatchNodesRequest,
   BatchNodesResponse,
+  BgRemoverStatusResponse,
   BiometricCredentialsResponse,
   BiometricEnrollRequest,
   BiometricEnrollResponse,
@@ -108,6 +110,9 @@ import type {
   RegisterDeviceRequest,
   RegisterRequest,
   RemoteFetchRequest,
+  RemoveBgBatchRequest,
+  RemoveBgMaskRequest,
+  RemoveBgMaskResult,
   ResetPasswordRequest,
   SearchFileType,
   SecurityAuditLog,
@@ -139,6 +144,7 @@ import type {
   TwoFactorRotateStartResponse,
   TwoFactorSetupResponse,
   TwoFactorVerifyRequest,
+  UpdateAdminBgRemoverModuleRequest,
   UpdateAdminWebhookRequest,
   UpdateMeRequest,
   UpdateNodeRequest,
@@ -1684,6 +1690,47 @@ export const api = {
     }),
   testAdminSecurityWebhook: () =>
     apiRequest<{ ok: boolean; message?: string }>('/admin/security/webhook/test', {
+      method: 'POST',
+    }),
+
+  // AI Background Removal Suite
+  getBgRemoverStatus: () =>
+    apiRequest<BgRemoverStatusResponse>('/images/remove-bg/status'),
+  fetchRemoveBgMask: async (
+    nodeId: string,
+    body?: RemoveBgMaskRequest,
+    signal?: AbortSignal
+  ): Promise<RemoveBgMaskResult> => {
+    const res = await apiFetchRaw(`/images/${encodeURIComponent(nodeId)}/remove-bg/mask`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+      signal,
+    });
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+    const blob = await res.blob();
+    const width = Number.parseInt(res.headers.get('X-Mask-Width') || '0', 10) || 0;
+    const height = Number.parseInt(res.headers.get('X-Mask-Height') || '0', 10) || 0;
+    const modelUsed = res.headers.get('X-Model-Used') || 'auto';
+    const inferenceMs = Number.parseFloat(res.headers.get('X-Inference-Ms') || '0') || 0;
+    const cached = (res.headers.get('X-Mask-Cached') || '').toLowerCase() === 'true';
+    return { blob, width, height, modelUsed, inferenceMs, cached };
+  },
+  startRemoveBgBatch: (body: RemoveBgBatchRequest) =>
+    apiRequest<BackgroundJob>('/images/remove-bg/batch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getAdminBgRemoverModule: () =>
+    apiRequest<AdminBgRemoverModuleResponse>('/admin/modules/bg-remover'),
+  updateAdminBgRemoverModule: (body: UpdateAdminBgRemoverModuleRequest) =>
+    apiRequest<AdminBgRemoverModuleResponse>('/admin/modules/bg-remover', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  sleepAdminBgRemover: () =>
+    apiRequest<AdminBgRemoverModuleResponse>('/admin/modules/bg-remover/sleep', {
       method: 'POST',
     }),
 };
