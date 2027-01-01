@@ -25,11 +25,17 @@ jobs:
       matrix:
         include:
           - name: nexdrive-backend
+            context: .
             dockerfile: docker/backend.Dockerfile
           - name: nexdrive-worker
+            context: .
             dockerfile: docker/worker.Dockerfile
           - name: nexdrive-proxy
+            context: .
             dockerfile: docker/frontend.Dockerfile
+          - name: nexdrive-bg-remover
+            context: ./services/bg-remover
+            dockerfile: services/bg-remover/Dockerfile
 
     steps:
       - name: Checkout repository
@@ -60,7 +66,7 @@ jobs:
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
           push: true

@@ -224,6 +224,11 @@ services:
       CONVERTER_SIDECAR_URL: ${CONVERTER_SIDECAR_URL:-}
       GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
       ENABLE_OCR: ${ENABLE_OCR:-false}
+      ENABLE_BG_REMOVER: ${ENABLE_BG_REMOVER:-false}
+      BG_REMOVER_URL: ${BG_REMOVER_URL:-http://bg-remover:8083}
+      BG_REMOVER_DEFAULT_PROFILE: ${BG_REMOVER_DEFAULT_PROFILE:-balanced}
+      BG_REMOVER_IDLE_TIMEOUT_MINUTES: ${BG_REMOVER_IDLE_TIMEOUT_MINUTES:-5}
+      BG_REMOVER_ALLOW_BROWSER_FALLBACK: ${BG_REMOVER_ALLOW_BROWSER_FALLBACK:-true}
       TEMP_JOBS_DIR: ${TEMP_JOBS_DIR:-/tmp/nexdrive-jobs}
       GOMEMLIMIT: ${BACKEND_GOMEMLIMIT:-256MiB}
       GOGC: ${BACKEND_GOGC:-50}
@@ -301,6 +306,11 @@ services:
       JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-300}
       TEMP_JOBS_DIR: ${TEMP_JOBS_DIR:-/tmp/nexdrive-jobs}
       ENABLE_OCR: ${ENABLE_OCR:-false}
+      ENABLE_BG_REMOVER: ${ENABLE_BG_REMOVER:-false}
+      BG_REMOVER_URL: ${BG_REMOVER_URL:-http://bg-remover:8083}
+      BG_REMOVER_DEFAULT_PROFILE: ${BG_REMOVER_DEFAULT_PROFILE:-balanced}
+      BG_REMOVER_IDLE_TIMEOUT_MINUTES: ${BG_REMOVER_IDLE_TIMEOUT_MINUTES:-5}
+      BG_REMOVER_ALLOW_BROWSER_FALLBACK: ${BG_REMOVER_ALLOW_BROWSER_FALLBACK:-true}
       WORKER_HEALTH_PORT: ${WORKER_HEALTH_PORT:-8081}
       GOMEMLIMIT: ${WORKER_GOMEMLIMIT:-384MiB}
       GOGC: ${WORKER_GOGC:-50}
@@ -498,6 +508,52 @@ services:
       retries: 3
       start_period: 45s
 
+  # ============================================================================
+  # SUITE IA OPCIONAL — ELIMINACIÓN DE FONDO (ONNX Runtime CPU + Auto-Sleep)
+  # ============================================================================
+  # Desactivada por defecto (0 MB RAM / 0% CPU). Para activarla en .env:
+  #   ENABLE_BG_REMOVER=true
+  #   COMPOSE_PROFILES=ai        (o "office,ai", etc.)
+  #   docker compose up -d
+  # Los modelos ONNX se descargan bajo demanda en `nexdrive_bg_models` y se
+  # liberan automáticamente de la RAM tras inactividad.
+  # ============================================================================
+  bg-remover:
+    build:
+      context: ./services/bg-remover
+      dockerfile: Dockerfile
+    profiles: ["ai"]
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      TZ: ${TZ:-UTC}
+      MODELS_DIR: /models
+      BG_REMOVER_DEFAULT_PROFILE: ${BG_REMOVER_DEFAULT_PROFILE:-balanced}
+      BG_REMOVER_IDLE_TIMEOUT_SECONDS: ${BG_REMOVER_IDLE_TIMEOUT_SECONDS:-300}
+      OMP_NUM_THREADS: "2"
+      ORT_INTRA_OP_NUM_THREADS: "2"
+      ORT_INTER_OP_NUM_THREADS: "1"
+    volumes:
+      - nexdrive_bg_models:/models
+    networks:
+      - nexdrive_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8083/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    cpu_shares: 256
+    mem_limit: ${BG_REMOVER_MEM_LIMIT:-1024m}
+    cpus: ${BG_REMOVER_CPUS:-1.5}
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
 networks:
   nexdrive_net:
     driver: bridge
@@ -505,3 +561,4 @@ networks:
 volumes:
   nexdrive_worker_tmp:
   nexdrive_clamav_db:
+  nexdrive_bg_models:
