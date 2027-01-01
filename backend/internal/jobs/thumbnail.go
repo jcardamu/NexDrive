@@ -118,6 +118,7 @@ func isDirectCwebpMime(mime string) bool {
 }
 
 func buildDirectCwebpArgs(srcPath, dstPath string, maxDim int, width, height int) []string {
+	// cwebp preserves PNG/WebP alpha channels natively by default (do not pass -noalpha or -blend_alpha).
 	args := []string{"-quiet", "-q", thumbnailWebPQual, "-low_memory"}
 	if newW, newH, needsResize := fitDimensions(width, height, maxDim); needsResize {
 		args = append(args, "-resize", strconv.Itoa(newW), strconv.Itoa(newH))
@@ -304,6 +305,7 @@ func (g *ThumbnailGenerator) markFailed(ctx context.Context, spaceID, nodeID, ve
 }
 
 func encodeWithCwebp(ctx context.Context, pngBytes []byte, dstPath string) error {
+	// cwebp preserves alpha channels from PNG stdin natively by default (do not pass -noalpha or -blend_alpha).
 	execBin, execArgs := wrapLowPriority("cwebp", []string{"-quiet", "-q", thumbnailWebPQual, "-low_memory", "-o", dstPath, "--", "-"})
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
 	cmd.Stdin = bytes.NewReader(pngBytes)

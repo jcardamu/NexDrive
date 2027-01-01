@@ -546,10 +546,13 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Optionally re-encode PNGs losslessly (e.g. HTML canvas exports) if strictly smaller.
+	// Normalize real image MIME type (e.g. Image Studio saving a transparent PNG version)
+	// and optionally re-encode PNGs losslessly if strictly smaller.
+	effectiveMime := sess.MimeType
 	finalSize := sess.TotalSize
 	if uploadPath, pErr := h.Storage.UploadPath(sess.ID); pErr == nil {
-		if optSize, optimized := maybeOptimizePNGFile(uploadPath, sess.MimeType, sess.TotalSize); optimized {
+		effectiveMime = normalizeUploadedImageMime(uploadPath, sess.MimeType)
+		if optSize, optimized := maybeOptimizePNGFile(uploadPath, effectiveMime, sess.TotalSize); optimized {
 			finalSize = optSize
 		}
 	}
@@ -563,7 +566,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	}
 
 	thumbStatus := "none"
-	if jobs.IsPreviewableMime(sess.MimeType) {
+	if jobs.IsPreviewableMime(effectiveMime) {
 		thumbStatus = "pending"
 	}
 	scanStatus := "clean"
@@ -580,7 +583,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
-		`, nodeID, sess.SpaceID, targetParentID, finalName, sess.MimeType, finalSize, shaHex, thumbStatus, scanStatus, sess.UserID).Scan(
+		`, nodeID, sess.SpaceID, targetParentID, finalName, effectiveMime, finalSize, shaHex, thumbStatus, scanStatus, sess.UserID).Scan(
 			&committed.ID, &committed.SpaceID, &committed.ParentID, &committed.Name, &committed.IsFolder, &committed.MimeType, &committed.SizeBytes,
 			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.ScanStatus, &committed.QuarantinedAt, &committed.CreatedBy,
 			&committed.TrashedAt, &committed.TrashedBy, &committed.OriginalParentID, &committed.OriginalPath,
@@ -595,7 +598,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 			          sha256, current_version_id, thumbnail_status, scan_status, quarantined_at, created_by,
 			          trashed_at, trashed_by, original_parent_id, original_path,
 			          created_at, updated_at
-		`, nodeID, sess.MimeType, finalSize, shaHex, thumbStatus, scanStatus).Scan(
+		`, nodeID, effectiveMime, finalSize, shaHex, thumbStatus, scanStatus).Scan(
 			&committed.ID, &committed.SpaceID, &committed.ParentID, &committed.Name, &committed.IsFolder, &committed.MimeType, &committed.SizeBytes,
 			&committed.Sha256, &committed.CurrentVersionID, &committed.ThumbnailStatus, &committed.ScanStatus, &committed.QuarantinedAt, &committed.CreatedBy,
 			&committed.TrashedAt, &committed.TrashedBy, &committed.OriginalParentID, &committed.OriginalPath,
@@ -656,7 +659,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 
 	thumbSyncReady := false
 	if thumbStatus == "pending" {
-		if h.Thumbs != nil && strings.HasPrefix(strings.ToLower(sess.MimeType), "image/") && finalSize <= maxSyncThumbnailBytes {
+		if h.Thumbs != nil && strings.HasPrefix(strings.ToLower(effectiveMime), "image/") && finalSize <= maxSyncThumbnailBytes {
 			thumbCtx, thumbCancel := context.WithTimeout(r.Context(), 3*time.Second)
 			tErr := h.Thumbs.ProcessNode(thumbCtx, nodeID, versionID)
 			thumbCancel()
@@ -680,14 +683,14 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 
 	// Phase 8: best-effort full-text indexing & folder automation rules.
 	if diskPath, dErr := h.Storage.ResolveStorageKey(storageKey); dErr == nil {
-		h.indexNodeFileBestEffort(r.Context(), nodeID, diskPath, finalName, sess.MimeType)
+		h.indexNodeFileBestEffort(r.Context(), nodeID, diskPath, finalName, effectiveMime)
 	}
 	if targetParentID != nil && h.Jobs != nil {
 		ruleActor := quotaUserID
 		if sess.UserID != nil {
 			ruleActor = *sess.UserID
 		}
-		h.triggerFolderRulesBestEffort(r.Context(), *targetParentID, nodeID, ruleActor, finalName, sess.MimeType)
+		h.triggerFolderRulesBestEffort(r.Context(), *targetParentID, nodeID, ruleActor, finalName, effectiveMime)
 	}
 
 	isFolder := false
@@ -914,6 +917,20 @@ func maybeOptimizePNGFile(diskPath, mimeType string, sizeBytes int64) (int64, bo
 		return sizeBytes, false
 	}
 	return int64(len(opt)), true
+}
+
+// normalizeUploadedImageMime ensures image uploads (including Image Studio version saves
+// that may output PNG/WebP bytes over an existing filename) record the true MIME type from
+// file magic bytes while leaving non-image MIME types untouched.
+func normalizeUploadedImageMime(diskPath, declaredMime string) string {
+	base := strings.ToLower(strings.TrimSpace(strings.SplitN(declaredMime, ";", 2)[0]))
+	if base != "" && base != "application/octet-stream" && !strings.HasPrefix(base, "image/") {
+		return declaredMime
+	}
+	if detected, ok := sniffSupportedImageMime(diskPath); ok {
+		return detected
+	}
+	return declaredMime
 }
 
 func addChunkIndex(chunks []int, idx int) []int {

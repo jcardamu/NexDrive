@@ -25,8 +25,14 @@ type CapabilitiesResponse struct {
 	Require2FAAllUsers    bool     `json:"require_2fa_all_users"`
 	MFATrustDays          int      `json:"mfa_trust_days"`
 	QRLoginEnabled        bool     `json:"qr_login_enabled"`
-	SMTPConfigured        bool     `json:"smtp_configured"`
-	MobileAPIEnabled      bool     `json:"mobile_api_enabled"`
+	SMTPConfigured           bool     `json:"smtp_configured"`
+	MobileAPIEnabled         bool     `json:"mobile_api_enabled"`
+	BgRemoverEnabled         bool     `json:"bg_remover_enabled"`
+	BgRemoverServiceEnabled  bool     `json:"bg_remover_service_enabled"`
+	BgRemoverStatus          string   `json:"bg_remover_status"`
+	BgRemoverDefaultProfile  string   `json:"bg_remover_default_profile"`
+	BgRemoverAutoSleepMin    int      `json:"bg_remover_autosleep_minutes"`
+	BgRemoverBrowserFallback bool     `json:"bg_remover_browser_fallback"`
 }
 
 // GetCapabilities serves GET /api/v1/capabilities (public, unauthenticated, always 200 OK).
@@ -72,24 +78,32 @@ func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	bgStatus := h.buildBGRemoverStatus(r.Context())
+
 	models.WriteJSON(w, http.StatusOK, CapabilitiesResponse{
-		OfficeEnabled:         officeEnabled,
-		OfficeEngine:          officeEngine,
-		OfficeReady:           officeReady,
-		OfficeStarting:        officeStarting,
-		OfficeSleeping:        officeSleeping,
-		OfficeAutoSleep:       officeAutoSleep,
-		MarkdownEditorEnabled: true,
-		PDFStudioEnabled:      true,
-		ImageStudioEnabled:    true,
-		ConverterEnabled:      converterEnabled,
-		AntivirusEnabled:      antivirusEnabled,
-		OfficeExtensions:      exts,
-		OAuthProviders:        oauthProviders,
-		Require2FAAllUsers:    require2FAAll,
-		MFATrustDays:          mfaTrustDays,
-		QRLoginEnabled:        qrLoginEnabled,
-		SMTPConfigured:        smtpConfigured,
-		MobileAPIEnabled:      mobileAPIEnabled,
+		OfficeEnabled:            officeEnabled,
+		OfficeEngine:             officeEngine,
+		OfficeReady:              officeReady,
+		OfficeStarting:           officeStarting,
+		OfficeSleeping:           officeSleeping,
+		OfficeAutoSleep:          officeAutoSleep,
+		MarkdownEditorEnabled:    true,
+		PDFStudioEnabled:         true,
+		ImageStudioEnabled:       true,
+		ConverterEnabled:         converterEnabled,
+		AntivirusEnabled:         antivirusEnabled,
+		OfficeExtensions:         exts,
+		OAuthProviders:           oauthProviders,
+		Require2FAAllUsers:       require2FAAll,
+		MFATrustDays:             mfaTrustDays,
+		QRLoginEnabled:           qrLoginEnabled,
+		SMTPConfigured:           smtpConfigured,
+		MobileAPIEnabled:         mobileAPIEnabled,
+		BgRemoverEnabled:         bgStatus.Enabled,
+		BgRemoverServiceEnabled:  bgStatus.ServiceEnabled,
+		BgRemoverStatus:          bgStatus.Status,
+		BgRemoverDefaultProfile:  bgStatus.DefaultProfile,
+		BgRemoverAutoSleepMin:    bgStatus.AutoSleepMinutes,
+		BgRemoverBrowserFallback: bgStatus.BrowserFallback,
 	})
 }

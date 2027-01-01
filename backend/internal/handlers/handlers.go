@@ -23,6 +23,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/nexdrive/backend/internal/auth"
+	"github.com/nexdrive/backend/internal/bgremover"
 	"github.com/nexdrive/backend/internal/config"
 	"github.com/nexdrive/backend/internal/events"
 	"github.com/nexdrive/backend/internal/jobs"
@@ -57,6 +58,7 @@ type Handler struct {
 	WOPI        wopiBackend
 	OAuth       *OAuthService
 	Mailer      *mailer.Mailer
+	BGRemover   *bgremover.Client
 }
 
 // Router builds the Chi v5 HTTP router implementing docs/openapi.yaml.
@@ -248,6 +250,9 @@ func (h *Handler) Router() http.Handler {
 				r.Delete("/jobs/{id}", h.DeleteAdminJob)
 				r.Get("/system-metrics", h.GetAdminSystemMetrics)
 				r.Post("/backup", h.PostAdminBackup)
+				r.Get("/modules/bg-remover", h.GetAdminBGRemoverModule)
+				r.Put("/modules/bg-remover", h.UpdateAdminBGRemoverModule)
+				r.Post("/modules/bg-remover/sleep", h.SleepAdminBGRemoverModule)
 
 				r.Get("/security/summary", h.GetAdminSecuritySummary)
 				r.Get("/security/audit-logs", h.ListAdminAuditLogs)
@@ -350,6 +355,11 @@ func (h *Handler) Router() http.Handler {
 			// Phase 2: Universal Converter
 			r.Get("/convert/formats", h.GetConvertFormats)
 			r.With(h.rateLimit("heavy_convert", 20, 1*time.Minute, userRateLimitKey)).Post("/convert", h.ConvertFiles)
+
+			// AI Background Removal Suite
+			r.Get("/images/remove-bg/status", h.GetBGRemoverStatus)
+			r.With(h.rateLimit("heavy_ai_mask", 20, 1*time.Minute, userRateLimitKey)).Post("/images/{id}/remove-bg/mask", h.PostImageRemoveBgMask)
+			r.With(h.rateLimit("heavy_ai_batch", 10, 1*time.Minute, userRateLimitKey)).Post("/images/remove-bg/batch", h.PostImagesRemoveBgBatch)
 
 			// Phase 2: PDF Tools
 			r.Route("/pdf", func(r chi.Router) {

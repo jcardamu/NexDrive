@@ -264,6 +264,8 @@ func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
 var (
 	pdfToolErrorRe   = regexp.MustCompile(`(?i)(pdf|\bgs\b|qpdf)`)
 	mediaToolErrorRe = regexp.MustCompile(`(?i)\b(ffmpeg|ffprobe)\b`)
+	aiToolErrorRe    = regexp.MustCompile(`(?i)(bg[-_ ]remover|remove[-_ ]bg|onnx|alpha matting)`)
+	connErrorRe      = regexp.MustCompile(`(?i)(dial tcp|connection refused|no such host|context deadline exceeded|i/o timeout)`)
 )
 
 // sanitizeUserJobError hides raw server/CLI execution errors from user-facing job API responses
@@ -284,12 +286,20 @@ func sanitizeUserJobError(raw *string) *string {
 		strings.Contains(lower, "gs failed") ||
 		strings.Contains(lower, "qpdf failed") ||
 		strings.Contains(lower, "ffmpeg failed") ||
-		strings.Contains(lower, "exit status")
+		strings.Contains(lower, "exit status") ||
+		connErrorRe.MatchString(lower) ||
+		aiToolErrorRe.MatchString(lower)
 	if !isRaw {
 		return &trimmed
 	}
 	var msg string
 	switch {
+	case aiToolErrorRe.MatchString(lower) || connErrorRe.MatchString(lower):
+		if strings.Contains(lower, "unavailable") || connErrorRe.MatchString(lower) {
+			msg = "El motor de IA del servidor no está disponible en este momento."
+		} else {
+			msg = "No se pudo procesar la imagen con el motor de IA."
+		}
 	case pdfToolErrorRe.MatchString(lower):
 		msg = "No se pudo procesar el PDF (herramienta temporalmente no disponible)"
 	case mediaToolErrorRe.MatchString(lower):
@@ -384,6 +394,19 @@ func populateJobDerivedFields(items []models.BackgroundJob, nodeNames map[uuid.U
 		}
 
 		switch {
+		case j.Type == "image.remove_bg_batch" && len(j.ResultJSON) > 0:
+			total := extractInt64Field(j.ResultJSON, "total")
+			okCount := extractInt64Field(j.ResultJSON, "succeeded_count")
+			failCount := extractInt64Field(j.ResultJSON, "failed_count")
+			if total > 0 {
+				if failCount > 0 {
+					j.DetailSummary = fmt.Sprintf("%d/%d imágenes procesadas (%d con error)", okCount, total, failCount)
+				} else {
+					j.DetailSummary = fmt.Sprintf("%d/%d imágenes procesadas", okCount, total)
+				}
+			} else if j.OutputNodeName != "" {
+				j.DetailSummary = fmt.Sprintf("Creado: %s", j.OutputNodeName)
+			}
 		case j.OutputNodeName != "" && sizeBytes > 0:
 			j.DetailSummary = fmt.Sprintf("Creado: %s (%s)", j.OutputNodeName, formatHumanBytes(sizeBytes))
 		case j.OutputNodeName != "":
