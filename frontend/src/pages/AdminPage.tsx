@@ -1149,7 +1149,7 @@ export const AdminPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-3">
               {/* Collabora Online Suite */}
               <div className="rounded-xl border bg-muted/20 p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1305,7 +1305,7 @@ export const AdminPage: React.FC = () => {
               </div>
 
               {/* AI Background Removal Module */}
-              <div className="rounded-xl border bg-muted/20 p-4 space-y-2.5 md:col-span-2 xl:col-span-1">
+              <div className="rounded-xl border bg-muted/20 p-4 space-y-2.5 md:col-span-2 lg:col-span-2 2xl:col-span-1">
                 <span className="inline-flex items-center gap-2 text-xs font-semibold">
                   <Sparkles className="w-4 h-4 text-primary" />
                   Eliminación de fondo con IA
@@ -1324,7 +1324,7 @@ export const AdminPage: React.FC = () => {
                   )}
                 </div>
 
-                <div className="space-y-2 text-[11px] pt-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-1 gap-2.5 text-[11px] pt-0.5">
                   <div>
                     <label className="block text-muted-foreground mb-0.5">
                       Modelo por defecto
@@ -1333,7 +1333,7 @@ export const AdminPage: React.FC = () => {
                       aria-label="Modelo por defecto IA de fondo"
                       value={bgDefaultProfile}
                       onChange={(e) => setBgDefaultProfile(e.target.value as BgRemoverProfile)}
-                      className="w-full rounded-lg border bg-background px-2 py-1 text-xs"
+                      className="w-full rounded-lg border bg-background px-2 py-1.5 text-xs"
                     >
                       <option value="balanced">Automático (Equilibrado)</option>
                       <option value="portrait">Retratos y cabello</option>
@@ -1353,12 +1353,12 @@ export const AdminPage: React.FC = () => {
                       aria-label="Auto-Sleep minutos IA de fondo"
                       value={bgAutosleepMinutes}
                       onChange={(e) => setBgAutosleepMinutes(e.target.value)}
-                      className="w-full rounded-lg border bg-background px-2 py-1 text-xs"
+                      className="w-full rounded-lg border bg-background px-2 py-1.5 text-xs"
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <span className="text-muted-foreground">Fallback navegador</span>
+                  <div className="flex items-center justify-between gap-2 pt-0.5 sm:col-span-2 2xl:col-span-1">
+                    <span className="text-muted-foreground">Fallback local en navegador</span>
                     <ToggleSwitch
                       size="sm"
                       checked={bgBrowserFallback}
@@ -1367,12 +1367,12 @@ export const AdminPage: React.FC = () => {
                     />
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5 pt-1">
+                  <div className="flex flex-wrap gap-2 pt-1 sm:col-span-2 2xl:col-span-1">
                     <button
                       type="button"
                       disabled={bgSaving}
                       onClick={() => void handleSaveBgRemoverSettings()}
-                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-95 disabled:opacity-50 whitespace-nowrap"
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-95 disabled:opacity-50 whitespace-nowrap"
                     >
                       {bgSaving && <Loader2 className="w-3 h-3 animate-spin" />}
                       Guardar configuración
@@ -1384,7 +1384,7 @@ export const AdminPage: React.FC = () => {
                         (bgRemoverData?.status !== 'ready' && bgRemoverData?.status !== 'loading')
                       }
                       onClick={() => void handleSleepBgRemover()}
-                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border bg-background text-[11px] font-medium hover:bg-accent disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg border bg-background text-[11px] font-medium hover:bg-accent disabled:opacity-50 whitespace-nowrap"
                     >
                       {bgSleeping && <Loader2 className="w-3 h-3 animate-spin" />}
                       Liberar RAM ahora
