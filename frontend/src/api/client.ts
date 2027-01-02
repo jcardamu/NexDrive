@@ -153,6 +153,8 @@ import type {
   UpdateSpaceMemberRequest,
   UpdateSpaceRequest,
   UpdateSystemSettingsRequest,
+  UploadPreflightRequest,
+  UploadPreflightResponse,
   UploadSession,
   User,
   UserSessionInfo,
@@ -1171,6 +1173,11 @@ export const api = {
   }) => apiRequest<NodeListResponse>(`/search${buildQuery(params)}`),
 
   // Uploads
+  uploadPreflight: (body: UploadPreflightRequest) =>
+    apiRequest<UploadPreflightResponse>('/uploads/preflight', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createUploadSession: (body: CreateUploadRequest) =>
     apiRequest<UploadSession>('/uploads', {
       method: 'POST',

@@ -61,7 +61,7 @@ import { extractFilesFromInputList } from '@/lib/uploadTraversal';
 import { useAuthStore } from '@/stores/authStore';
 import { useCapabilitiesStore } from '@/stores/capabilitiesStore';
 import { useThemeStore } from '@/stores/themeStore';
-import { useUploadStore } from '@/stores/uploadStore';
+import { runUploadWithPreflight } from '@/lib/uploadPreflight';
 import { useJobStore } from '@/stores/jobStore';
 import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { useEventStream } from '@/hooks/useEventStream';
@@ -118,7 +118,6 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const { mode: themeMode, cycleMode } = useThemeStore();
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
-  const enqueue = useUploadStore((s) => s.enqueue);
   const {
     jobs,
     unreadCount: jobUnreadCount,
@@ -226,17 +225,16 @@ export const AppShell: React.FC<AppShellProps> = ({
   const handleFilesSelected = (files: FileList | null, isFolder: boolean) => {
     if (!files || files.length === 0 || !targetSpaceId) return;
     const chunkBytes = (systemStatus?.max_upload_chunk_mb ?? 10) * 1024 * 1024;
-    const list = extractFilesFromInputList(files);
-    enqueue(
-      list.map(({ file, relativePath }) => ({
-        file,
-        spaceId: targetSpaceId,
-        parentId: targetParentId ?? null,
-        relativePath: isFolder ? relativePath : '',
-        chunkSize: chunkBytes,
-        conflictStrategy: 'rename',
-      }))
-    );
+    const list = extractFilesFromInputList(files).map(({ file, relativePath }) => ({
+      file,
+      relativePath: isFolder ? relativePath : '',
+    }));
+    void runUploadWithPreflight({
+      traversed: list,
+      spaceId: targetSpaceId,
+      parentId: targetParentId ?? null,
+      chunkSize: chunkBytes,
+    });
   };
 
   const handleLogout = async () => {

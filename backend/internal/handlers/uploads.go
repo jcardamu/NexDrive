@@ -336,7 +336,7 @@ func (h *Handler) CompleteUploadSession(w http.ResponseWriter, r *http.Request) 
 	// Line 246: "Intermediate directory segments (ProjectA, src) are resolved/created idempotently"
 	// That confirms! If relative_path ends with filename, intermediate dirs are segments[:len-1]! If relative_path doesn't end with filename (e.g. caller passed just dir path "ProjectA/src"), create all segments.
 	folderSegs := segments
-	if len(folderSegs) > 0 && folderSegs[len(folderSegs)-1] == sess.Filename {
+	if len(folderSegs) > 0 && strings.EqualFold(strings.TrimSpace(folderSegs[len(folderSegs)-1]), strings.TrimSpace(sess.Filename)) {
 		folderSegs = folderSegs[:len(folderSegs)-1]
 	}
 

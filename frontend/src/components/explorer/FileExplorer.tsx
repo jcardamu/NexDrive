@@ -79,7 +79,7 @@ import {
   isTemplateEligibleFile,
   useCapabilitiesStore,
 } from '@/stores/capabilitiesStore';
-import { useUploadStore } from '@/stores/uploadStore';
+import { runUploadWithPreflight } from '@/lib/uploadPreflight';
 import { useClipboardStore } from '@/stores/clipboardStore';
 import { extractConflictPreflight, formatTransferSummaryToast } from '@/lib/transferFlow';
 import { FileTypeIcon, NodeThumbnail } from '@/components/ui/FileIcon';
@@ -213,7 +213,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const systemStatus = useAuthStore((s) => s.systemStatus);
   const officeEnabled = useCapabilitiesStore((s) => s.officeEnabled);
   useCapabilitiesStore((s) => s.officeReady);
-  const enqueue = useUploadStore((s) => s.enqueue);
   const playAudioTrack = useAudioPlayerStore((s) => s.playTrack);
   const clipboardMode = useClipboardStore((s) => s.mode);
   const clipboardNodes = useClipboardStore((s) => s.nodes);
@@ -813,28 +812,14 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     (traversed: TraversedFile[]) => {
       if (!spaceId || traversed.length === 0) return;
       const chunkBytes = (systemStatus?.max_upload_chunk_mb ?? 10) * 1024 * 1024;
-      const existingNames = new Set(
-        items.filter((i) => !i.is_folder).map((i) => i.name.toLowerCase())
-      );
-
-      enqueue(
-        traversed.map(({ file, relativePath }) => {
-          const isDirectSingle = !relativePath;
-          const hasConflict =
-            isDirectSingle && existingNames.has(file.name.toLowerCase());
-          return {
-            file,
-            spaceId,
-            parentId,
-            relativePath,
-            chunkSize: chunkBytes,
-            conflictStrategy: hasConflict ? 'fail' : 'rename',
-            initialStatus: hasConflict ? 'conflict' : 'queued',
-          };
-        })
-      );
+      void runUploadWithPreflight({
+        traversed,
+        spaceId,
+        parentId: parentId ?? null,
+        chunkSize: chunkBytes,
+      });
     },
-    [spaceId, parentId, systemStatus, items, enqueue]
+    [spaceId, parentId, systemStatus]
   );
 
   // Keyboard shortcuts

@@ -13,15 +13,19 @@ import {
 } from 'lucide-react';
 import { formatBytes, formatEta, formatSpeed } from '@/lib/format';
 import { useUploadStore } from '@/stores/uploadStore';
+import { resolvePendingUploadBatch } from '@/lib/uploadPreflight';
 import { Dialog } from '@/components/ui/Dialog';
+import { UploadConflictModal } from '@/components/modals/UploadConflictModal';
 
 const AUTO_DISMISS_MS = 4500;
 
 export const UploadManager: React.FC = () => {
   const {
     items,
+    pendingConflictBatches,
     minimized,
     setMinimized,
+    removePendingConflictBatch,
     pauseItem,
     resumeItem,
     cancelItem,
@@ -33,6 +37,7 @@ export const UploadManager: React.FC = () => {
 
   const [collapsedPill, setCollapsedPill] = useState(false);
 
+  const activePendingBatch = pendingConflictBatches[0] ?? null;
   const conflictItems = items.filter((i) => i.status === 'conflict');
   const activeConflict = conflictItems[0];
 
@@ -66,11 +71,11 @@ export const UploadManager: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [allFinishedClean, completedCount, items.length, collapsedPill]);
 
-  if (items.length === 0) return null;
+  if (items.length === 0 && !activePendingBatch) return null;
 
   return (
     <>
-      {collapsedPill && allFinishedClean ? (
+      {items.length > 0 && (collapsedPill && allFinishedClean ? (
         <div
           className="fixed bottom-4 right-4 z-40 flex items-center gap-1 rounded-full border bg-card/95 backdrop-blur text-card-foreground shadow-lg pl-3 pr-1.5 py-1.5 text-xs"
           data-testid="upload-manager-pill"
@@ -259,11 +264,27 @@ export const UploadManager: React.FC = () => {
           </div>
         )}
       </div>
-      )}
+      ))}
 
-      {/* Conflict Resolution Prompt Modal */}
+      {/* Preflight Upload Conflict Resolution Modal */}
+      <UploadConflictModal
+        open={Boolean(activePendingBatch)}
+        batch={activePendingBatch}
+        onCancel={() => {
+          if (activePendingBatch) {
+            removePendingConflictBatch(activePendingBatch.id);
+          }
+        }}
+        onConfirm={(resolutions) => {
+          if (activePendingBatch) {
+            resolvePendingUploadBatch(activePendingBatch, resolutions);
+          }
+        }}
+      />
+
+      {/* Runtime 409 Conflict Fallback Modal */}
       <Dialog
-        open={Boolean(activeConflict)}
+        open={Boolean(activeConflict) && !activePendingBatch}
         onOpenChange={(open) => {
           if (!open && activeConflict) {
             cancelItem(activeConflict.localId);

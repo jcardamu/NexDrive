@@ -1,5 +1,26 @@
 import { create } from 'zustand';
 import { inferMimeType } from '@/lib/format';
+import type { UploadConflictItem } from '@/types/api';
+
+export interface PendingUploadEntry {
+  clientId: string;
+  file: File;
+  relativePath: string;
+}
+
+export interface PendingUploadConflictBatch {
+  id: string;
+  spaceId: string;
+  parentId: string | null;
+  chunkSize: number;
+  targetFolderName: string;
+  entries: PendingUploadEntry[];
+  conflicts: UploadConflictItem[];
+  totalFiles: number;
+  newFilesCount: number;
+  totalBytesRequired: number;
+  availableQuotaBytes: number | null;
+}
 
 export type UploadStatus =
   | 'queued'
@@ -51,9 +72,12 @@ export interface EnqueueUploadInput {
 
 interface UploadState {
   items: UploadItem[];
+  pendingConflictBatches: PendingUploadConflictBatch[];
   minimized: boolean;
   setMinimized: (minimized: boolean) => void;
   enqueue: (inputs: EnqueueUploadInput[]) => string[];
+  addPendingConflictBatch: (batch: PendingUploadConflictBatch) => void;
+  removePendingConflictBatch: (batchId: string) => void;
   updateItem: (localId: string, patch: Partial<UploadItem>) => void;
   pauseItem: (localId: string) => void;
   resumeItem: (localId: string) => void;
@@ -73,8 +97,17 @@ function makeId(): string {
 
 export const useUploadStore = create<UploadState>((set) => ({
   items: [],
+  pendingConflictBatches: [],
   minimized: false,
   setMinimized: (minimized) => set({ minimized }),
+  addPendingConflictBatch: (batch) =>
+    set((state) => ({
+      pendingConflictBatches: [...state.pendingConflictBatches, batch],
+    })),
+  removePendingConflictBatch: (batchId) =>
+    set((state) => ({
+      pendingConflictBatches: state.pendingConflictBatches.filter((b) => b.id !== batchId),
+    })),
   enqueue: (inputs) => {
     const ids: string[] = [];
     const created: UploadItem[] = inputs.map((input) => {

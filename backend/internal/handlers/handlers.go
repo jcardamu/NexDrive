@@ -325,7 +325,8 @@ func (h *Handler) Router() http.Handler {
 
 			r.Get("/search", h.SearchNodes)
 
-			// Authenticated upload initiation
+			// Authenticated upload initiation & conflict preflight
+			r.Post("/uploads/preflight", h.UploadPreflight)
 			r.Post("/uploads", h.CreateUploadSession)
 
 			// Sharing

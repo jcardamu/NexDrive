@@ -540,3 +540,56 @@ export interface TransferConflictErrorBody {
   };
   preflight: TransferPreflightResponse;
 }
+
+// Upload Preflight & Conflict Resolution Types
+export type UploadConflictResolutionAction = 'replace_version' | 'keep_both' | 'skip';
+
+export interface UploadPreflightItemRequest {
+  client_id: string;
+  relative_path: string;
+  filename: string;
+  size_bytes: number;
+  last_modified?: number;
+  sha256?: string;
+}
+
+export interface UploadPreflightRequest {
+  space_id: string;
+  parent_id: string | null;
+  items: UploadPreflightItemRequest[];
+}
+
+export interface UploadConflictTargetMeta {
+  id: string;
+  name: string;
+  size_bytes: number;
+  updated_at: string;
+  mime_type: string;
+  sha256?: string | null;
+  is_folder: boolean;
+}
+
+export interface UploadConflictItem {
+  client_id: string;
+  relative_path: string;
+  filename: string;
+  source_size_bytes: number;
+  source_updated_at?: string | null;
+  conflict_type: 'file_vs_file' | 'type_mismatch';
+  reason: 'name_collision' | 'target_is_folder' | 'path_segment_is_file' | string;
+  blocking_segment?: string;
+  target_meta: UploadConflictTargetMeta;
+  is_identical_content: boolean;
+  allowed_actions: UploadConflictResolutionAction[];
+}
+
+export interface UploadPreflightResponse {
+  space_id: string;
+  parent_id: string | null;
+  target_folder_name: string;
+  total_files: number;
+  new_files_count: number;
+  total_bytes_required: number;
+  available_quota_bytes: number | null;
+  conflicts: UploadConflictItem[];
+}
